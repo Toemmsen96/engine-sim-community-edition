@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <assert.h>
+#include <string.h>
 
 atg_scs::Matrix::Matrix() {
     m_matrix = nullptr;

@@ -48,10 +48,6 @@ include_directories(${CMAKE_CURRENT_BINARY_DIR})
 include_directories(dependencies/libraries/flex/include)
 include_directories(include)
 
-set(Boost_USE_STATIC_LIBS ON)
-set(Boost_USE_MULTITHREADED ON)
-set(Boost_USE_STATIC_RUNTIME OFF)
-find_package(Boost 1.40 COMPONENTS filesystem REQUIRED)
 
 add_library(piranha STATIC
     # Source files
@@ -166,7 +162,6 @@ add_library(piranha STATIC
     ${FLEX_lexer_OUTPUTS}
 )
 
-target_link_libraries(piranha Boost::filesystem)
 
 add_executable(piranha_reference_compiler
     # Source files
