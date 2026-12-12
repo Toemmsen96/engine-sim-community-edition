@@ -44,6 +44,8 @@ class Engine : public Part {
             double initialHighFrequencyGain;
             double initialNoise;
             double initialJitter;
+            // Turbulent noise in the exhaust, as a share of the gas's dynamic pressure. 0 turns it off.
+            double initialFlowNoise = 0.0;
         };
 
     public:
@@ -106,6 +108,7 @@ class Engine : public Part {
         double getInitialHighFrequencyGain() const { return m_initialHighFrequencyGain; }
         double getInitialNoise() const { return m_initialNoise; }
         double getInitialJitter() const { return m_initialJitter; }
+        double getInitialFlowNoise() const { return m_initialFlowNoise; }
 
         virtual Simulator *createSimulator(Vehicle *vehicle, Transmission *transmission);
 
@@ -135,6 +138,7 @@ class Engine : public Part {
         double m_initialHighFrequencyGain;
         double m_initialNoise;
         double m_initialJitter;
+        double m_initialFlowNoise;
 
         ExhaustSystem *m_exhaustSystems;
         int m_exhaustSystemCount;

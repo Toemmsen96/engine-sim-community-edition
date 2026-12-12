@@ -4,6 +4,7 @@
 #include "../include/units.h"
 
 #include <cmath>
+#include <cstdint>
 #include <assert.h>
 #include <chrono>
 #include <set>
@@ -367,6 +368,19 @@ void PistonEngineSimulator::destroy() {
     m_delayFilters = nullptr;
 }
 
+namespace {
+
+// Uniform noise from -1 to 1. A small generator of its own, as rand() is shared and locks on some systems.
+double whiteNoise() {
+    static thread_local uint32_t state = 0x9E3779B9u;
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    return state * (2.0 / 4294967295.0) - 1.0;
+}
+
+}
+
 void PistonEngineSimulator::writeToSynthesizer() {
     const int exhaustSystemCount = m_engine->getExhaustSystemCount();
     for (int i = 0; i < exhaustSystemCount; ++i) {
@@ -379,6 +393,7 @@ void PistonEngineSimulator::writeToSynthesizer() {
     static double lastValveLift[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
 
     const double timestep = getTimestep();
+    const double flowNoise = m_engine->getInitialFlowNoise();
     const int cylinderCount = m_engine->getCylinderCount();
     for (int i = 0; i < cylinderCount; ++i) {
         Piston *piston = m_engine->getPiston(i);
@@ -391,11 +406,20 @@ void PistonEngineSimulator::writeToSynthesizer() {
             head->getHeaderPrimaryLength(piston->getCylinderIndex())
             + exhaust->getLength();
 
+        const double dynamicPressure =
+            chamber->m_exhaustRunnerAndPrimary.dynamicPressure(1.0, 0.0)
+            + chamber->m_exhaustRunnerAndPrimary.dynamicPressure(-1.0, 0.0);
+
+        // The lumped gas model has smooth pressure pulses, with little above a couple of kHz. Real exhaust
+        // gas is turbulent as it rushes out, which gives the rasp; this adds noise that follows how fast
+        // the gas moves, so that it bursts with each exhaust pulse.
+        const double turbulence = flowNoise * dynamicPressure * whiteNoise();
+
         double exhaustFlow =
             attenuation_3 * 1600 * (
                 1.0 * (chamber->m_exhaustRunnerAndPrimary.pressure() - units::pressure(1.0, units::atm))
-                + 0.1 * chamber->m_exhaustRunnerAndPrimary.dynamicPressure(1.0, 0.0)
-                + 0.1 * chamber->m_exhaustRunnerAndPrimary.dynamicPressure(-1.0, 0.0));
+                + 0.1 * dynamicPressure
+                + turbulence);
 
         lastValveLift[i] = head->exhaustValveLift(piston->getCylinderIndex());
 
