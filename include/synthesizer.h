@@ -28,6 +28,9 @@ class Synthesizer {
             float levelerTarget = 30000.0f;
             float levelerMaxGain = 1.9f;
             float levelerMinGain = 0.00001f;
+            // Low-pass applied to each exhaust channel after it is upsampled from the simulation rate.
+            // Above about 0.4 of the simulation frequency it lets interpolation artifacts through.
+            float inputLowPassCutoff = 1900.0f;
         };
 
         struct Parameters {

@@ -69,7 +69,7 @@ void Synthesizer::initialize(const Parameters &p) {
             m_audioParameters.inputSampleNoiseFrequencyCutoff,
             m_audioSampleRate);
 
-        m_filters[i].antialiasing.setCutoffFrequency(1900.0f, m_audioSampleRate);
+        m_filters[i].antialiasing.setCutoffFrequency(m_audioParameters.inputLowPassCutoff, m_audioSampleRate);
     }
 
     m_levelingFilter.p_target = m_audioParameters.levelerTarget;
@@ -341,5 +341,10 @@ Synthesizer::AudioParameters Synthesizer::getAudioParameters() {
 
 void Synthesizer::setAudioParameters(const AudioParameters &params) {
     std::lock_guard<std::mutex> lock(m_lock0);
+    if (m_filters != nullptr && params.inputLowPassCutoff != m_audioParameters.inputLowPassCutoff) {
+        for (int i = 0; i < m_inputChannelCount; ++i) {
+            m_filters[i].antialiasing.setCutoffFrequency(params.inputLowPassCutoff, m_audioSampleRate);
+        }
+    }
     m_audioParameters = params;
 }
