@@ -6,6 +6,8 @@
 #include "engine_sim.h"
 #include "piranha.h"
 
+#include <ostream>
+#include <string>
 #include <vector>
 
 namespace es_script {
@@ -32,17 +34,23 @@ namespace es_script {
         static Output *output();
 
         void initialize();
+        void addSearchPath(const std::string &path);
+        // Errors also go to this file; an empty path keeps them in memory only.
+        void setLogPath(const std::string &path) { m_logPath = path; }
+        const std::string &getErrors() const { return m_errors; }
         bool compile(const piranha::IrPath &path);
         Output execute();
         void destroy();
 
     private:
-        void printError(const piranha::CompilationError *err, std::ofstream &file) const;
+        void printError(const piranha::CompilationError *err, std::ostream &file) const;
 
     private:
         LanguageRules m_rules;
         piranha::Compiler *m_compiler;
         piranha::NodeProgram m_program;
+        std::string m_logPath = "error_log.log";
+        std::string m_errors;
     };
 
 } /* namespace es_script */

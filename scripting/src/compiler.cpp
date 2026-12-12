@@ -1,5 +1,8 @@
 #include "../include/compiler.h"
 
+#include <fstream>
+#include <sstream>
+
 es_script::Compiler::Output *es_script::Compiler::s_output = nullptr;
 
 es_script::Compiler::Compiler() {
@@ -29,10 +32,14 @@ void es_script::Compiler::initialize() {
     m_rules.initialize();
 }
 
+void es_script::Compiler::addSearchPath(const std::string &path) {
+    m_compiler->addSearchPath(path);
+}
+
 bool es_script::Compiler::compile(const piranha::IrPath &path) {
     bool successful = false;
 
-    std::ofstream file("error_log.log", std::ios::out);
+    std::ostringstream file;
     piranha::IrCompilationUnit *unit = m_compiler->compile(path);
     if (unit == nullptr) {
         file << "Can't find file: " << path.toString() << "\n";
@@ -53,7 +60,11 @@ bool es_script::Compiler::compile(const piranha::IrPath &path) {
         }
     }
 
-    file.close();
+    m_errors = file.str();
+    if (!m_logPath.empty()) {
+        std::ofstream log(m_logPath, std::ios::out);
+        log << m_errors;
+    }
 
     return successful;
 }
@@ -78,7 +89,7 @@ void es_script::Compiler::destroy() {
 
 void es_script::Compiler::printError(
     const piranha::CompilationError *err,
-    std::ofstream &file) const
+    std::ostream &file) const
 {
     const piranha::ErrorCode_struct &errorCode = err->getErrorCode();
     file << err->getCompilationUnit()->getPath().getStem()
