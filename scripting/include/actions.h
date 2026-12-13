@@ -16,6 +16,7 @@
 #include "ignition_module_node.h"
 #include "transmission_node.h"
 #include "vehicle_node.h"
+#include "wankel_engine_node.h"
 
 namespace es_script {
 
@@ -32,9 +33,7 @@ namespace es_script {
         virtual void _evaluate() {
             EngineNode *engineNode = getObject<EngineNode>(m_engineInput);
 
-            Engine *engine = new Engine;
-            engineNode->buildEngine(engine);
-            Compiler::output()->engine = engine;
+            Compiler::output()->engine = engineNode->buildEngine();
         }
 
     protected:
@@ -392,6 +391,46 @@ namespace es_script {
         IgnitionWireNode *m_wire = nullptr;
         IgnitionModuleNode *m_module = nullptr;
         double m_angle = 0.0;
+    };
+
+    class AddRotorNode : public Node {
+    public:
+        AddRotorNode() { /* void */ }
+        virtual ~AddRotorNode() { /* void */ }
+
+    protected:
+        virtual void registerInputs() {
+            addInput("engine", &m_engine, InputTarget::Type::Object);
+            addInput("rotor", &m_rotor.rotor, InputTarget::Type::Object);
+            addInput("rod_journal", &m_rotor.rodJournal, InputTarget::Type::Object);
+            addInput("intake", &m_rotor.intake, InputTarget::Type::Object);
+            addInput("exhaust_system", &m_rotor.exhaust, InputTarget::Type::Object);
+            addInput("intake_port", &m_rotor.intakePort, InputTarget::Type::Object);
+            addInput("exhaust_port", &m_rotor.exhaustPort, InputTarget::Type::Object);
+            addInput("ignition_wire", &m_ignitionWire, InputTarget::Type::Object);
+            addInput("sound_attenuation", &m_rotor.soundAttenuation);
+            addInput("primary_length", &m_rotor.primaryLength);
+            addInput("intake_runner_cross_section_area", &m_rotor.intakeRunnerCrossSectionArea);
+            addInput("exhaust_cross_section_area", &m_rotor.exhaustCrossSectionArea);
+            addInput("spark_plug_angle", &m_rotor.sparkPlugAngle);
+
+            Node::registerInputs();
+        }
+
+        virtual void _evaluate() {
+            readAllInputs();
+
+            // Only a wankel_engine has rotors.
+            WankelEngineNode *engine = dynamic_cast<WankelEngineNode *>(m_engine);
+            if (engine == nullptr) return;
+
+            m_ignitionWire->connectRotor(engine->addRotor(m_rotor));
+        }
+
+    protected:
+        EngineNode *m_engine = nullptr;
+        IgnitionWireNode *m_ignitionWire = nullptr;
+        WankelEngineNode::Rotor m_rotor = {};
     };
 
     class AddIgnitionModuleNode : public Node {

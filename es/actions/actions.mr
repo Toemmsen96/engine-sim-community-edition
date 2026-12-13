@@ -107,6 +107,56 @@ public node add_cylinder {
     )
 }
 
+private node _add_rotor => __engine_sim__add_rotor {
+    input rotor [wankel_rotor];
+    input rod_journal [rod_journal];
+    input exhaust_system [exhaust_system];
+    input intake [intake];
+    input ignition_wire [ignition_wire];
+    input sound_attenuation [float];
+    input primary_length [float];
+    input engine [engine];
+    input intake_port [wankel_peripheral_port];
+    input exhaust_port [wankel_peripheral_port];
+    input intake_runner_cross_section_area [float];
+    input exhaust_cross_section_area [float];
+    input spark_plug_angle [float];
+}
+
+// For a wankel_engine: a rotor on a journal of its eccentric shaft, in its own housing.
+public node add_rotor {
+    input intake;
+    input exhaust_system;
+    input rotor;
+    input rod_journal;
+    input ignition_wire;
+    input sound_attenuation: 1.0;
+    input primary_length: 0.0;
+    input intake_port;
+    input exhaust_port;
+    input intake_runner_cross_section_area;
+    input exhaust_cross_section_area;
+    input spark_plug_angle;
+    input this;
+    alias output __out: this;
+
+    _add_rotor(
+        rotor: rotor,
+        rod_journal: rod_journal,
+        exhaust_system: exhaust_system,
+        intake: intake,
+        ignition_wire: ignition_wire,
+        engine: this,
+        sound_attenuation: sound_attenuation,
+        primary_length: primary_length,
+        intake_port: intake_port,
+        exhaust_port: exhaust_port,
+        intake_runner_cross_section_area: intake_runner_cross_section_area,
+        exhaust_cross_section_area: exhaust_cross_section_area,
+        spark_plug_angle: spark_plug_angle
+    )
+}
+
 private node _add_sample => __engine_sim__add_sample {
     input x [float];
     input y [float];

@@ -1,5 +1,7 @@
 #include "../include/simulator.h"
 
+#include <cmath>
+
 Simulator::Simulator() {
     m_engine = nullptr;
     m_vehicle = nullptr;
@@ -122,8 +124,12 @@ bool Simulator::simulateStep() {
         shaft->m_body.theta = outputShaft->m_body.theta;
     }
 
-    const int index =
-        static_cast<int>(std::floor(DynoTorqueSamples * outputShaft->getCycleAngle() / (4 * constants::pi)));
+    // Wrapped into the ring: an angle at or past the end of the cycle would write outside it.
+    const double cycleAngle = outputShaft->getCycleAngle();
+    const int index = std::isfinite(cycleAngle)
+        ? ((static_cast<int>(std::floor(DynoTorqueSamples * cycleAngle / outputShaft->getCycleLength()))
+            % DynoTorqueSamples) + DynoTorqueSamples) % DynoTorqueSamples
+        : (m_lastDynoTorqueSample < 0 ? 0 : m_lastDynoTorqueSample);
     const int step = m_engine->isSpinningCw() ? 1 : -1;
     m_dynoTorqueSamples[index] = m_dyno.getTorque();
 
