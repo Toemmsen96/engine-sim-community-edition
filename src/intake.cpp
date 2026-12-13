@@ -1,6 +1,7 @@
 #include "../include/intake.h"
 
 #include "../include/units.h"
+#include "../include/constants.h"
 
 #include <cmath>
 
@@ -8,6 +9,8 @@ Intake::Intake() {
     m_inputFlowK = 0;
     m_idleFlowK = 0;
     m_flow = 0;
+    m_audioVolume = 0;
+    m_throttleNoise = 0;
     m_throttle = 1.0;
     m_idleThrottlePlatePosition = 0.0;
     m_crossSectionArea = 0.0;
@@ -51,6 +54,15 @@ void Intake::initialize(Parameters &params) {
     m_crossSectionArea = params.CrossSectionArea;
     m_velocityDecay = params.VelocityDecay;
     m_runnerFlowRate = params.RunnerFlowRate;
+
+    m_audioVolume = params.AudioVolume;
+    m_throttleNoise = params.ThrottleNoise;
+    auto area = [](double diameter) { return constants::pi * diameter * diameter / 4; };
+    m_airboxSections = {
+        { params.TubeLength, area(params.TubeDiameter), 0.0 },
+        { params.AirboxLength, area(params.AirboxDiameter), params.AirboxAbsorption },
+        { params.SnorkelLength, area(params.SnorkelDiameter), 0.0 }
+    };
 }
 
 void Intake::destroy() {

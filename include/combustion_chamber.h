@@ -9,6 +9,8 @@
 #include "units.h"
 #include "fuel.h"
 
+#include <random>
+
 class Engine;
 class CombustionChamber : public atg_scs::ForceGenerator {
     public:
@@ -34,6 +36,17 @@ class CombustionChamber : public atg_scs::ForceGenerator {
             double travel_x = 0.0;
             double travel_y = 0.0;
             GasSystem::Mix globalMix;
+
+            // The unburned mixture at the spark, which the flame speed is worked out from
+            // as it is compressed.
+            double turbulence = 0.0;
+            double afr = 0.0;
+            double ignitionTemperature = 0.0;
+            double ignitionPressure = 0.0;
+            // Heat the mixture gives per mole when it burns completely, in J/mol.
+            double heatPerMol = 0.0;
+            // Share of the mixture burnt so far, by mass.
+            double massBurned = 0.0;
         };
 
         struct FrictionModelParams {
@@ -72,7 +85,9 @@ class CombustionChamber : public atg_scs::ForceGenerator {
 
         double getLastIterationExhaustFlow() const { return m_exhaustFlow; }
 
-        void resetLastTimestepExhaustFlow() { m_lastTimestepTotalExhaustFlow = 0; }
+        void resetLastTimestepExhaustFlow() { m_lastTimestepTotalExhaustFlow = 0; m_lastTimestepCollectorFlow = 0; }
+        // Moles that went from the exhaust runner into the collector over the last time step.
+        double getLastTimestepCollectorFlow() const { return m_lastTimestepCollectorFlow; }
         double getLastTimestepExhaustFlow() const { return m_lastTimestepTotalExhaustFlow; }
 
         void resetLastTimestepIntakeFlow() { m_lastTimestepTotalIntakeFlow = 0; }
@@ -82,6 +97,10 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         GasSystem m_system;
         GasSystem m_intakeRunnerAndManifold;
         GasSystem m_exhaustRunnerAndPrimary;
+        double m_exhaustRunnerLength = 0.0;
+        double m_exhaustRunnerDiameter = 0.0;
+        int m_exhaustHeatStep = 0;
+        double m_exhaustHeatFlow = 0.0;
         FlameEvent m_flameEvent;
         bool m_lit;
 
@@ -105,11 +124,18 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         double m_lastTimestepTotalExhaustFlow;
         double m_lastTimestepTotalIntakeFlow;
         double m_exhaustFlow;
+        double m_lastTimestepCollectorFlow;
 
         double m_crankcasePressure;
 
         double *m_pressure;
         double *m_pistonSpeed;
+        // Sum of m_pistonSpeed, kept up to date so the mean costs nothing.
+        double m_pistonSpeedSum = 0.0;
+
+        // Draws the cycle-to-cycle variation in turbulence; seeded per chamber.
+        std::mt19937 m_random;
+        std::normal_distribution<double> m_normal{0.0, 1.0};
         static constexpr int StateSamples = 256;
 
         bool m_litLastFrame;

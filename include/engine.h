@@ -46,6 +46,22 @@ class Engine : public Part {
             double initialJitter;
             // Turbulent noise in the exhaust, as a share of the gas's dynamic pressure. 0 turns it off.
             double initialFlowNoise = 0.0;
+
+            // Heat lost to the cylinder walls: a multiplier on Woschni's correlation, or 0 for
+            // the original fixed coefficient of 100 W/m^2K.
+            double cylinderHeatTransfer = 0.0;
+            double cylinderWallTemperature = 363.15;
+            // Heat lost to the exhaust runner and pipe walls: a multiplier on turbulent pipe
+            // flow (Dittus-Boelter), or 0 for none.
+            double exhaustHeatTransfer = 0.0;
+            double exhaustWallTemperature = 700.0;
+            // How much the turbulence at the spark plug, and so how fast each cycle burns, varies
+            // from one cycle to the next: the standard deviation of its logarithm. Real engines
+            // vary by roughly 0.1. 0 makes every cycle the same.
+            double combustionVariation = 0.0;
+            // Loudness of the engine's mechanical noise (combustion knock through the block, piston
+            // slap, valves and injectors), heard from the engine bay. 0 for none.
+            double mechanicalVolume = 0.0;
         };
 
     public:
@@ -109,6 +125,12 @@ class Engine : public Part {
         double getInitialNoise() const { return m_initialNoise; }
         double getInitialJitter() const { return m_initialJitter; }
         double getInitialFlowNoise() const { return m_initialFlowNoise; }
+        double getCylinderHeatTransfer() const { return m_cylinderHeatTransfer; }
+        double getCylinderWallTemperature() const { return m_cylinderWallTemperature; }
+        double getExhaustHeatTransfer() const { return m_exhaustHeatTransfer; }
+        double getExhaustWallTemperature() const { return m_exhaustWallTemperature; }
+        double getCombustionVariation() const { return m_combustionVariation; }
+        double getMechanicalVolume() const { return m_mechanicalVolume; }
 
         virtual Simulator *createSimulator(Vehicle *vehicle, Transmission *transmission);
 
@@ -139,6 +161,12 @@ class Engine : public Part {
         double m_initialNoise;
         double m_initialJitter;
         double m_initialFlowNoise;
+        double m_cylinderHeatTransfer;
+        double m_cylinderWallTemperature;
+        double m_exhaustHeatTransfer;
+        double m_exhaustWallTemperature;
+        double m_combustionVariation;
+        double m_mechanicalVolume;
 
         ExhaustSystem *m_exhaustSystems;
         int m_exhaustSystemCount;

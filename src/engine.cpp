@@ -41,6 +41,12 @@ Engine::Engine() {
     m_initialJitter = 0.5;
     m_initialNoise = 1.0;
     m_initialFlowNoise = 0.0;
+    m_cylinderHeatTransfer = 0.0;
+    m_cylinderWallTemperature = 363.15;
+    m_exhaustHeatTransfer = 0.0;
+    m_exhaustWallTemperature = 700.0;
+    m_combustionVariation = 0.0;
+    m_mechanicalVolume = 0.0;
 }
 
 Engine::~Engine() {
@@ -73,6 +79,12 @@ void Engine::initialize(const Parameters &params) {
     m_initialJitter = params.initialJitter;
     m_initialNoise = params.initialNoise;
     m_initialFlowNoise = params.initialFlowNoise;
+    m_cylinderHeatTransfer = params.cylinderHeatTransfer;
+    m_cylinderWallTemperature = params.cylinderWallTemperature;
+    m_exhaustHeatTransfer = params.exhaustHeatTransfer;
+    m_exhaustWallTemperature = params.exhaustWallTemperature;
+    m_combustionVariation = params.combustionVariation;
+    m_mechanicalVolume = params.mechanicalVolume;
 
     m_crankshafts = new Crankshaft[m_crankshaftCount];
     m_cylinderBanks = new CylinderBank[m_cylinderBankCount];
@@ -85,6 +97,7 @@ void Engine::initialize(const Parameters &params) {
 
     for (int i = 0; i < m_exhaustSystemCount; ++i) {
         m_exhaustSystems[i].m_index = i;
+        m_exhaustSystems[i].m_engine = this;
     }
 
     for (int i = 0; i < m_cylinderCount; ++i) {

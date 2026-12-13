@@ -1,13 +1,14 @@
 # Engine Simulator, touge2k fork
 
-This is [Engine Simulator](https://github.com/ange-yaghi/engine-sim) by [AngeTheGreat](https://www.youtube.com/@angethegreat) (Ange Yaghi), the open-source version released under the MIT licence, with changes so that the game [touge2k](https://github.com/Toemmsen96/touge2k) can use it for engine sound:
+This is [Engine Simulator](https://github.com/ange-yaghi/engine-sim) by [AngeTheGreat](https://www.youtube.com/@angethegreat) (Ange Yaghi), the open-source version released under the MIT licence, with changes so that the game [touge2k](https://github.com/L-R-A/touge2k) can use it for engine sound:
 
 - It builds on Linux with clang, without Boost.
 - The script language, constraint solver and CSV reader are copied into `dependencies/submodules/` instead of linked as submodules, so that changes to them live here too.
 - The script compiler can be given extra search paths and returns its errors instead of writing a log file.
-- Some bugs are fixed, and the synthesizer's sound can be made brighter (see the commit history).
-
-touge2k builds only the simulation and its sound, not the Windows application. The application is unchanged here, but has not been rebuilt since these changes.
+- It is headless: the user interface, its graphics libraries and the Discord and video capture code are removed. What's left builds as one library that a host program drives, and the original README's install and controls sections below no longer apply.
+- The physics is more detailed: heat lost to the cylinder and pipe walls, a flame that burns over a realistic crank angle, gas properties that change with temperature, and slight variation from one combustion to the next.
+- The sound is more detailed: the exhaust and intake are simulated as pipes with a catalyst, resonator, muffler and airbox, flow and jet noise come from the gas speed, and mechanical noise comes from the simulation's own events. The intake and mechanical sound can be read separately from the exhaust.
+- Some bugs are fixed (see the commit history).
 
 The free, ready-to-run *Engine Simulator - Community Edition* is at [Engine-Simulator/engine-sim-community-edition](https://github.com/Engine-Simulator/engine-sim-community-edition); its documentation and tutorial are in `docs/` and `tutorial/`.
 

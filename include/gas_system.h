@@ -4,6 +4,7 @@
 #include "constants.h"
 #include "units.h"
 
+#include <algorithm>
 #include <cfloat>
 #include <cmath>
 
@@ -79,6 +80,20 @@ class GasSystem {
 
         inline static constexpr double kineticEnergyPerMol(double T, int degreesOfFreedom);
         inline static constexpr double heatCapacityRatio(int degreesOfFreedom);
+
+        // Real gases store more energy per degree as they heat up (vibration, and in burnt gas
+        // CO2 and water), so the heat capacity rises with temperature: cv = R (CvA + CvB T).
+        // This gives gamma 1.40 for air at 300 K, 1.33 for exhaust at 1000 K and 1.23 for
+        // burning gas at 2500 K.
+        inline static constexpr double CvA = 2.2;
+        inline static constexpr double CvB = 0.00085;
+        inline static constexpr double internalEnergyPerMol(double T);
+        inline static double temperatureFromEnergyPerMol(double u);
+        inline static constexpr double heatCapacityRatioAt(double T);
+        inline static double chokedFlowLimitFor(double hcr);
+        inline static double chokedFlowRateFor(double hcr);
+        // Energy needed to warm one mole by one kelvin at constant volume, at temperature T.
+        inline static constexpr double molarHeatCapacity(double T) { return constants::R * (CvA + CvB * T); }
         inline static double chokedFlowLimit(int degreesOfFreedom);
         inline static double chokedFlowRate(int degreesOfFreedom);
 
@@ -89,6 +104,9 @@ class GasSystem {
         inline double kineticEnergy() const;
         inline double kineticEnergy(double n) const;
         inline double kineticEnergyPerMol() const { return kineticEnergy(1.0); }
+        // Energy a mole carries when it flows out: its internal energy plus the work done
+        // pushing it along (cp T rather than cv T).
+        inline double enthalpyPerMol() const { return kineticEnergyPerMol() + constants::R * temperature(); }
         inline double totalEnergy() const;
         inline double bulkKineticEnergy() const;
         inline double c() const;
@@ -111,6 +129,12 @@ class GasSystem {
 
         int m_degreesOfFreedom = 5;
 
+        // temperature() for the energy and amount it was worked out from, as it is asked for
+        // many times between changes.
+        mutable double m_cachedE_k = -1.0;
+        mutable double m_cachedN = -1.0;
+        mutable double m_cachedT = 0.0;
+
         double m_chokedFlowLimit = 0;
         double m_chokedFlowFactorCached = 0;
 
@@ -126,6 +150,62 @@ inline constexpr double GasSystem::kineticEnergyPerMol(double T, int degreesOfFr
 
 inline constexpr double GasSystem::heatCapacityRatio(int degreesOfFreedom) {
     return 1.0 + (2.0 / degreesOfFreedom);
+}
+
+inline constexpr double GasSystem::internalEnergyPerMol(double T) {
+    return constants::R * T * (CvA + 0.5 * CvB * T);
+}
+
+inline double GasSystem::temperatureFromEnergyPerMol(double u) {
+    const double e = std::fmax(u, 0.0) / constants::R;
+    return 2 * e / (CvA + std::sqrt(CvA * CvA + 2 * CvB * e));
+}
+
+inline constexpr double GasSystem::heatCapacityRatioAt(double T) {
+    return 1.0 + 1.0 / (CvA + CvB * T);
+}
+
+namespace gas_system_tables {
+    // The choked flow constants for gamma from GammaMin to GammaMax, filled once.
+    inline constexpr double GammaMin = 1.1;
+    inline constexpr double GammaMax = 1.7;
+    inline constexpr int Steps = 600;
+
+    struct ChokedFlow {
+        double limit[Steps + 1];
+        double rate[Steps + 1];
+
+        ChokedFlow() {
+            for (int i = 0; i <= Steps; ++i) {
+                const double hcr = GammaMin + (GammaMax - GammaMin) * i / Steps;
+                limit[i] = std::pow((2.0 / (hcr + 1)), hcr / (hcr - 1));
+                rate[i] = std::sqrt(hcr) * std::pow(2 / (hcr + 1), (hcr + 1) / (2 * (hcr - 1)));
+            }
+        }
+
+        inline double lookup(const double *table, double hcr) const {
+            const double x = (std::fmin(std::fmax(hcr, GammaMin), GammaMax) - GammaMin)
+                * (Steps / (GammaMax - GammaMin));
+            const int i = std::min(static_cast<int>(x), Steps - 1);
+            const double s = x - i;
+            return table[i] * (1 - s) + table[i + 1] * s;
+        }
+    };
+
+    inline const ChokedFlow &chokedFlow() {
+        static const ChokedFlow table;
+        return table;
+    }
+}
+
+inline double GasSystem::chokedFlowLimitFor(double hcr) {
+    const auto &t = gas_system_tables::chokedFlow();
+    return t.lookup(t.limit, hcr);
+}
+
+inline double GasSystem::chokedFlowRateFor(double hcr) {
+    const auto &t = gas_system_tables::chokedFlow();
+    return t.lookup(t.rate, hcr);
 }
 
 inline double GasSystem::chokedFlowLimit(int degreesOfFreedom) {
@@ -212,24 +292,14 @@ inline double GasSystem::dynamicPressure(double dx, double dy) const {
     // Below is equivalent to:
     // staticPressure * pow(1 + ((hcr - 1) / 2) * machNumber * machNumber, hcr / (hcr - 1)) - 1)
 
-    const double x = 1 + ((hcr - 1) / 2) * machNumber_squared;
-    double x_d;
-    switch (m_degreesOfFreedom) {
-    case 3:
-        x_d = x * x * x * x * x;
-        break;
-    case 5:
-    {
-        const double x_2 = x * x;
-        const double x_3 = x_2 * x;
-        x_d = x_3 * x_3 * x;
-        break;
-    }
-    default:
-        x_d = x;
-    }
-
-    return staticPressure * (std::sqrt(x_d) - 1);
+    // Isentropic stagnation pressure, (1 + (hcr - 1) / 2 M^2)^(hcr / (hcr - 1)) - 1, as its
+    // series in M^2: within 0.1% up to Mach 1, which the gas never passes, and much cheaper.
+    const double m2 = std::fmin(machNumber_squared, 1.0);
+    const double a1 = hcr / 2;
+    const double a2 = a1 / 4;
+    const double a3 = a2 * (2 - hcr) / 6;
+    const double a4 = a3 * (3 - 2 * hcr) / 8;
+    return staticPressure * m2 * (a1 + m2 * (a2 + m2 * (a3 + m2 * a4)));
 }
 
 inline double GasSystem::mass() const {
@@ -239,13 +309,18 @@ inline double GasSystem::mass() const {
 inline double GasSystem::pressure() const {
     const double volume = this->volume();
     return (volume != 0)
-        ? kineticEnergy() / (0.5 * m_degreesOfFreedom * volume)
+        ? n() * constants::R * temperature() / volume
         : 0;
 }
 
 inline double GasSystem::temperature() const {
     if (n() == 0) return 0;
-    else return kineticEnergy() / (0.5 * m_degreesOfFreedom * n() * constants::R);
+    if (m_state.E_k != m_cachedE_k || m_state.n_mol != m_cachedN) {
+        m_cachedE_k = m_state.E_k;
+        m_cachedN = m_state.n_mol;
+        m_cachedT = temperatureFromEnergyPerMol(m_state.E_k / m_state.n_mol);
+    }
+    return m_cachedT;
 }
 
 inline double GasSystem::velocity_x() const {
@@ -279,7 +354,7 @@ inline double GasSystem::n_o2() const {
 }
 
 inline double GasSystem::heatCapacityRatio() const {
-    return heatCapacityRatio(m_degreesOfFreedom);
+    return heatCapacityRatioAt(temperature());
 }
 
 #endif /* ATG_ENGINE_SIM_GAS_SYSTEM_H */

@@ -15,7 +15,9 @@ LevelingFilter::~LevelingFilter() {
 }
 
 float LevelingFilter::f(float sample) {
-    m_peak = 0.999f * m_peak;
+    // The peak is let go over about half a second at 44.1 kHz (it was 23 ms), so the gain holds
+    // through an engine cycle instead of pumping within it, which bent the shape of each pulse.
+    m_peak = 0.99995f * m_peak;
     if (std::abs(sample) > m_peak) {
         m_peak = std::abs(sample);
     }

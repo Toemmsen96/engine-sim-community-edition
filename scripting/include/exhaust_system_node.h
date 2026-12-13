@@ -35,6 +35,18 @@ namespace es_script {
             addInput("audio_volume", &m_parameters.audioVolume);
             addInput("velocity_decay", &m_parameters.velocityDecay);
             addInput("impulse_response", &m_impulseResponse, InputTarget::Type::Object);
+            addInput("pipe_diameter", &m_parameters.pipeDiameter);
+            addInput("front_pipe_length", &m_parameters.frontPipeLength);
+            addInput("catalyst_length", &m_parameters.catalystLength);
+            addInput("catalyst_diameter", &m_parameters.catalystDiameter);
+            addInput("resonator_length", &m_parameters.resonatorLength);
+            addInput("resonator_diameter", &m_parameters.resonatorDiameter);
+            addInput("mid_pipe_length", &m_parameters.midPipeLength);
+            addInput("muffler_length", &m_parameters.mufflerLength);
+            addInput("muffler_diameter", &m_parameters.mufflerDiameter);
+            addInput("muffler_absorption", &m_parameters.mufflerAbsorption);
+            addInput("tailpipe_length", &m_parameters.tailpipeLength);
+            addInput("jet_noise", &m_parameters.jetNoise);
 
             ObjectReferenceNode<ExhaustSystemNode>::registerInputs();
         }

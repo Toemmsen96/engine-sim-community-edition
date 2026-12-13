@@ -8,6 +8,8 @@
 #include "jitter_filter.h"
 #include "ring_buffer.h"
 #include "butterworth_low_pass_filter.h"
+#include "duct_filter.h"
+#include "modal_filter.h"
 
 #include <cinttypes>
 #include <thread>
@@ -55,7 +57,15 @@ class Synthesizer {
             ButterworthLowPassFilter<float> airNoiseLowPass;
             LowPassFilter inputDcFilter;
             ButterworthLowPassFilter<double> antialiasing;
+            DuctFilter duct;
+            ModalFilter modal;
+            // Which output the channel goes to: 0 the rear (exhaust), 1 the front (engine bay).
+            int bus = 0;
         };
+
+        // Output buses: the sound at the tailpipes and the sound from the engine bay.
+        static constexpr int RearBus = 0;
+        static constexpr int FrontBus = 1;
 
     public:
         Synthesizer();
@@ -67,11 +77,28 @@ class Synthesizer {
             unsigned int samples,
             float volume,
             int index);
+        // Sends a channel through pipes and chambers before its impulse response; see DuctFilter.
+        // See DuctFilter::setOutletMach.
+        void setDuctOutletMach(int index, float mach) { m_filters[index].duct.setOutletMach(mach); }
+
+        void setChannelBus(int index, int bus) { m_filters[index].bus = bus; }
+        // Rings a channel through a solid's vibration modes instead of the shaping below; see
+        // ModalFilter. Its input is then a force, in arbitrary units.
+        void initializeModal(int index, const std::vector<ModalFilter::Mode> &modes);
+
+        void initializeDuct(
+            int index,
+            const std::vector<DuctFilter::Section> &sections,
+            double speedOfSound,
+            double sourceReflection,
+            double jetNoise = 0.0);
         void startAudioRenderingThread();
         void endAudioRenderingThread();
         void destroy();
 
-        int readAudioOutput(int samples, int16_t *buffer);
+        // The rear bus into buffer and, if front is given, the front bus into front; without front
+        // both buses are mixed into buffer.
+        int readAudioOutput(int samples, int16_t *buffer, int16_t *front = nullptr);
 
         void writeInput(const double *data);
         void endInputBlock();
@@ -89,6 +116,7 @@ class Synthesizer {
         void setInputSampleRate(double sampleRate);
         double getInputSampleRate() const { return m_inputSampleRate; }
 
+        // Renders one sample of each bus; returns the rear one and leaves the front in m_frontSample.
         int16_t renderAudio(int inputOffset);
 
         double getLevelerGain();
@@ -108,6 +136,23 @@ class Synthesizer {
         double m_lastInputSampleOffset;
 
         RingBuffer<int16_t> m_audioBuffer;
+        // The front bus, always the same length as m_audioBuffer.
+        RingBuffer<int16_t> m_frontBuffer;
+        int16_t m_frontSample = 0;
+        ButterworthLowPassFilter<float> m_antialiasingFront;
+
+        // Two second-order high-passes in a row on each output, at 55 Hz. The lowest pipe resonance makes
+        // the idle's firing fundamental (40 Hz) boom some 20 dB above its harmonics, far more than in
+        // recordings, and most speakers can't play it anyway; it would also set the leveller's gain for
+        // everything else. From about 60 Hz up they take little.
+        struct HighPass {
+            float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+            float x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+            void initialize(float cutoff, float sampleRate);
+            float f(float x);
+        };
+        HighPass m_highPassRear[2];
+        HighPass m_highPassFront[2];
         int m_audioBufferSize;
 
         float m_inputSampleRate;

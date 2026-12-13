@@ -4,6 +4,9 @@
 #include "part.h"
 
 #include "gas_system.h"
+#include "duct_filter.h"
+
+#include <vector>
 
 class Intake : public Part {
     public:
@@ -34,6 +37,20 @@ class Intake : public Part {
 
             // Velocity decay factor
             double VelocityDecay = 0.5;
+
+            // Loudness of the intake's own sound, 0 for none, and the ducts it passes through to the air
+            // (m): a tube from the throttle to the airbox, the airbox with its filter, and the snorkel.
+            double AudioVolume = 0.0;
+            // The hiss of air jetting past a part-open throttle plate, as a share of the jet's
+            // momentum. 0 for none.
+            double ThrottleNoise = 0.0;
+            double TubeLength = 0.4;
+            double TubeDiameter = 0.07;
+            double AirboxLength = 0.3;
+            double AirboxDiameter = 0.2;
+            double AirboxAbsorption = 0.3;
+            double SnorkelLength = 0.2;
+            double SnorkelDiameter = 0.06;
         };
 
     public:
@@ -50,6 +67,9 @@ class Intake : public Part {
         inline double getRunnerLength() const { return m_runnerLength; }
         inline double getPlenumCrossSectionArea() const { return m_crossSectionArea; }
         inline double getVelocityDecay() const { return m_velocityDecay; }
+        inline double getAudioVolume() const { return m_audioVolume; }
+        inline double getThrottleNoise() const { return m_throttleNoise; }
+        inline const std::vector<DuctFilter::Section> &getAirboxSections() const { return m_airboxSections; }
 
         GasSystem m_system;
         double m_throttle;
@@ -67,6 +87,9 @@ class Intake : public Part {
         double m_idleThrottlePlatePosition;
         double m_runnerLength;
         double m_velocityDecay;
+        double m_audioVolume;
+        double m_throttleNoise;
+        std::vector<DuctFilter::Section> m_airboxSections;
 
         GasSystem m_atmosphere;
 };

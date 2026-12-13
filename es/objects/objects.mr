@@ -91,6 +91,12 @@ private node _engine => __engine_sim__engine {
     input jitter [float];
     input noise [float];
     input flow_noise [float];
+    input cylinder_heat_transfer [float];
+    input cylinder_wall_temperature [float];
+    input exhaust_heat_transfer [float];
+    input exhaust_wall_temperature [float];
+    input combustion_variation [float];
+    input mechanical_volume [float];
 
     alias output __out [engine_channel];
 }
@@ -116,6 +122,12 @@ public node engine {
     input jitter: 0.5;
     input noise: 1.0;
     input flow_noise: 0.0;
+    input cylinder_heat_transfer: 0.0;
+    input cylinder_wall_temperature: (90.0 * units.C) + units.K0;
+    input exhaust_heat_transfer: 0.0;
+    input exhaust_wall_temperature: (425.0 * units.C) + units.K0;
+    input combustion_variation: 0.0;
+    input mechanical_volume: 0.0;
 
     alias output __out [_engine]:
         _engine(
@@ -135,7 +147,13 @@ public node engine {
             hf_gain: hf_gain,
             jitter: jitter,
             noise: noise,
-            flow_noise: flow_noise
+            flow_noise: flow_noise,
+            cylinder_heat_transfer: cylinder_heat_transfer,
+            cylinder_wall_temperature: cylinder_wall_temperature,
+            exhaust_heat_transfer: exhaust_heat_transfer,
+            exhaust_wall_temperature: exhaust_wall_temperature,
+            combustion_variation: combustion_variation,
+            mechanical_volume: mechanical_volume
         );
 }
 
@@ -495,6 +513,17 @@ public node intake_parameters {
     input runner_length: 4.0 * units.inch;
     input runner_flow_rate: k_carb(200.0);
     input velocity_decay: 0.25;
+
+    // The intake's own sound, 0 for none, and the ducts it passes through to the air.
+    input audio_volume: 0.0;
+    input throttle_noise: 0.0;
+    input intake_tube_length: 0.4 * units.m;
+    input intake_tube_diameter: 7.0 * units.cm;
+    input airbox_length: 0.3 * units.m;
+    input airbox_diameter: 20.0 * units.cm;
+    input airbox_absorption: 0.3;
+    input snorkel_length: 0.2 * units.m;
+    input snorkel_diameter: 6.0 * units.cm;
 }
 
 private node _intake => __engine_sim__intake {
@@ -508,6 +537,15 @@ private node _intake => __engine_sim__intake {
     input throttle_gamma [float];
     input runner_length [float];
     input velocity_decay [float];
+    input audio_volume [float];
+    input throttle_noise [float];
+    input intake_tube_length [float];
+    input intake_tube_diameter [float];
+    input airbox_length [float];
+    input airbox_diameter [float];
+    input airbox_absorption [float];
+    input snorkel_length [float];
+    input snorkel_diameter [float];
     alias output __out [intake_channel];
 }
 
@@ -523,6 +561,15 @@ public node intake {
     input throttle_gamma: parameters.throttle_gamma;
     input runner_length: parameters.runner_length;
     input velocity_decay: parameters.velocity_decay;
+    input audio_volume: parameters.audio_volume;
+    input throttle_noise: parameters.throttle_noise;
+    input intake_tube_length: parameters.intake_tube_length;
+    input intake_tube_diameter: parameters.intake_tube_diameter;
+    input airbox_length: parameters.airbox_length;
+    input airbox_diameter: parameters.airbox_diameter;
+    input airbox_absorption: parameters.airbox_absorption;
+    input snorkel_length: parameters.snorkel_length;
+    input snorkel_diameter: parameters.snorkel_diameter;
     alias output __out [_intake]:
         _intake(
             plenum_volume: plenum_volume,
@@ -534,7 +581,16 @@ public node intake {
             idle_throttle_plate_position: idle_throttle_plate_position,
             throttle_gamma: throttle_gamma,
             runner_length: runner_length,
-            velocity_decay: velocity_decay
+            velocity_decay: velocity_decay,
+            audio_volume: audio_volume,
+            throttle_noise: throttle_noise,
+            intake_tube_length: intake_tube_length,
+            intake_tube_diameter: intake_tube_diameter,
+            airbox_length: airbox_length,
+            airbox_diameter: airbox_diameter,
+            airbox_absorption: airbox_absorption,
+            snorkel_length: snorkel_length,
+            snorkel_diameter: snorkel_diameter
         );
 }
 
@@ -554,6 +610,23 @@ public node exhaust_system_parameters {
     input primary_flow_rate: k_carb(100.0);
     input audio_volume: 1.0;
     input velocity_decay: 1.0;
+
+    // The pipes and silencers after the collector, for the sound only. With a muffler_length the sound
+    // is simulated travelling through them; without one it is made as before.
+    input pipe_diameter: 2.0 * units.inch;
+    input front_pipe_length: 1.0 * units.m;
+    input catalyst_length: 0.0;
+    input catalyst_diameter: 4.5 * units.inch;
+    input resonator_length: 0.0;
+    input resonator_diameter: 4.0 * units.inch;
+    input mid_pipe_length: 1.0 * units.m;
+    input muffler_length: 0.0;
+    input muffler_diameter: 8.0 * units.inch;
+    input muffler_absorption: 0.5;
+    input tailpipe_length: 0.5 * units.m;
+    // The rush of the gas leaving the tailpipe, which the silencers don't damp: 1 for a typical amount,
+    // 0 for none.
+    input jet_noise: 1.0;
 }
 
 private node _exhaust_system => __engine_sim__exhaust_system {
@@ -565,6 +638,18 @@ private node _exhaust_system => __engine_sim__exhaust_system {
     input audio_volume [float];
     input velocity_decay [float];
     input impulse_response [impulse_response];
+    input pipe_diameter [float];
+    input front_pipe_length [float];
+    input catalyst_length [float];
+    input catalyst_diameter [float];
+    input resonator_length [float];
+    input resonator_diameter [float];
+    input mid_pipe_length [float];
+    input muffler_length [float];
+    input muffler_diameter [float];
+    input muffler_absorption [float];
+    input tailpipe_length [float];
+    input jet_noise [float];
     alias output __out [exhaust_system_channel];
 }
 
@@ -578,6 +663,18 @@ public node exhaust_system {
     input audio_volume: parameters.audio_volume;
     input velocity_decay: parameters.velocity_decay;
     input impulse_response;
+    input pipe_diameter: parameters.pipe_diameter;
+    input front_pipe_length: parameters.front_pipe_length;
+    input catalyst_length: parameters.catalyst_length;
+    input catalyst_diameter: parameters.catalyst_diameter;
+    input resonator_length: parameters.resonator_length;
+    input resonator_diameter: parameters.resonator_diameter;
+    input mid_pipe_length: parameters.mid_pipe_length;
+    input muffler_length: parameters.muffler_length;
+    input muffler_diameter: parameters.muffler_diameter;
+    input muffler_absorption: parameters.muffler_absorption;
+    input tailpipe_length: parameters.tailpipe_length;
+    input jet_noise: parameters.jet_noise;
     alias output __out [_exhaust_system]:
         _exhaust_system(
             length: length,
@@ -587,7 +684,19 @@ public node exhaust_system {
             primary_flow_rate: primary_flow_rate,
             audio_volume: audio_volume,
             velocity_decay: velocity_decay,
-            impulse_response: impulse_response
+            impulse_response: impulse_response,
+            pipe_diameter: pipe_diameter,
+            front_pipe_length: front_pipe_length,
+            catalyst_length: catalyst_length,
+            catalyst_diameter: catalyst_diameter,
+            resonator_length: resonator_length,
+            resonator_diameter: resonator_diameter,
+            mid_pipe_length: mid_pipe_length,
+            muffler_length: muffler_length,
+            muffler_diameter: muffler_diameter,
+            muffler_absorption: muffler_absorption,
+            tailpipe_length: tailpipe_length,
+            jet_noise: jet_noise
         );
 }
 

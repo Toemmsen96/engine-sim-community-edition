@@ -38,6 +38,15 @@ namespace es_script {
             addInput("throttle_gamma", &m_throttleGammaUnused);
             addInput("runner_length", &m_parameters.RunnerLength);
             addInput("velocity_decay", &m_parameters.VelocityDecay);
+            addInput("audio_volume", &m_parameters.AudioVolume);
+            addInput("throttle_noise", &m_parameters.ThrottleNoise);
+            addInput("intake_tube_length", &m_parameters.TubeLength);
+            addInput("intake_tube_diameter", &m_parameters.TubeDiameter);
+            addInput("airbox_length", &m_parameters.AirboxLength);
+            addInput("airbox_diameter", &m_parameters.AirboxDiameter);
+            addInput("airbox_absorption", &m_parameters.AirboxAbsorption);
+            addInput("snorkel_length", &m_parameters.SnorkelLength);
+            addInput("snorkel_diameter", &m_parameters.SnorkelDiameter);
 
             ObjectReferenceNode<IntakeNode>::registerInputs();
         }

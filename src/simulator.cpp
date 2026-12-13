@@ -206,9 +206,38 @@ void Simulator::initializeSynthesizer() {
     synthParams.audioBufferSize = 44100;
     synthParams.audioSampleRate = 44100;
     synthParams.inputBufferSize = 44100;
-    synthParams.inputChannelCount = m_engine->getExhaustSystemCount();
+    // A channel for each exhaust system, then one for each intake, then the engine's mechanical noise:
+    // its block, then its valvetrain.
+    const int exhaustCount = m_engine->getExhaustSystemCount();
+    const int intakeCount = m_engine->getIntakeCount();
+    synthParams.inputChannelCount = exhaustCount + intakeCount + 2;
     synthParams.inputSampleRate = static_cast<float>(getSimulationFrequency());
     m_synthesizer.initialize(synthParams);
+
+    // Exhaust gas is hot, so sound travels faster in it than in the intake air. The exhaust sound enters
+    // from the collector, which reflects some back; the intake's from the plenum, a larger volume.
+    for (int i = 0; i < exhaustCount; ++i) {
+        const auto &sections = m_engine->getExhaustSystem(i)->getMufflerSections();
+        if (!sections.empty()) m_synthesizer.initializeDuct(i, sections, 500.0, 0.5, m_engine->getExhaustSystem(i)->getJetNoise());
+    }
+    for (int i = 0; i < intakeCount; ++i) {
+        m_synthesizer.initializeDuct(exhaustCount + i, m_engine->getIntake(i)->getAirboxSections(), 345.0, -0.5);
+        m_synthesizer.setChannelBus(exhaustCount + i, Synthesizer::FrontBus);
+    }
+
+    // The block and head ring at their own frequencies when knocked: a cast block in the hundreds of Hz
+    // to a few kHz, the thin cam cover and valvetrain higher and shorter. Typical inline-6 values.
+    const int block = exhaustCount + intakeCount;
+    // Bolted to the car, with oil, gaskets and covers, they are heavily damped: each rings for a few
+    // milliseconds, a dull knock rather than a tone.
+    m_synthesizer.initializeModal(block, {
+        { 640.0, 0.010, 1.0 }, { 1080.0, 0.008, 0.9 }, { 1630.0, 0.007, 0.8 }, { 2270.0, 0.006, 0.7 },
+        { 3090.0, 0.005, 0.55 }, { 4210.0, 0.004, 0.45 }, { 5570.0, 0.003, 0.3 } });
+    m_synthesizer.initializeModal(block + 1, {
+        { 1830.0, 0.005, 0.5 }, { 2870.0, 0.004, 0.8 }, { 3710.0, 0.004, 1.0 }, { 4630.0, 0.003, 0.9 },
+        { 5890.0, 0.003, 0.7 }, { 7090.0, 0.002, 0.5 } });
+    m_synthesizer.setChannelBus(block, Synthesizer::FrontBus);
+    m_synthesizer.setChannelBus(block + 1, Synthesizer::FrontBus);
 }
 
 void Simulator::simulateStep_() {

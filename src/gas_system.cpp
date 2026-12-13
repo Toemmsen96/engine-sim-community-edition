@@ -17,18 +17,17 @@ void GasSystem::initialize(double P, double V, double T, const Mix &mix, int deg
     m_degreesOfFreedom = degreesOfFreedom;
     m_state.n_mol = P * V / (constants::R * T);
     m_state.V = V;
-    m_state.E_k = T * (0.5 * degreesOfFreedom * m_state.n_mol * constants::R);
+    m_state.E_k = m_state.n_mol * internalEnergyPerMol(T);
     m_state.mix = mix;
     m_state.momentum[0] = m_state.momentum[1] = 0;
 
-    const double hcr = heatCapacityRatio();
     m_chokedFlowLimit = chokedFlowLimit(degreesOfFreedom);
     m_chokedFlowFactorCached = chokedFlowRate(degreesOfFreedom);
 }
 
 void GasSystem::reset(double P, double T, const Mix &mix) {
     m_state.n_mol = P * volume() / (constants::R * T);
-    m_state.E_k = T * (0.5 * m_degreesOfFreedom * m_state.n_mol * constants::R);
+    m_state.E_k = m_state.n_mol * internalEnergyPerMol(T);
     m_state.mix = mix;
     m_state.momentum[0] = m_state.momentum[1] = 0;
 }
@@ -54,11 +53,13 @@ void GasSystem::changeVolume(double dV) {
 }
 
 void GasSystem::changePressure(double dP) {
-    m_state.E_k += dP * volume() * m_degreesOfFreedom * 0.5;
+    if (n() <= 0) return;
+    const double T = (pressure() + dP) * volume() / (n() * constants::R);
+    m_state.E_k = n() * internalEnergyPerMol(std::fmax(T, 0.0));
 }
 
 void GasSystem::changeTemperature(double dT) {
-    m_state.E_k += dT * 0.5 * m_degreesOfFreedom * n() * constants::R;
+    changeTemperature(dT, n());
 }
 
 void GasSystem::changeEnergy(double dE) {
@@ -76,7 +77,8 @@ void GasSystem::injectFuel(double n) {
 }
 
 void GasSystem::changeTemperature(double dT, double n) {
-    m_state.E_k += dT * 0.5 * m_degreesOfFreedom * n * constants::R;
+    const double T = temperature();
+    m_state.E_k += n * (internalEnergyPerMol(std::fmax(T + dT, 0.0)) - internalEnergyPerMol(T));
 }
 
 double GasSystem::react(double n, const Mix &mix) {
@@ -386,18 +388,20 @@ double GasSystem::flow(const FlowParameters &params) {
         direction = -1.0;
     }
 
+    const double sourceHcr = source->heatCapacityRatio();
     double flow = params.dt * flowRate(
         params.k_flow,
         sourcePressure,
         sinkPressure,
         source->temperature(),
         sink->temperature(),
-        source->heatCapacityRatio(),
-        source->m_chokedFlowLimit,
-        source->m_chokedFlowFactorCached);
+        sourceHcr,
+        chokedFlowLimitFor(sourceHcr),
+        chokedFlowRateFor(sourceHcr));
 
-    const double maxFlow = source->pressureEquilibriumMaxFlow(sink);
-    flow = clamp(flow, 0.0, 0.9 * source->n());
+    // Each mole leaving takes gamma times its share of the energy, so cap the share that
+    // can leave in one step to keep the source's energy positive.
+    flow = clamp(flow, 0.0, (0.9 / sourceHcr) * source->n());
 
     const double fraction = flow / source->n();
     const double fractionVolume = fraction * source->volume();
@@ -413,7 +417,7 @@ double GasSystem::flow(const FlowParameters &params) {
 
         const double s0 = source->totalEnergy() + sink->totalEnergy();
 
-        const double E_k_per_mol = source->kineticEnergyPerMol();
+        const double E_k_per_mol = source->enthalpyPerMol();
         sink->gainN(flow, E_k_per_mol, source->mix());
         source->loseN(flow, E_k_per_mol);
 
@@ -520,6 +524,7 @@ double GasSystem::flow(const FlowParameters &params) {
 }
 
 double GasSystem::flow(double k_flow, double dt, double P_env, double T_env, const Mix &mix) {
+    const double hcr = heatCapacityRatio();
     const double maxFlow = pressureEquilibriumMaxFlow(P_env, T_env);
     double flow = dt * flowRate(
         k_flow,
@@ -527,9 +532,9 @@ double GasSystem::flow(double k_flow, double dt, double P_env, double T_env, con
         P_env,
         temperature(),
         T_env,
-        heatCapacityRatio(),
-        m_chokedFlowLimit,
-        m_chokedFlowFactorCached);
+        hcr,
+        chokedFlowLimitFor(hcr),
+        chokedFlowRateFor(hcr));
 
     if (std::abs(flow) > std::abs(maxFlow)) {
         flow = maxFlow;
@@ -537,14 +542,18 @@ double GasSystem::flow(double k_flow, double dt, double P_env, double T_env, con
 
     if (flow < 0) {
         const double bulk_E_k_0 = bulkKineticEnergy();
-        gainN(-flow, kineticEnergyPerMol(T_env, m_degreesOfFreedom), mix);
+        gainN(
+            -flow,
+            internalEnergyPerMol(T_env) + constants::R * T_env,
+            mix);
         const double bulk_E_k_1 = bulkKineticEnergy();
 
         m_state.E_k += (bulk_E_k_1 - bulk_E_k_0);
     }
     else {
+        flow = std::fmin(flow, (0.9 / heatCapacityRatio()) * n());
         const double starting_n = n();
-        loseN(flow, kineticEnergyPerMol());
+        loseN(flow, enthalpyPerMol());
 
         m_state.momentum[0] -= (flow / starting_n) * m_state.momentum[0];
         m_state.momentum[1] -= (flow / starting_n) * m_state.momentum[1];
@@ -582,11 +591,8 @@ double GasSystem::pressureEquilibriumMaxFlow(const GasSystem *b) const {
 }
 
 double GasSystem::pressureEquilibriumMaxFlow(double P_env, double T_env) const {
-    if (pressure() > P_env) {
-        return -(P_env * (0.5 * m_degreesOfFreedom * volume()) - kineticEnergy()) / kineticEnergyPerMol();
-    }
-    else {
-        const double E_k_per_mol_env = 0.5 * T_env * constants::R * m_degreesOfFreedom;
-        return -(P_env * (0.5 * m_degreesOfFreedom * volume()) - kineticEnergy()) / E_k_per_mol_env;
-    }
+    // Moles that would bring the pressure to P_env at the temperature the gas has now.
+    const double T = (pressure() > P_env) ? temperature() : T_env;
+    if (T <= 0) return 0;
+    return (pressure() - P_env) * volume() / (constants::R * T);
 }

@@ -1,6 +1,11 @@
 #include "../include/exhaust_system.h"
 
 #include "../include/units.h"
+#include "../include/constants.h"
+#include "../include/engine.h"
+#include "../include/wall_heat.h"
+
+#include <algorithm>
 
 ExhaustSystem::ExhaustSystem() {
     m_primaryFlowRate = 0;
@@ -9,6 +14,7 @@ ExhaustSystem::ExhaustSystem() {
     m_length = 0;
     m_primaryTubeLength = 0;
     m_audioVolume = 0;
+    m_pipeArea = 0;
     m_velocityDecay = 0;
     m_flow = 0;
     m_index = -1;
@@ -47,10 +53,50 @@ void ExhaustSystem::initialize(const Parameters &params) {
     m_audioVolume = params.audioVolume;
     m_outletFlowRate = params.outletFlowRate;
     m_collectorCrossSectionArea = params.collectorCrossSectionArea;
+    m_collectorDiameter = std::sqrt(4 * m_collectorCrossSectionArea / constants::pi);
     m_velocityDecay = params.velocityDecay;
     m_impulseResponse = params.impulseResponse;
     m_length = params.length;
     m_primaryTubeLength = params.primaryTubeLength;
+
+    m_mufflerSections.clear();
+    m_pipeArea = 0;
+    if (params.mufflerLength > 0 && params.pipeDiameter > 0) {
+        auto area = [](double diameter) { return constants::pi * diameter * diameter / 4; };
+        m_pipeArea = area(params.pipeDiameter);
+
+        // Front pipe (with the catalyst a short way down it, if there is one), resonator, mid pipe,
+        // muffler and tailpipe. A straight-through resonator is a perforated pipe in packing, so it mostly
+        // takes the highs; a catalyst's honeycomb damps a little.
+        m_jetNoise = params.jetNoise;
+        auto &s = m_mufflerSections;
+        if (params.catalystLength > 0) {
+            const double beforeCatalyst = std::min(0.3, params.frontPipeLength);
+            s.push_back({ beforeCatalyst, m_pipeArea, 0.0 });
+            s.push_back({ params.catalystLength, area(params.catalystDiameter), 0.15 });
+            s.push_back({ std::max(0.05, params.frontPipeLength - beforeCatalyst), m_pipeArea, 0.0 });
+        }
+        else {
+            s.push_back({ params.frontPipeLength, m_pipeArea, 0.0 });
+        }
+        if (params.resonatorLength > 0) {
+            s.push_back({ params.resonatorLength, area(params.resonatorDiameter), 0.35 });
+            s.push_back({ params.midPipeLength, m_pipeArea, 0.0 });
+        }
+        s.push_back({ params.mufflerLength, area(params.mufflerDiameter), params.mufflerAbsorption });
+        s.push_back({ params.tailpipeLength, m_pipeArea, 0.0 });
+
+        // The gas cools on its way, from about 600 C after the collector to about 300 C at the tailpipe,
+        // and sound travels at about 520 m/s and 420 m/s in it.
+        double total = 0;
+        for (const auto &section : s) total += section.length;
+        double position = 0;
+        for (auto &section : s) {
+            const double middle = (position + section.length / 2) / total;
+            section.speedOfSound = 520.0 - 100.0 * middle;
+            position += section.length;
+        }
+    }
 }
 
 void ExhaustSystem::destroy() {
@@ -75,6 +121,22 @@ void ExhaustSystem::process(double dt) {
     flowParams.k_flow = m_outletFlowRate;
 
     m_flow = m_system.flow(flowParams);
+
+    const double heatTransfer = (m_engine != nullptr) ? m_engine->getExhaustHeatTransfer() : 0.0;
+    m_heatFlow += std::abs(m_flow);
+    if (heatTransfer > 0 && ++m_heatStep >= wall_heat::PipeStepInterval) {
+        const double stepTime = dt * m_heatStep;
+        const double h = heatTransfer * wall_heat::pipe(
+            &m_system, m_heatFlow / stepTime, m_collectorCrossSectionArea, m_collectorDiameter);
+        m_heatStep = 0;
+        m_heatFlow = 0;
+        wall_heat::exchange(
+            &m_system,
+            h,
+            constants::pi * m_collectorDiameter * m_length,
+            m_engine->getExhaustWallTemperature(),
+            stepTime);
+    }
 
     m_system.dissipateExcessVelocity();
     m_system.updateVelocity(dt, m_velocityDecay);

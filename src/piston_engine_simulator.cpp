@@ -3,6 +3,7 @@
 #include "../include/constants.h"
 #include "../include/units.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <assert.h>
@@ -22,6 +23,7 @@ PistonEngineSimulator::PistonEngineSimulator() {
     m_crankshaftLinks = nullptr;
 
     m_exhaustFlowStagingBuffer = nullptr;
+    m_delayFilterFrequency = 0;
 
     m_derivativeFilter.m_dt = 1.0;
     m_fluidSimulationSteps = 8;
@@ -216,20 +218,43 @@ void PistonEngineSimulator::placeAndInitialize() {
             units::celcius(25.0)
         );
 
-        Piston *piston = m_engine->getChamber(i)->getPiston();
-        CylinderHead *head = m_engine->getChamber(i)->getCylinderHead();
-        ExhaustSystem *exhaust = head->getExhaustSystem(piston->getCylinderIndex());
-        const double exhaustLength =
-            head->getHeaderPrimaryLength(piston->getCylinderIndex())
-            + exhaust->getLength();
-        const double speedOfSound = 343.0 * units::m / units::sec;
-        const double delay = exhaustLength / speedOfSound;
-        m_delayFilters[i].initialize(delay, 10000.0);
     }
+    initializeDelayFilters();
 
     m_engine->getIgnitionModule()->reset();
 
-    m_exhaustFlowStagingBuffer = new double[m_engine->getExhaustSystemCount()];
+    m_exhaustFlowStagingBuffer =
+        new double[m_engine->getExhaustSystemCount() + m_engine->getIntakeCount() + 2];
+    m_mechanical.assign(m_engine->getCylinderCount(), MechanicalState());
+    m_intakeStepFlow.assign(m_engine->getIntakeCount(), 0.0);
+    m_turbulenceFilter.assign(2 * m_engine->getCylinderCount(), 0.0);
+    m_waveFilter.assign(2 * m_engine->getCylinderCount(), 0.0);
+    m_intakeWaveFilter.assign(2 * m_engine->getIntakeCount(), 0.0);
+    m_mechanicalFilter.assign(4, 0.0);
+    m_outletMach.assign(m_engine->getExhaustSystemCount(), 0.0);
+}
+
+void PistonEngineSimulator::initializeDelayFilters() {
+    // Each exhaust pulse reaches the collector after travelling down its primary. The delays are counted in
+    // simulation steps, so they follow the simulation frequency, which the host may change after setup.
+    m_delayFilterFrequency = getSimulationFrequency();
+    for (int i = 0; i < m_engine->getCylinderCount(); ++i) {
+        Piston *piston = m_engine->getChamber(i)->getPiston();
+        CylinderHead *head = m_engine->getChamber(i)->getCylinderHead();
+        ExhaustSystem *exhaust = head->getExhaustSystem(piston->getCylinderIndex());
+        const double primaryLength = head->getHeaderPrimaryLength(piston->getCylinderIndex());
+
+        double delay;
+        if (!exhaust->getMufflerSections().empty()) {
+            // The rest of the way is simulated as waves, in gas at about 600 C.
+            delay = primaryLength / (550.0 * units::m / units::sec);
+        }
+        else {
+            // As engine-sim always did: the whole way, at the speed of sound in cold air.
+            delay = (primaryLength + exhaust->getLength()) / (343.0 * units::m / units::sec);
+        }
+        m_delayFilters[i].initialize(delay, m_delayFilterFrequency);
+    }
 }
 
 void PistonEngineSimulator::placeCylinder(int i) {
@@ -303,6 +328,7 @@ void PistonEngineSimulator::simulateStep_() {
     const int exhaustSystemCount = m_engine->getExhaustSystemCount();
     const int intakeCount = m_engine->getIntakeCount();
     const double fluidTimestep = timestep / m_fluidSimulationSteps;
+    std::fill(m_intakeStepFlow.begin(), m_intakeStepFlow.end(), 0.0);
     for (int i = 0; i < m_fluidSimulationSteps; ++i) {
         for (int j = 0; j < exhaustSystemCount; ++j) {
             m_engine->getExhaustSystem(j)->process(fluidTimestep);
@@ -311,6 +337,7 @@ void PistonEngineSimulator::simulateStep_() {
         for (int j = 0; j < intakeCount; ++j) {
             m_engine->getIntake(j)->process(fluidTimestep);
             m_engine->getIntake(j)->m_flowRate += m_engine->getIntake(j)->m_flow;
+            m_intakeStepFlow[j] += m_engine->getIntake(j)->m_flow;
         }
 
         for (int j = 0; j < cylinderCount; ++j) {
@@ -381,16 +408,107 @@ double whiteNoise() {
 
 }
 
+// The engine's mechanical noise, as the force knocking its block (channel) and its valvetrain
+// (channel + 1). Each knock rings the modes set in Simulator::initializeSynthesizer.
+void PistonEngineSimulator::writeMechanicalNoise(int channel, double attenuation) {
+    double &block = m_exhaustFlowStagingBuffer[channel];
+    double &valvetrain = m_exhaustFlowStagingBuffer[channel + 1];
+    block = valvetrain = 0;
+
+    const double volume = m_engine->getMechanicalVolume() * attenuation;
+
+    const double timestep = getTimestep();
+    const double rpm = std::abs(m_engine->getRpm());
+    // How hard parts are thrown about grows with engine speed.
+    const double speed = rpm / 1000.0;
+
+    for (int i = 0; i < m_engine->getCylinderCount(); ++i) {
+        MechanicalState &state = m_mechanical[i];
+        CombustionChamber *chamber = m_engine->getChamber(i);
+        Piston *piston = m_engine->getPiston(i);
+        CylinderHead *head = m_engine->getHead(piston->getCylinderBank()->getIndex());
+        const int cylinder = piston->getCylinderIndex();
+
+        // Combustion knocks the block as the pressure rises: through the structure, a change in
+        // the rate of rise carries further than the rise itself. In bar per ms, per step.
+        const double pressure = chamber->m_system.pressure();
+        const double pressureRate = (pressure - state.pressure) / timestep;
+        // Taken per step, this grows with the square of engine speed, and the modes ring longer than
+        // the burn; scaled back by speed, the noise grows about as real combustion noise does
+        // (some 5 dB from 4000 to 6000 rpm).
+        const double knock =
+            (pressureRate - state.pressureRate) * 6e-8 / (std::max(speed, 0.8) / 4.0);
+        block += knock;
+
+        // Piston slap: at top dead centre the piston is thrown across the bore, as hard as the gas
+        // above it pushes, which is hardest after firing.
+        const double chamberVolume = chamber->getVolume();
+        const double volumeRate = chamberVolume - state.volume;
+        if (state.volumeRate < 0 && volumeRate >= 0) {
+            block += 0.03 * (pressure / 1e5) * (0.5 + 0.5 * speed) * (0.85 + 0.3 * std::abs(whiteNoise()));
+        }
+
+        // Valves snap shut onto their seats, faster the faster the engine turns, and each is a
+        // little different. An injector clicks as its intake valve opens.
+        const double intakeLift = head->intakeValveLift(cylinder);
+        const double exhaustLift = head->exhaustValveLift(cylinder);
+        if (state.intakeLift > 0 && intakeLift <= 0) {
+            valvetrain += 20.0 * (0.5 + 0.5 * speed) * (0.8 + 0.4 * std::abs(whiteNoise()));
+        }
+        if (state.exhaustLift > 0 && exhaustLift <= 0) {
+            valvetrain += 20.0 * (0.5 + 0.5 * speed) * (0.8 + 0.4 * std::abs(whiteNoise()));
+        }
+        if (state.intakeLift <= 0 && intakeLift > 0) {
+            valvetrain += 10.0 * (0.9 + 0.2 * std::abs(whiteNoise()));
+        }
+
+        state.pressure = pressure;
+        state.pressureRate = pressureRate;
+        state.volume = chamberVolume;
+        state.volumeRate = volumeRate;
+        state.intakeLift = intakeLift;
+        state.exhaustLift = exhaustLift;
+    }
+
+    // A blow from metal on metal lasts a fraction of a millisecond, so it rings the low modes of
+    // what it strikes and hardly the high ones; a blow in a single step would ring them all, which
+    // ticks.
+    block = contact(&m_mechanicalFilter[0], block * volume, BlockContact);
+    valvetrain = contact(&m_mechanicalFilter[2], valvetrain * volume, ValvetrainContact);
+}
+
+double PistonEngineSimulator::contact(double *state, double force, double frequency) const {
+    const double alpha = 1.0 - std::exp(-2 * constants::pi * frequency * getTimestep());
+    state[0] += alpha * (force - state[0]);
+    state[1] += alpha * (state[0] - state[1]);
+    return state[1];
+}
+
+// The flow between two lumped gas volumes chatters from step to step where little flows, and kicks
+// for a step when a valve opens or closes: numbers, not sound. Turned into a pressure wave and
+// radiated (which takes its rate of change) they click. A real runner can't pass anything that fast
+// anyway: what reaches the pipe is smoothed over the time sound takes to cross the runner's mouth.
+// Two one-pole low-passes in a row at WaveCutoff take the chatter and kicks out and leave the pulses.
+double PistonEngineSimulator::smoothWave(double *state, double wave) const {
+    const double alpha = 1.0 - std::exp(-2 * constants::pi * WaveCutoff * getTimestep());
+    state[0] += alpha * (wave - state[0]);
+    state[1] += alpha * (state[0] - state[1]);
+    return state[1];
+}
+
 void PistonEngineSimulator::writeToSynthesizer() {
+    if (m_delayFilterFrequency != getSimulationFrequency()) {
+        initializeDelayFilters();
+    }
+
     const int exhaustSystemCount = m_engine->getExhaustSystemCount();
-    for (int i = 0; i < exhaustSystemCount; ++i) {
+    const int intakeCount = m_engine->getIntakeCount();
+    for (int i = 0; i < exhaustSystemCount + intakeCount; ++i) {
         m_exhaustFlowStagingBuffer[i] = 0;
     }
 
     const double attenuation = std::min(std::abs(filteredEngineSpeed()), 40.0) / 40.0;
     const double attenuation_3 = attenuation * attenuation * attenuation;
-
-    static double lastValveLift[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
 
     const double timestep = getTimestep();
     const double flowNoise = m_engine->getInitialFlowNoise();
@@ -402,36 +520,121 @@ void PistonEngineSimulator::writeToSynthesizer() {
         ExhaustSystem *exhaust = head->getExhaustSystem(piston->getCylinderIndex());
         CombustionChamber *chamber = m_engine->getChamber(i);
 
-        const double exhaustLength =
-            head->getHeaderPrimaryLength(piston->getCylinderIndex())
-            + exhaust->getLength();
-
         const double dynamicPressure =
             chamber->m_exhaustRunnerAndPrimary.dynamicPressure(1.0, 0.0)
             + chamber->m_exhaustRunnerAndPrimary.dynamicPressure(-1.0, 0.0);
 
-        // The lumped gas model has smooth pressure pulses, with little above a couple of kHz. Real exhaust
-        // gas is turbulent as it rushes out, which gives the rasp; this adds noise that follows how fast
-        // the gas moves, so that it bursts with each exhaust pulse.
-        const double turbulence = flowNoise * dynamicPressure * whiteNoise();
+        // Real exhaust gas is turbulent as it rushes out, which gives the rasp that the lumped gas model
+        // lacks; this noise follows how fast the gas moves, so it bursts with each exhaust pulse.
+        // Turbulence in a pipe is loudest around a Strouhal number of 0.2 (f = 0.2 v / D) and falls
+        // away above it, so the noise is low-passed there: a rasp of a few hundred Hz to a kHz or so,
+        // where white noise would hiss.
+        const double runnerArea = head->getExhaustRunnerCrossSectionArea();
+        const double runnerDiameter = std::sqrt(4 * runnerArea / constants::pi);
+        const double runnerSpeed =
+            std::abs(chamber->getLastTimestepCollectorFlow() / timestep)
+            * constants::R * chamber->m_exhaustRunnerAndPrimary.temperature()
+            / (std::max(chamber->m_exhaustRunnerAndPrimary.pressure(), 1000.0) * runnerArea);
+        const double turbulenceCutoff = std::clamp(0.2 * runnerSpeed / runnerDiameter, 50.0, 8000.0);
+        const double turbulenceAlpha =
+            1.0 - std::exp(-2 * constants::pi * turbulenceCutoff * timestep);
+        double &stage0 = m_turbulenceFilter[2 * i];
+        double &stage1 = m_turbulenceFilter[2 * i + 1];
+        // The low-pass keeps about sqrt(alpha / 2) of white noise's level; the noise going in is
+        // raised by that much so the setting means the same at any cutoff. Raising what goes in,
+        // rather than what comes out, keeps the level smooth when the cutoff jumps as a valve
+        // closes.
+        const double noiseIn = whiteNoise() / std::sqrt(std::max(turbulenceAlpha, 1e-6) * 0.5);
+        stage0 += turbulenceAlpha * (noiseIn - stage0);
+        stage1 += turbulenceAlpha * (stage0 - stage1);
+        const double shapedNoise = stage1;
+        const double turbulence = flowNoise * dynamicPressure * shapedNoise;
 
-        double exhaustFlow =
-            attenuation_3 * 1600 * (
-                1.0 * (chamber->m_exhaustRunnerAndPrimary.pressure() - units::pressure(1.0, units::atm))
-                + 0.1 * dynamicPressure
-                + turbulence);
+        double sample;
+        if (!exhaust->getMufflerSections().empty()) {
+            // The gas flowing from the runner into the collector sends a pressure wave down the pipe:
+            // p = rho c Q / A, which for a molar flow n' is M c n' / A. c is the speed of sound in the gas
+            // that moves, so hot gas blown down at full load makes far stronger waves than the cool gas
+            // drawn back and forth on a closed throttle.
+            constexpr double exhaustMolarMass = 0.0286;  // kg/mol, burnt mixture
+            const double molarFlow = chamber->getLastTimestepCollectorFlow() / timestep;
+            const GasSystem &moving =
+                molarFlow >= 0 ? chamber->m_exhaustRunnerAndPrimary : *exhaust->getSystem();
+            const double speedOfSound = std::sqrt(
+                moving.heatCapacityRatio() * constants::R * moving.temperature() / exhaustMolarMass);
+            const double wave = smoothWave(
+                &m_waveFilter[2 * i],
+                exhaustMolarMass * speedOfSound * molarFlow / exhaust->getPipeArea());
+            sample = m_delayFilters[i].fast_f(wave + turbulence);
+        }
+        else {
+            // As engine-sim always made it: the runner's pressure, fading with the exhaust's length.
+            const double exhaustLength =
+                head->getHeaderPrimaryLength(piston->getCylinderIndex())
+                + exhaust->getLength();
+            const double pulse =
+                1600 * (
+                    1.0 * (chamber->m_exhaustRunnerAndPrimary.pressure() - units::pressure(1.0, units::atm))
+                    + 0.1 * dynamicPressure
+                    + turbulence);
+            sample = m_delayFilters[i].fast_f(pulse) / cylinderCount / (exhaustLength * exhaustLength);
+        }
 
-        lastValveLift[i] = head->exhaustValveLift(piston->getCylinderIndex());
-
-        const double delayedExhaustPulse =
-            m_delayFilters[i].fast_f(exhaustFlow);
-
-        ExhaustSystem *exhaustSystem = head->getExhaustSystem(piston->getCylinderIndex());
-        m_exhaustFlowStagingBuffer[exhaustSystem->getIndex()] +=
-            head->getSoundAttenuation(piston->getCylinderIndex())
-            * (exhaustSystem->getAudioVolume() * delayedExhaustPulse / cylinderCount)
-            * (1 / (exhaustLength * exhaustLength));
+        m_exhaustFlowStagingBuffer[exhaust->getIndex()] +=
+            attenuation_3
+            * head->getSoundAttenuation(piston->getCylinderIndex())
+            * exhaust->getAudioVolume()
+            * sample;
     }
+
+    // How fast the gas leaves each tailpipe, which damps the sound reflected back off its end. The
+    // exhaust's last fluid step stands for the whole step; 30 ms of smoothing leaves the mean flow.
+    for (int i = 0; i < exhaustSystemCount; ++i) {
+        ExhaustSystem *exhaust = m_engine->getExhaustSystem(i);
+        const auto &sections = exhaust->getMufflerSections();
+        if (sections.empty()) continue;
+
+        const DuctFilter::Section &tail = sections.back();
+        const double c = (tail.speedOfSound > 0) ? tail.speedOfSound : 450.0;
+        constexpr double exhaustGasConstant = constants::R / 0.0286;
+        constexpr double exhaustHeatCapacityRatio = 1.35;
+        const double tailTemperature = c * c / (exhaustHeatCapacityRatio * exhaustGasConstant);
+        const double molarRate =
+            std::max(-exhaust->getFlow(), 0.0) / (timestep / m_fluidSimulationSteps);
+        const double speed = molarRate * constants::R * tailTemperature
+            / (units::pressure(1.0, units::atm) * tail.area);
+        const double alpha = 1.0 - std::exp(-timestep / 0.03);
+        m_outletMach[i] += alpha * (speed / c - m_outletMach[i]);
+        synthesizer().setDuctOutletMach(i, static_cast<float>(m_outletMach[i]));
+    }
+
+    // Intake sound: the air drawn in past the throttle sends a pressure wave out through the airbox (out
+    // of the engine is positive there, so drawing in is negative), and the jet past a part-open throttle
+    // plate hisses. For that jet, speed sqrt(2 dp / rho) and area Q / speed, the noise scales with
+    // its momentum mixed into the tube: v_tube sqrt(rho dp / 2).
+    for (int i = 0; i < intakeCount; ++i) {
+        Intake *intake = m_engine->getIntake(i);
+        if (intake->getAudioVolume() == 0) continue;
+
+        constexpr double airMolarMass = 0.029;  // kg/mol
+        constexpr double airSpeedOfSound = 345.0;  // m/s
+        constexpr double airMolarVolume = 0.0245;  // m^3/mol at 25 C and 1 atm
+        constexpr double airDensity = 1.18;  // kg/m^3
+        const double tubeArea = intake->getAirboxSections().front().area;
+        const double molarFlow = m_intakeStepFlow[i] / timestep;
+        const double wave =
+            smoothWave(&m_intakeWaveFilter[2 * i], -airMolarMass * airSpeedOfSound * molarFlow / tubeArea);
+
+        const double tubeSpeed = std::abs(molarFlow) * airMolarVolume / tubeArea;
+        const double drop = std::max(0.0, units::pressure(1.0, units::atm) - intake->m_system.pressure());
+        const double hiss =
+            intake->getThrottleNoise() * tubeSpeed * std::sqrt(airDensity * drop / 2) * whiteNoise();
+
+        m_exhaustFlowStagingBuffer[exhaustSystemCount + i] =
+            attenuation_3 * intake->getAudioVolume() * (wave + hiss);
+    }
+
+    writeMechanicalNoise(exhaustSystemCount + intakeCount, attenuation_3);
 
     synthesizer().writeInput(m_exhaustFlowStagingBuffer);
 }

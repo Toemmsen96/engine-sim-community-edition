@@ -165,6 +165,12 @@ namespace es_script {
             addInput("jitter", &m_parameters.initialJitter);
             addInput("noise", &m_parameters.initialNoise);
             addInput("flow_noise", &m_parameters.initialFlowNoise);
+            addInput("cylinder_heat_transfer", &m_parameters.cylinderHeatTransfer);
+            addInput("cylinder_wall_temperature", &m_parameters.cylinderWallTemperature);
+            addInput("exhaust_heat_transfer", &m_parameters.exhaustHeatTransfer);
+            addInput("exhaust_wall_temperature", &m_parameters.exhaustWallTemperature);
+            addInput("combustion_variation", &m_parameters.combustionVariation);
+            addInput("mechanical_volume", &m_parameters.mechanicalVolume);
 
             ObjectReferenceNode<EngineNode>::registerInputs();
         }

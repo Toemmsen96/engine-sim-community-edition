@@ -1,7 +1,9 @@
 #include "../include/synthesizer.h"
 
 #include "../include/utilities.h"
+#include "../include/constants.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 
@@ -48,6 +50,7 @@ void Synthesizer::initialize(const Parameters &p) {
     m_processed = true;
 
     m_audioBuffer.initialize(p.audioBufferSize);
+    m_frontBuffer.initialize(p.audioBufferSize);
     m_inputChannels = new InputChannel[p.inputChannelCount];
     for (int i = 0; i < p.inputChannelCount; ++i) {
         m_inputChannels[i].transferBuffer = new float[p.inputBufferSize];
@@ -70,16 +73,43 @@ void Synthesizer::initialize(const Parameters &p) {
             m_audioSampleRate);
 
         m_filters[i].antialiasing.setCutoffFrequency(m_audioParameters.inputLowPassCutoff, m_audioSampleRate);
+
+        // Until an impulse response is loaded the channel passes straight through, so that channels
+        // without one (such as intakes) still sound.
+        m_filters[i].convolution.initialize(1);
+        m_filters[i].convolution.getImpulseResponse()[0] = 1.0f;
     }
 
     m_levelingFilter.p_target = m_audioParameters.levelerTarget;
     m_levelingFilter.p_maxLevel = m_audioParameters.levelerMaxGain;
     m_levelingFilter.p_minLevel = m_audioParameters.levelerMinGain;
     m_antialiasing.setCutoffFrequency(m_audioSampleRate * 0.45f, m_audioSampleRate);
+    m_antialiasingFront.setCutoffFrequency(m_audioSampleRate * 0.45f, m_audioSampleRate);
+    for (int i = 0; i < 2; ++i) {
+        m_highPassRear[i].initialize(55.0f, m_audioSampleRate);
+        m_highPassFront[i].initialize(55.0f, m_audioSampleRate);
+    }
 
     for (int i = 0; i < m_audioBufferSize; ++i) {
         m_audioBuffer.write(0);
+        m_frontBuffer.write(0);
     }
+}
+
+void Synthesizer::initializeModal(int index, const std::vector<ModalFilter::Mode> &modes) {
+    std::lock_guard<std::mutex> lock(m_lock0);
+    m_filters[index].modal.initialize(modes, m_audioSampleRate);
+}
+
+void Synthesizer::initializeDuct(
+    int index,
+    const std::vector<DuctFilter::Section> &sections,
+    double speedOfSound,
+    double sourceReflection,
+    double jetNoise)
+{
+    std::lock_guard<std::mutex> lock(m_lock0);
+    m_filters[index].duct.initialize(sections, speedOfSound, m_audioSampleRate, sourceReflection, jetNoise);
 }
 
 void Synthesizer::initializeImpulseResponse(
@@ -95,7 +125,8 @@ void Synthesizer::initializeImpulseResponse(
         }
     }
 
-    const unsigned int sampleCount = std::min(10000U, clippedLength);
+    const unsigned int sampleCount = std::max(1U, std::min(10000U, clippedLength));
+    m_filters[index].convolution.destroy();
     m_filters[index].convolution.initialize(sampleCount);
     for (unsigned int i = 0; i < sampleCount; ++i) {
         m_filters[index].convolution.getImpulseResponse()[i] =
@@ -122,6 +153,7 @@ void Synthesizer::endAudioRenderingThread() {
 
 void Synthesizer::destroy() {
     m_audioBuffer.destroy();
+    m_frontBuffer.destroy();
 
     for (int i = 0; i < m_inputChannelCount; ++i) {
         m_inputChannels[i].data.destroy();
@@ -137,22 +169,27 @@ void Synthesizer::destroy() {
     m_inputChannelCount = 0;
 }
 
-int Synthesizer::readAudioOutput(int samples, int16_t *buffer) {
+int Synthesizer::readAudioOutput(int samples, int16_t *buffer, int16_t *front) {
     std::lock_guard<std::mutex> lock(m_lock0);
 
     const int newDataLength = m_audioBuffer.size();
-    if (newDataLength >= samples) {
-        m_audioBuffer.readAndRemove(samples, buffer);
+    const int samplesConsumed = std::min(samples, newDataLength);
+    m_audioBuffer.readAndRemove(samplesConsumed, buffer);
+    memset(buffer + samplesConsumed, 0, sizeof(int16_t) * ((size_t)samples - samplesConsumed));
+
+    if (front != nullptr) {
+        m_frontBuffer.readAndRemove(samplesConsumed, front);
+        memset(front + samplesConsumed, 0, sizeof(int16_t) * ((size_t)samples - samplesConsumed));
     }
     else {
-        m_audioBuffer.readAndRemove(newDataLength, buffer);
-        memset(
-            buffer + newDataLength,
-            0,
-            sizeof(int16_t) * ((size_t)samples - newDataLength));
+        // One output: mix the front in.
+        for (int i = 0; i < samplesConsumed; ++i) {
+            int16_t f = 0;
+            m_frontBuffer.readAndRemove(1, &f);
+            buffer[i] = static_cast<int16_t>(
+                std::clamp(static_cast<int>(buffer[i]) + f, (int)INT16_MIN, (int)INT16_MAX));
+        }
     }
-    
-    const int samplesConsumed = std::min(samples, newDataLength);
 
     return samplesConsumed;
 }
@@ -218,18 +255,24 @@ void Synthesizer::audioRenderingThread() {
 }
 
 #undef max
+// Sound is made at most once per simulation frame, and at most this much at a time. engine-sim allowed
+// 2000 samples (45 ms), less than a long frame lasts: once the host stalled (loading, say), frames grew
+// to their cap, each made only 2000 samples, and the simulation never caught up again, giving half the
+// sound it should. 200 ms leaves room to catch up.
+static constexpr int MaxRenderedSamples = 8820;
+
 void Synthesizer::renderAudio() {
     std::unique_lock<std::mutex> lk0(m_lock0);
 
     m_cv0.wait(lk0, [this] {
         const bool inputAvailable =
             m_inputChannels[0].data.size() > 0
-            && m_audioBuffer.size() < 2000;
+            && m_audioBuffer.size() < MaxRenderedSamples;
         return !m_run || (inputAvailable && !m_processed);
     });
 
     const int n = std::min(
-        std::max(0, 2000 - (int)m_audioBuffer.size()),
+        std::max(0, MaxRenderedSamples - (int)m_audioBuffer.size()),
         (int)m_inputChannels[0].data.size());
 
     for (int i = 0; i < m_inputChannelCount; ++i) {
@@ -249,6 +292,7 @@ void Synthesizer::renderAudio() {
 
     for (int i = 0; i < n; ++i) {
         m_audioBuffer.write(renderAudio(i));
+        m_frontBuffer.write(m_frontSample);
     }
 
     m_cv0.notify_one();
@@ -277,14 +321,49 @@ void Synthesizer::setInputSampleRate(double sampleRate) {
     }
 }
 
+void Synthesizer::HighPass::initialize(float cutoff, float sampleRate) {
+    // Butterworth (Q = 1/sqrt(2)), from the RBJ cookbook.
+    const float w = 2.0f * static_cast<float>(constants::pi) * cutoff / sampleRate;
+    const float alpha = std::sin(w) / (2.0f * 0.70710678f);
+    const float c = std::cos(w);
+    const float a0 = 1 + alpha;
+    b0 = (1 + c) / 2 / a0;
+    b1 = -(1 + c) / a0;
+    b2 = (1 + c) / 2 / a0;
+    a1 = -2 * c / a0;
+    a2 = (1 - alpha) / a0;
+    x1 = x2 = y1 = y2 = 0;
+}
+
+float Synthesizer::HighPass::f(float x) {
+    float y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+    if (std::fpclassify(y) == FP_SUBNORMAL) y = 0;
+    x2 = x1; x1 = x;
+    y2 = y1; y1 = y;
+    return y;
+}
+
 int16_t Synthesizer::renderAudio(int inputSample) {
     const float airNoise = m_audioParameters.airNoise;
     const float dF_F_mix = m_audioParameters.dF_F_mix;
     const float convAmount = m_audioParameters.convolution;
 
-    float signal = 0;
+    float bus[2] = { 0, 0 };
     for (int i = 0; i < m_inputChannelCount; ++i) {
-        const float r_0 = 2.0 * ((double)rand() / RAND_MAX) - 1.0;
+        float &signal = bus[m_filters[i].bus == FrontBus ? FrontBus : RearBus];
+        if (m_filters[i].duct.isEnabled()) {
+            // The channel is a pressure wave travelling through simulated pipes, which radiate from their
+            // open end; this replaces the shaping below, including the impulse response.
+            constexpr float samplePerPascal = 1000.0f;  // at 1 m from the opening
+            float v = m_filters[i].duct.f(m_inputChannels[i].transferBuffer[inputSample]) * samplePerPascal;
+            if (std::fpclassify(v) == FP_SUBNORMAL) v = 0;
+            signal += v;
+            continue;
+        }
+        if (m_filters[i].modal.isEnabled()) {
+            signal += m_filters[i].modal.f(m_inputChannels[i].transferBuffer[inputSample]);
+            continue;
+        }
 
         const float jitteredSample =
             m_filters[i].jitterFilter.fast_f(m_inputChannels[i].transferBuffer[inputSample]);
@@ -296,7 +375,7 @@ int16_t Synthesizer::renderAudio(int inputSample) {
 
         const float noise = 2.0 * ((double)rand() / RAND_MAX) - 1.0;
         const float r =
-            m_filters->airNoiseLowPass.fast_f(noise);
+            m_filters[i].airNoiseLowPass.fast_f(noise);
         const float r_mixed =
             airNoise * r + (1 - airNoise);
 
@@ -314,19 +393,27 @@ int16_t Synthesizer::renderAudio(int inputSample) {
         signal += v;
     }
 
-    signal = m_antialiasing.fast_f(signal);
+    const float rear =
+        m_highPassRear[1].f(m_highPassRear[0].f(m_antialiasing.fast_f(bus[RearBus])));
+    const float front =
+        m_highPassFront[1].f(m_highPassFront[0].f(m_antialiasingFront.fast_f(bus[FrontBus])));
 
+    // One gain for both buses, set by the louder of them, so their balance holds.
     m_levelingFilter.p_target = m_audioParameters.levelerTarget;
-    const float v_leveled = m_levelingFilter.f(signal) * m_audioParameters.volume;
-    int r_int = std::lround(v_leveled);
-    if (r_int > INT16_MAX) {
-        r_int = INT16_MAX;
-    }
-    else if (r_int < INT16_MIN) {
-        r_int = INT16_MIN;
-    }
+    m_levelingFilter.f(std::abs(rear) > std::abs(front) ? rear : front);
+    const float gain = m_levelingFilter.getAttenuation() * m_audioParameters.volume;
 
-    return static_cast<int16_t>(r_int);
+    // Peaks above 3/4 of full scale are rounded off rather than cut flat, which would crackle.
+    auto limit = [](float x) {
+        constexpr float knee = 24576.0f;
+        constexpr float headroom = 32767.0f - knee;
+        const float a = std::abs(x);
+        const float y = (a <= knee) ? a : knee + headroom * std::tanh((a - knee) / headroom);
+        return static_cast<int16_t>(std::lround(std::copysign(y, x)));
+    };
+
+    m_frontSample = limit(front * gain);
+    return limit(rear * gain);
 }
 
 double Synthesizer::getLevelerGain() {
