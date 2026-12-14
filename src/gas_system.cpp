@@ -551,9 +551,27 @@ double GasSystem::flow(double k_flow, double dt, double P_env, double T_env, con
         m_state.E_k += (bulk_E_k_1 - bulk_E_k_0);
     }
     else {
-        flow = std::fmin(flow, (0.9 / heatCapacityRatio()) * n());
+        // All of a step's outflow leaves with the enthalpy the gas has at its start, so in a long step the
+        // gas left behind cools further than it would and its pressure can fall below P_env, which the
+        // limit above (taken at the present temperature) doesn't foresee. Take out no more than leaves P_env.
+        const double h = enthalpyPerMol();
+        const double V = volume();
+        const auto pressureAfter = [&](double dn) {
+            const double n1 = n() - dn, E1 = m_state.E_k - h * dn;
+            if (n1 <= 0 || E1 <= 0) return 0.0;
+            return n1 * constants::R * temperatureFromEnergyPerMol(E1 / n1) / V;
+        };
+        if (pressureAfter(flow) < P_env) {
+            double low = 0, high = flow;
+            for (int i = 0; i < 60; ++i) {
+                const double mid = 0.5 * (low + high);
+                if (pressureAfter(mid) < P_env) high = mid;
+                else low = mid;
+            }
+            flow = low;
+        }
         const double starting_n = n();
-        loseN(flow, enthalpyPerMol());
+        loseN(flow, h);
 
         m_state.momentum[0] -= (flow / starting_n) * m_state.momentum[0];
         m_state.momentum[1] -= (flow / starting_n) * m_state.momentum[1];

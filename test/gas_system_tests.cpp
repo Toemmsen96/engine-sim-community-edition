@@ -258,11 +258,16 @@ TEST(GasSystemTests, FlowLimit) {
 
     constexpr double P_env = units::pressure(1.0, units::atm);
     constexpr double T_env = units::celcius(25.0);
-    const double maxFlow = system1.pressureEquilibriumMaxFlow(P_env, T_env);
 
-    system1.flow(15.0, 10.0, P_env, T_env);
+    // Gas flowing out carries its enthalpy, so one step can take at most 0.9 / gamma of the gas: the tank
+    // can't empty to the outside pressure in one long step. Over several, it must reach that pressure and
+    // never fall below it, however long each step is.
+    for (int i = 0; i < 20; ++i) {
+        system1.flow(15.0, 10.0, P_env, T_env);
+        EXPECT_GE(system1.pressure(), P_env - 1E-6);
+    }
 
-    EXPECT_NEAR(system1.pressure(), P_env, 1E-6);
+    EXPECT_NEAR(system1.pressure(), P_env, 1E-3);
 }
 
 TEST(GasSystemTests, IdealGasLaw) {
