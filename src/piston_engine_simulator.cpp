@@ -224,7 +224,7 @@ void PistonEngineSimulator::placeAndInitialize() {
     m_engine->getIgnitionModule()->reset();
 
     m_exhaustFlowStagingBuffer =
-        new double[m_engine->getExhaustSystemCount() + m_engine->getIntakeCount() + 2];
+        new double[m_engine->getExhaustSystemCount() + m_engine->getIntakeCount() + 3];
     m_mechanical.assign(m_engine->getCylinderCount(), MechanicalState());
     m_intakeStepFlow.assign(m_engine->getIntakeCount(), 0.0);
     m_turbulenceFilter.assign(2 * m_engine->getCylinderCount(), 0.0);
@@ -475,6 +475,8 @@ void PistonEngineSimulator::writeMechanicalNoise(int channel, double attenuation
     // ticks.
     block = contact(&m_mechanicalFilter[0], block * volume, BlockContact);
     valvetrain = contact(&m_mechanicalFilter[2], valvetrain * volume, ValvetrainContact);
+    m_exhaustFlowStagingBuffer[channel + 2] =
+        DriveWhine::Level * volume * m_driveWhine.next(rpm, m_engine->getThrottle(), timestep);
 }
 
 double PistonEngineSimulator::contact(double *state, double force, double frequency) const {
@@ -595,7 +597,8 @@ void PistonEngineSimulator::writeToSynthesizer() {
         if (sections.empty()) continue;
 
         const DuctFilter::Section &tail = sections.back();
-        const double c = (tail.speedOfSound > 0) ? tail.speedOfSound : 450.0;
+        // At the speed of sound the jet's rush was set for, however hot the gas (see DuctFilter).
+        const double c = DuctFilter::ReferenceEndSpeed;
         constexpr double exhaustGasConstant = constants::R / 0.0286;
         constexpr double exhaustHeatCapacityRatio = 1.35;
         const double tailTemperature = c * c / (exhaustHeatCapacityRatio * exhaustGasConstant);

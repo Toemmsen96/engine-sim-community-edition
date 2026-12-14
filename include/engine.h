@@ -62,6 +62,11 @@ class Engine : public Part {
             // Loudness of the engine's mechanical noise (combustion knock through the block, piston
             // slap, valves and injectors), heard from the engine bay. 0 for none.
             double mechanicalVolume = 0.0;
+            // The teeth of the crank sprocket of a timing chain, whose whine is heard with the mechanical
+            // noise; 0 for a belt or none.
+            double timingChainTeeth = 0.0;
+            // How loud the alternator's fan whirrs, with the mechanical noise: 1 for a typical amount.
+            double accessoryVolume = 1.0;
         };
 
     public:
@@ -131,6 +136,8 @@ class Engine : public Part {
         double getExhaustWallTemperature() const { return m_exhaustWallTemperature; }
         double getCombustionVariation() const { return m_combustionVariation; }
         double getMechanicalVolume() const { return m_mechanicalVolume; }
+        double getTimingChainTeeth() const { return m_timingChainTeeth; }
+        double getAccessoryVolume() const { return m_accessoryVolume; }
 
         virtual Simulator *createSimulator(Vehicle *vehicle, Transmission *transmission);
 
@@ -167,6 +174,8 @@ class Engine : public Part {
         double m_exhaustWallTemperature;
         double m_combustionVariation;
         double m_mechanicalVolume;
+        double m_timingChainTeeth = 0.0;
+        double m_accessoryVolume = 1.0;
 
         ExhaustSystem *m_exhaustSystems;
         int m_exhaustSystemCount;

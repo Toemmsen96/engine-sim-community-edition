@@ -1,6 +1,8 @@
 #ifndef ATG_ENGINE_SIM_DUCT_FILTER_H
 #define ATG_ENGINE_SIM_DUCT_FILTER_H
 
+#include "modal_filter.h"
+
 #include <atomic>
 #include <vector>
 
@@ -15,6 +17,9 @@
 // above that, in wide chambers, the absorption of real silencers dominates anyway.
 class DuctFilter {
     public:
+        // The speed of sound at the tailpipe (m/s) for which the radiation and the jet's rush are set.
+        static constexpr double ReferenceEndSpeed = 420.0;
+
         struct Section {
             double length;      // m
             double area;        // m^2
@@ -29,13 +34,18 @@ class DuctFilter {
         // speedOfSound in the gas inside, in m/s, for sections without their own. sourceReflection is how
         // much of the sound coming back reflects off the end where it enters: positive for a closed end,
         // negative for a larger volume. jetNoise scales the rush of the gas leaving the open end (1 for a
-        // typical amount, 0 for none); see jetPressure.
+        // typical amount, 0 for none); see jetPressure. nonlinearity scales how much louder parts of a wave
+        // outrun quieter ones (1 as in hot exhaust gas, 0 for none): strong pulses steepen on their way
+        // down the pipe, which gives loud exhausts their rasp. shellVolume is how loud the widest section
+        // (the silencer) rings when the pressure inside shakes its thin shell (1 for a typical amount).
         void initialize(
             const std::vector<Section> &sections,
             double speedOfSound,
             double sampleRate,
             double sourceReflection,
-            double jetNoise = 0.0);
+            double jetNoise = 0.0,
+            double nonlinearity = 0.0,
+            double shellVolume = 0.0);
         inline bool isEnabled() const { return !m_sections.empty(); }
 
         // A pressure wave entering at the source end in Pa, the pressure 1 m from the open end out in Pa.
@@ -47,15 +57,31 @@ class DuctFilter {
         inline void setOutletMach(float mach) { m_outletMach.store(mach, std::memory_order_relaxed); }
 
     protected:
+        // A wave's way along one section. With samplesPerPascal 0, every part of the wave takes the same
+        // time. Otherwise a part of pressure p arrives about samplesPerPascal * p samples sooner (later
+        // where p is negative), as sound in a strong wave travels faster where it compresses the gas: a
+        // pulse's front steepens. The delay changes by at most half a sample each sample, so parts never
+        // overtake each other: the front grows steep, but never into a true shock, which sampled would
+        // alias into hiss.
         struct DelayLine {
             std::vector<float> buffer;
             int write = 0;
             int whole = 1;
             float fraction = 0;
 
-            void initialize(double delay);
-            float read() const;
+            double delay = 1;
+            float samplesPerPascal = 0;
+            float maxShift = 0;
+            float shift = 0;
+            float smoothed = 0;
+            float smoothing = 1;
+
+            void initialize(double delay, double samplesPerPascal, double sampleRate);
+            float read();
             void push(float sample);
+
+            private:
+                float at(double samplesAgo) const;
         };
 
         struct Wave {
@@ -91,6 +117,12 @@ class DuctFilter {
         float m_mach;
 
         // The jet leaving the open end.
+        // The silencer's shell, rung by the pressure in it.
+        ModalFilter m_shell;
+        int m_shellSection = -1;
+        float m_shellGain = 0;
+        float m_lastInside = 0;
+
         float m_jetNoise = 0;
         float m_endSpeedOfSound = 0;
         float m_endDiameter = 0;

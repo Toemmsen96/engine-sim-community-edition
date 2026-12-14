@@ -99,6 +99,8 @@ private node _engine => __engine_sim__engine {
     input exhaust_wall_temperature [float];
     input combustion_variation [float];
     input mechanical_volume [float];
+    input timing_chain_teeth [float];
+    input accessory_volume [float];
 
     alias output __out [engine_channel];
 }
@@ -130,6 +132,10 @@ public node engine {
     input exhaust_wall_temperature: (425.0 * units.C) + units.K0;
     input combustion_variation: 0.0;
     input mechanical_volume: 0.0;
+    // The crank sprocket's teeth of a timing chain, which whines with the mechanical noise: 0 for a belt.
+    input timing_chain_teeth: 0.0;
+    // How loud the alternator's fan whirrs with the mechanical noise: 1 for a typical amount.
+    input accessory_volume: 1.0;
 
     alias output __out [_engine]:
         _engine(
@@ -155,7 +161,9 @@ public node engine {
             exhaust_heat_transfer: exhaust_heat_transfer,
             exhaust_wall_temperature: exhaust_wall_temperature,
             combustion_variation: combustion_variation,
-            mechanical_volume: mechanical_volume
+            mechanical_volume: mechanical_volume,
+            timing_chain_teeth: timing_chain_teeth,
+            accessory_volume: accessory_volume
         );
 }
 
@@ -198,6 +206,8 @@ private node _wankel_engine => __engine_sim__wankel_engine {
     input exhaust_wall_temperature [float];
     input combustion_variation [float];
     input mechanical_volume [float];
+    input timing_chain_teeth [float];
+    input accessory_volume [float];
 
     input heat_transfer_coefficient [float];
     input block_temperature [float];
@@ -235,6 +245,10 @@ public node wankel_engine {
     input exhaust_wall_temperature: (425.0 * units.C) + units.K0;
     input combustion_variation: 0.0;
     input mechanical_volume: 0.0;
+    // The crank sprocket's teeth of a timing chain, which whines with the mechanical noise: 0 for a belt.
+    input timing_chain_teeth: 0.0;
+    // How loud the alternator's fan whirrs with the mechanical noise: 1 for a typical amount.
+    input accessory_volume: 1.0;
 
     // Heat lost to the housing and rotor faces, in W/m^2K, and their temperature.
     input heat_transfer_coefficient: 1000.0;
@@ -272,6 +286,8 @@ public node wankel_engine {
             exhaust_wall_temperature: exhaust_wall_temperature,
             combustion_variation: combustion_variation,
             mechanical_volume: mechanical_volume,
+            timing_chain_teeth: timing_chain_teeth,
+            accessory_volume: accessory_volume,
 
             heat_transfer_coefficient: heat_transfer_coefficient,
             block_temperature: block_temperature
@@ -817,6 +833,13 @@ public node exhaust_system_parameters {
     // The rush of the gas leaving the tailpipe, which the silencers don't damp: 1 for a typical amount,
     // 0 for none.
     input jet_noise: 1.0;
+    // How much louder parts of a pulse outrun quieter ones on the way down the pipes, which steepens
+    // strong pulses into the rasp of a loud exhaust: 1 as the theory gives for hot exhaust gas, 0 for
+    // none. Below 1 by default: at full strength the pulses of a bare pipe on a closed throttle turn
+    // harsh.
+    input nonlinearity: 0.25;
+    // How loud the silencer's thin shell rings, shaken by the pressure inside: 1 for a typical amount.
+    input shell_volume: 1.0;
 }
 
 private node _exhaust_system => __engine_sim__exhaust_system {
@@ -840,6 +863,8 @@ private node _exhaust_system => __engine_sim__exhaust_system {
     input muffler_absorption [float];
     input tailpipe_length [float];
     input jet_noise [float];
+    input nonlinearity [float];
+    input shell_volume [float];
     alias output __out [exhaust_system_channel];
 }
 
@@ -865,6 +890,8 @@ public node exhaust_system {
     input muffler_absorption: parameters.muffler_absorption;
     input tailpipe_length: parameters.tailpipe_length;
     input jet_noise: parameters.jet_noise;
+    input nonlinearity: parameters.nonlinearity;
+    input shell_volume: parameters.shell_volume;
     alias output __out [_exhaust_system]:
         _exhaust_system(
             length: length,
@@ -886,7 +913,9 @@ public node exhaust_system {
             muffler_diameter: muffler_diameter,
             muffler_absorption: muffler_absorption,
             tailpipe_length: tailpipe_length,
-            jet_noise: jet_noise
+            jet_noise: jet_noise,
+            nonlinearity: nonlinearity,
+            shell_volume: shell_volume
         );
 }
 

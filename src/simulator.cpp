@@ -213,19 +213,16 @@ void Simulator::initializeSynthesizer() {
     synthParams.audioSampleRate = 44100;
     synthParams.inputBufferSize = 44100;
     // A channel for each exhaust system, then one for each intake, then the engine's mechanical noise:
-    // its block, then its valvetrain.
+    // its block, its valvetrain, and the whine of what the crank drives.
     const int exhaustCount = m_engine->getExhaustSystemCount();
     const int intakeCount = m_engine->getIntakeCount();
-    synthParams.inputChannelCount = exhaustCount + intakeCount + 2;
+    synthParams.inputChannelCount = exhaustCount + intakeCount + 3;
     synthParams.inputSampleRate = static_cast<float>(getSimulationFrequency());
     m_synthesizer.initialize(synthParams);
 
     // Exhaust gas is hot, so sound travels faster in it than in the intake air. The exhaust sound enters
     // from the collector, which reflects some back; the intake's from the plenum, a larger volume.
-    for (int i = 0; i < exhaustCount; ++i) {
-        const auto &sections = m_engine->getExhaustSystem(i)->getMufflerSections();
-        if (!sections.empty()) m_synthesizer.initializeDuct(i, sections, 500.0, 0.5, m_engine->getExhaustSystem(i)->getJetNoise());
-    }
+    initializeExhaustSound();
     for (int i = 0; i < intakeCount; ++i) {
         m_synthesizer.initializeDuct(exhaustCount + i, m_engine->getIntake(i)->getAirboxSections(), 345.0, -0.5);
         m_synthesizer.setChannelBus(exhaustCount + i, Synthesizer::FrontBus);
@@ -244,6 +241,20 @@ void Simulator::initializeSynthesizer() {
         { 5890.0, 0.003, 0.7 }, { 7090.0, 0.002, 0.5 } });
     m_synthesizer.setChannelBus(block, Synthesizer::FrontBus);
     m_synthesizer.setChannelBus(block + 1, Synthesizer::FrontBus);
+    m_synthesizer.setChannelDirect(block + 2);
+    m_driveWhine.initialize(m_engine->getTimingChainTeeth(), m_engine->getAccessoryVolume(), getSimulationFrequency());
+    m_synthesizer.setChannelBus(block + 2, Synthesizer::FrontBus);
+}
+
+void Simulator::initializeExhaustSound() {
+    for (int i = 0; i < m_engine->getExhaustSystemCount(); ++i) {
+        const ExhaustSystem *exhaust = m_engine->getExhaustSystem(i);
+        const auto &sections = exhaust->getMufflerSections();
+        if (!sections.empty()) {
+            m_synthesizer.initializeDuct(
+                i, sections, 500.0, 0.5, exhaust->getJetNoise(), exhaust->getNonlinearity(), exhaust->getShellVolume());
+        }
+    }
 }
 
 void Simulator::simulateStep_() {

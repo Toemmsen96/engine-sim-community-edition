@@ -14,24 +14,58 @@ float lowPassCoefficient(double cutoff, double sampleRate) {
 
 }
 
-void DuctFilter::DelayLine::initialize(double delay) {
-    delay = std::max(delay, 1.0);  // at least a sample, so that no junction feeds itself instantly
-    whole = static_cast<int>(delay);
-    fraction = static_cast<float>(delay - whole);
-    buffer.assign(whole + 2, 0.0f);
-    write = 0;
+namespace {
+
+// Of the pressure inside the silencer, how much its shell radiates at its strongest mode, per unit of
+// shell_volume.
+constexpr float ShellLevel = 2e-5f;
+
+// The most a part of a wave may arrive sooner or later than its time, in samples, and how fast the delay may
+// change: half a sample each sample.
+constexpr float MaxShift = 24.0f, MaxShiftRate = 0.5f;
+// The pressure that sets the delay is smoothed above this, so the shift follows the pulse, not its hiss.
+constexpr double ShiftCutoffHz = 3000.0;
+
 }
 
-float DuctFilter::DelayLine::read() const {
+void DuctFilter::DelayLine::initialize(double delay, double samplesPerPascal, double sampleRate) {
+    delay = std::max(delay, 1.0);  // at least a sample, so that no junction feeds itself instantly
+    this->delay = delay;
+    whole = static_cast<int>(delay);
+    fraction = static_cast<float>(delay - whole);
+    this->samplesPerPascal = static_cast<float>(samplesPerPascal);
+    // Never so much sooner that it would arrive before it left.
+    maxShift = samplesPerPascal > 0 ? std::min(MaxShift, static_cast<float>(delay) - 1.0f) : 0.0f;
+    buffer.assign(whole + static_cast<int>(MaxShift) + 4, 0.0f);
+    write = 0;
+    shift = 0;
+    smoothed = 0;
+    smoothing = static_cast<float>(1.0 - std::exp(-2 * constants::pi * ShiftCutoffHz / sampleRate));
+}
+
+float DuctFilter::DelayLine::at(double samplesAgo) const {
     const int n = static_cast<int>(buffer.size());
-    const float a = buffer[((write - whole) % n + n) % n];
-    const float b = buffer[((write - whole - 1) % n + n) % n];
-    return a + (b - a) * fraction;
+    const int i = static_cast<int>(samplesAgo);
+    const float t = static_cast<float>(samplesAgo - i);
+    // The latest sample counts as one ago, as each section's wave takes at least a sample.
+    const float a = buffer[((write + 1 - i) % n + n) % n];
+    const float b = buffer[((write - i) % n + n) % n];
+    return a + (b - a) * t;
+}
+
+float DuctFilter::DelayLine::read() {
+    if (maxShift <= 0) return at(delay);
+
+    // What arrives now left later, the stronger its pressure: the pressure about to arrive sets how much.
+    smoothed += (at(delay) - smoothed) * smoothing;
+    const float target = std::clamp(samplesPerPascal * smoothed, -MaxShift, maxShift);
+    shift += std::clamp(target - shift, -MaxShiftRate, MaxShiftRate);
+    return at(delay - shift);
 }
 
 void DuctFilter::DelayLine::push(float sample) {
-    buffer[write] = sample;
     write = (write + 1) % static_cast<int>(buffer.size());
+    buffer[write] = sample;
 }
 
 DuctFilter::DuctFilter() {
@@ -55,7 +89,9 @@ void DuctFilter::initialize(
     double speedOfSound,
     double sampleRate,
     double sourceReflection,
-    double jetNoise)
+    double jetNoise,
+    double nonlinearity,
+    double shellVolume)
 {
     m_jetNoise = static_cast<float>(jetNoise);
     m_sampleRate = static_cast<float>(sampleRate);
@@ -77,8 +113,13 @@ void DuctFilter::initialize(
         SectionState &state = m_sections[i];
         const double c = section.speedOfSound > 0 ? section.speedOfSound : speedOfSound;
         const double delay = section.length / c * sampleRate;
-        state.forward.line.initialize(delay);
-        state.backward.line.initialize(delay);
+        // A part of a wave of pressure p travels at c + beta u, u = p / (rho c), with beta = (gamma + 1) / 2
+        // and rho = gamma p_atm / c^2: over the section it arrives L beta p / (gamma p_atm c) seconds sooner.
+        constexpr double gamma = 1.35, atmosphere = 101325.0;
+        const double samplesPerPascal = std::max(nonlinearity, 0.0)
+            * section.length * (gamma + 1) / 2 / (gamma * atmosphere * c) * sampleRate;
+        state.forward.line.initialize(delay, samplesPerPascal, sampleRate);
+        state.backward.line.initialize(delay, samplesPerPascal, sampleRate);
 
         // Each pass along a section loses a little, and packing takes the highs. Fibre packing
         // absorbs more the higher the frequency, so a packed silencer passes the firing pulses but
@@ -102,13 +143,39 @@ void DuctFilter::initialize(
     m_openEndCoefficient = lowPassCoefficient(c / (2.0 * constants::pi * radius), sampleRate);
 
     // Flow out of the end is A (p+ - p-) / (rho c); at 1 m a monopole gives rho / (4 pi) dQ/dt, so the
-    // density cancels.
-    m_radiation = static_cast<float>(end.area / (4.0 * constants::pi * c) * sampleRate);
+    // density cancels. The radiation and the rush of the jet take the speed of sound at the tailpipe that
+    // they were set for (DuctFilter::ReferenceEndSpeed), however hot the gas: the jet grows with the sixth
+    // power of the flow's speed, so hot gas at full load would otherwise rush some 10 dB louder and drown
+    // the pulses in crackle. The pipes' own resonances still follow the temperature.
+    m_radiation = static_cast<float>(end.area / (4.0 * constants::pi * ReferenceEndSpeed) * sampleRate);
 
-    m_endSpeedOfSound = static_cast<float>(c);
+    m_endSpeedOfSound = static_cast<float>(ReferenceEndSpeed);
     m_endDiameter = static_cast<float>(2 * radius);
     // rho = gamma p / c^2, at about atmospheric pressure.
-    m_endDensity = static_cast<float>(1.35 * 101325.0 / (c * c));
+    m_endDensity = static_cast<float>(1.35 * 101325.0 / (ReferenceEndSpeed * ReferenceEndSpeed));
+
+    // The silencer's shell: the widest section, if it is clearly wider than the pipe. Its flat sides are
+    // thin panels whose lowest modes lie at some hundreds of Hz, lower the bigger it is, and are damped
+    // by the packing and the hangers so they ring only briefly.
+    m_shellSection = -1;
+    m_shellGain = 0;
+    m_lastInside = 0;
+    m_shell = ModalFilter();
+    int widest = 0;
+    for (size_t i = 1; i < sections.size(); ++i) {
+        if (sections[i].area > sections[widest].area) widest = static_cast<int>(i);
+    }
+    if (shellVolume > 0 && sections[widest].area > 1.5 * sections[0].area) {
+        const double diameter = std::sqrt(4 * sections[widest].area / constants::pi);
+        const double lowest = std::clamp(50.0 / diameter, 150.0, 900.0);
+        const double ratios[] = { 1.0, 1.47, 2.09, 2.71, 3.6 };
+        const double gains[] = { 1.0, 0.7, 0.5, 0.35, 0.25 };
+        std::vector<ModalFilter::Mode> modes;
+        for (int k = 0; k < 5; ++k) modes.push_back({ lowest * ratios[k], 0.06 / std::sqrt(ratios[k]), gains[k] });
+        m_shell.initialize(modes, sampleRate);
+        m_shellSection = widest;
+        m_shellGain = static_cast<float>(ShellLevel * shellVolume);
+    }
 }
 
 // Gas rushing out of the open end roars and hisses. At the slow speeds in a car's tailpipe, tens of m/s,
@@ -195,5 +262,14 @@ float DuctFilter::f(float sample) {
     const float outflow = arriving - reflected;
     const float radiated = (outflow - m_lastOutflow) * m_radiation;
     m_lastOutflow = outflow;
-    return radiated + jetPressure(outflow);
+
+    float shell = 0;
+    if (m_shellSection >= 0) {
+        // The pressure inside the silencer, where the waves both ways meet. A panel radiates slow swings
+        // poorly, so it is shaken by how fast the pressure changes, not by the pressure itself.
+        const float inside = m_forwardOut[m_shellSection] + m_backwardOut[m_shellSection];
+        shell = m_shellGain * m_shell.f(inside - m_lastInside);
+        m_lastInside = inside;
+    }
+    return radiated + jetPressure(outflow) + shell;
 }

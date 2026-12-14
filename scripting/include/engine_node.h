@@ -175,6 +175,8 @@ namespace es_script {
             addInput("exhaust_wall_temperature", &m_parameters.exhaustWallTemperature);
             addInput("combustion_variation", &m_parameters.combustionVariation);
             addInput("mechanical_volume", &m_parameters.mechanicalVolume);
+            addInput("timing_chain_teeth", &m_parameters.timingChainTeeth);
+            addInput("accessory_volume", &m_parameters.accessoryVolume);
 
             ObjectReferenceNode<EngineNode>::registerInputs();
         }

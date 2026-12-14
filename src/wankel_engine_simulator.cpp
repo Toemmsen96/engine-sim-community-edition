@@ -149,7 +149,7 @@ void WankelEngineSimulator::placeAndInitialize() {
 
     const int exhaustCount = m_engine->getExhaustSystemCount();
     const int intakeCount = m_engine->getIntakeCount();
-    m_exhaustFlowStagingBuffer = new double[exhaustCount + intakeCount + 2];
+    m_exhaustFlowStagingBuffer = new double[exhaustCount + intakeCount + 3];
     m_intakeStepFlow.assign(intakeCount, 0.0);
     m_turbulenceFilter.assign(2 * rotorCount, 0.0);
     m_waveFilter.assign(2 * rotorCount, 0.0);
@@ -320,6 +320,8 @@ void WankelEngineSimulator::writeMechanicalNoise(int channel, double attenuation
     }
 
     block = contact(&m_mechanicalFilter[0], block * volume, BlockContact);
+    m_exhaustFlowStagingBuffer[channel + 2] =
+        DriveWhine::Level * volume * m_driveWhine.next(m_engine->getRpm(), m_engine->getThrottle(), timestep);
 }
 
 double WankelEngineSimulator::contact(double *state, double force, double frequency) const {
@@ -410,7 +412,8 @@ void WankelEngineSimulator::writeToSynthesizer() {
         if (sections.empty()) continue;
 
         const DuctFilter::Section &tail = sections.back();
-        const double c = (tail.speedOfSound > 0) ? tail.speedOfSound : 450.0;
+        // At the speed of sound the jet's rush was set for, however hot the gas (see DuctFilter).
+        const double c = DuctFilter::ReferenceEndSpeed;
         constexpr double exhaustGasConstant = constants::R / 0.0286;
         constexpr double exhaustHeatCapacityRatio = 1.35;
         const double tailTemperature = c * c / (exhaustHeatCapacityRatio * exhaustGasConstant);

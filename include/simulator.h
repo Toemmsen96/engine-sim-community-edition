@@ -10,6 +10,7 @@
 #include "derivative_filter.h"
 #include "vehicle_drag_constraint.h"
 #include "delay_filter.h"
+#include "drive_whine.h"
 #include "engine.h"
 
 #include <chrono>
@@ -41,6 +42,10 @@ public:
     int readAudioOutput(int samples, int16_t *target);
     virtual void endFrame();
     virtual void destroy();
+
+    // Sets up the sound of each exhaust's pipes again, as its sections now are: after
+    // ExhaustSystem::setGasTemperature, say. What was travelling through them is lost.
+    void initializeExhaustSound();
 
     void startAudioRenderingThread();
     void endAudioRenderingThread();
@@ -82,6 +87,9 @@ public:
 
 protected:
     void initializeSynthesizer();
+
+    // The whine of the timing chain and the alternator, written by writeToSynthesizer.
+    DriveWhine m_driveWhine;
     virtual void simulateStep_();
     virtual void writeToSynthesizer() = 0;
 

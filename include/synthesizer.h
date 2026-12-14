@@ -61,6 +61,8 @@ class Synthesizer {
             ModalFilter modal;
             // Which output the channel goes to: 0 the rear (exhaust), 1 the front (engine bay).
             int bus = 0;
+            // Passed to its bus as it is, without any shaping: for sound made in the simulation.
+            bool direct = false;
         };
 
         // Output buses: the sound at the tailpipes and the sound from the engine bay.
@@ -85,13 +87,17 @@ class Synthesizer {
         // Rings a channel through a solid's vibration modes instead of the shaping below; see
         // ModalFilter. Its input is then a force, in arbitrary units.
         void initializeModal(int index, const std::vector<ModalFilter::Mode> &modes);
+        // Passes a channel to its bus as it is.
+        void setChannelDirect(int index);
 
         void initializeDuct(
             int index,
             const std::vector<DuctFilter::Section> &sections,
             double speedOfSound,
             double sourceReflection,
-            double jetNoise = 0.0);
+            double jetNoise = 0.0,
+            double nonlinearity = 0.0,
+            double shellVolume = 0.0);
         void startAudioRenderingThread();
         void endAudioRenderingThread();
         void destroy();

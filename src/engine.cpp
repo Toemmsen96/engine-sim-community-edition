@@ -85,6 +85,8 @@ void Engine::initialize(const Parameters &params) {
     m_exhaustWallTemperature = params.exhaustWallTemperature;
     m_combustionVariation = params.combustionVariation;
     m_mechanicalVolume = params.mechanicalVolume;
+    m_timingChainTeeth = params.timingChainTeeth;
+    m_accessoryVolume = params.accessoryVolume;
 
     m_crankshafts = new Crankshaft[m_crankshaftCount];
     m_cylinderBanks = new CylinderBank[m_cylinderBankCount];

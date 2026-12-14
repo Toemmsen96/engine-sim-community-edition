@@ -40,6 +40,10 @@ class ExhaustSystem : public Part {
             double tailpipeLength = 0.5;
             // The rush of the gas leaving the tailpipe: 1 for a typical amount, 0 for none.
             double jetNoise = 1.0;
+            // How much strong pulses steepen on their way: 1 as the theory gives, 0 for none.
+            double nonlinearity = 0.25;
+            // How loud the silencer's shell rings: 1 for a typical amount, 0 for none.
+            double shellVolume = 1.0;
         };
 
     public:
@@ -64,6 +68,13 @@ class ExhaustSystem : public Part {
         inline const std::vector<DuctFilter::Section> &getMufflerSections() const { return m_mufflerSections; }
         inline double getPipeArea() const { return m_pipeArea; }
         inline double getJetNoise() const { return m_jetNoise; }
+        inline double getNonlinearity() const { return m_nonlinearity; }
+        inline double getShellVolume() const { return m_shellVolume; }
+
+        // Sets the speed of sound in the pipes from the temperature of the gas leaving the collector (K): it
+        // falls along the pipes as the gas cools. Hot gas at full load raises the pipes' resonances by a
+        // fifth or more over a cool idle.
+        void setGasTemperature(double temperature);
 
         inline GasSystem *getSystem() { return &m_system; }
 
@@ -71,6 +82,8 @@ class ExhaustSystem : public Part {
         GasSystem m_atmosphere;
         GasSystem m_system;
         double m_jetNoise = 1.0;
+        double m_nonlinearity = 0.25;
+        double m_shellVolume = 1.0;
 
         ImpulseResponse *m_impulseResponse;
         std::vector<DuctFilter::Section> m_mufflerSections;

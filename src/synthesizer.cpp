@@ -96,6 +96,11 @@ void Synthesizer::initialize(const Parameters &p) {
     }
 }
 
+void Synthesizer::setChannelDirect(int index) {
+    std::lock_guard<std::mutex> lock(m_lock0);
+    m_filters[index].direct = true;
+}
+
 void Synthesizer::initializeModal(int index, const std::vector<ModalFilter::Mode> &modes) {
     std::lock_guard<std::mutex> lock(m_lock0);
     m_filters[index].modal.initialize(modes, m_audioSampleRate);
@@ -106,10 +111,13 @@ void Synthesizer::initializeDuct(
     const std::vector<DuctFilter::Section> &sections,
     double speedOfSound,
     double sourceReflection,
-    double jetNoise)
+    double jetNoise,
+    double nonlinearity,
+    double shellVolume)
 {
     std::lock_guard<std::mutex> lock(m_lock0);
-    m_filters[index].duct.initialize(sections, speedOfSound, m_audioSampleRate, sourceReflection, jetNoise);
+    m_filters[index].duct.initialize(
+        sections, speedOfSound, m_audioSampleRate, sourceReflection, jetNoise, nonlinearity, shellVolume);
 }
 
 void Synthesizer::initializeImpulseResponse(
@@ -360,6 +368,10 @@ int16_t Synthesizer::renderAudio(int inputSample) {
             signal += v;
             continue;
         }
+        if (m_filters[i].direct) {
+            signal += m_inputChannels[i].transferBuffer[inputSample];
+            continue;
+        }
         if (m_filters[i].modal.isEnabled()) {
             signal += m_filters[i].modal.f(m_inputChannels[i].transferBuffer[inputSample]);
             continue;
@@ -399,7 +411,10 @@ int16_t Synthesizer::renderAudio(int inputSample) {
         m_highPassFront[1].f(m_highPassFront[0].f(m_antialiasingFront.fast_f(bus[FrontBus])));
 
     // One gain for both buses, set by the louder of them, so their balance holds.
+    // The limits too, not only when set up, so that a fixed gain (levelerMinGain = levelerMaxGain) holds.
     m_levelingFilter.p_target = m_audioParameters.levelerTarget;
+    m_levelingFilter.p_minLevel = m_audioParameters.levelerMinGain;
+    m_levelingFilter.p_maxLevel = m_audioParameters.levelerMaxGain;
     m_levelingFilter.f(std::abs(rear) > std::abs(front) ? rear : front);
     const float gain = m_levelingFilter.getAttenuation() * m_audioParameters.volume;
 

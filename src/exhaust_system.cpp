@@ -6,6 +6,7 @@
 #include "../include/wall_heat.h"
 
 #include <algorithm>
+#include <cmath>
 
 ExhaustSystem::ExhaustSystem() {
     m_primaryFlowRate = 0;
@@ -69,6 +70,8 @@ void ExhaustSystem::initialize(const Parameters &params) {
         // muffler and tailpipe. A straight-through resonator is a perforated pipe in packing, so it mostly
         // takes the highs; a catalyst's honeycomb damps a little.
         m_jetNoise = params.jetNoise;
+        m_nonlinearity = params.nonlinearity;
+        m_shellVolume = params.shellVolume;
         auto &s = m_mufflerSections;
         if (params.catalystLength > 0) {
             const double beforeCatalyst = std::min(0.3, params.frontPipeLength);
@@ -86,16 +89,24 @@ void ExhaustSystem::initialize(const Parameters &params) {
         s.push_back({ params.mufflerLength, area(params.mufflerDiameter), params.mufflerAbsorption });
         s.push_back({ params.tailpipeLength, m_pipeArea, 0.0 });
 
-        // The gas cools on its way, from about 600 C after the collector to about 300 C at the tailpipe,
-        // and sound travels at about 520 m/s and 420 m/s in it.
-        double total = 0;
-        for (const auto &section : s) total += section.length;
-        double position = 0;
-        for (auto &section : s) {
-            const double middle = (position + section.length / 2) / total;
-            section.speedOfSound = 520.0 - 100.0 * middle;
-            position += section.length;
-        }
+        // Until the gas has a temperature of its own: about 690 K after the collector.
+        setGasTemperature(690.0);
+    }
+}
+
+void ExhaustSystem::setGasTemperature(double temperature) {
+    // Speed of sound in burnt mixture (gamma about 1.35, 28.6 g/mol). It cools on its way down the pipes,
+    // so that sound is a fifth slower at the tailpipe than after the collector, as engine-sim always had it
+    // (520 m/s to 420 m/s at about 690 K).
+    constexpr double gamma = 1.35, molarMass = 0.0286;
+    const double c = std::sqrt(gamma * constants::R * std::max(temperature, 250.0) / molarMass);
+    double total = 0;
+    for (const auto &section : m_mufflerSections) total += section.length;
+    double position = 0;
+    for (auto &section : m_mufflerSections) {
+        const double middle = (position + section.length / 2) / total;
+        section.speedOfSound = c * (1.0 - 100.0 / 520.0 * middle);
+        position += section.length;
     }
 }
 
