@@ -10,10 +10,10 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v5
 
     - name: Install the tools
-      run: sudo apt-get update && sudo apt-get install -y cmake clang flex bison libgtest-dev
+      run: sudo apt-get update && sudo apt-get install -y cmake clang flex libfl-dev bison libgtest-dev
 
     - name: Configure CMake
       run: cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=Release
