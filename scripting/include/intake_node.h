@@ -40,6 +40,7 @@ namespace es_script {
             addInput("velocity_decay", &m_parameters.VelocityDecay);
             addInput("audio_volume", &m_parameters.AudioVolume);
             addInput("throttle_noise", &m_parameters.ThrottleNoise);
+            addInput("port_noise", &m_parameters.PortNoise);
             addInput("intake_tube_length", &m_parameters.TubeLength);
             addInput("intake_tube_diameter", &m_parameters.TubeDiameter);
             addInput("airbox_length", &m_parameters.AirboxLength);

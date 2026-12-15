@@ -234,11 +234,15 @@ void Simulator::initializeSynthesizer() {
     // Bolted to the car, with oil, gaskets and covers, they are heavily damped: each rings for a few
     // milliseconds, a dull knock rather than a tone.
     m_synthesizer.initializeModal(block, {
-        { 640.0, 0.010, 1.0 }, { 1080.0, 0.008, 0.9 }, { 1630.0, 0.007, 0.8 }, { 2270.0, 0.006, 0.7 },
+        { 640.0, 0.010, 0.5 }, { 1080.0, 0.008, 0.6 }, { 1630.0, 0.007, 0.8 }, { 2270.0, 0.006, 0.7 },
         { 3090.0, 0.005, 0.55 }, { 4210.0, 0.004, 0.45 }, { 5570.0, 0.003, 0.3 } });
+    // The cam cover is a thin plate, whose modes grow denser the higher they are: its sound fills the
+    // treble.
     m_synthesizer.initializeModal(block + 1, {
         { 1830.0, 0.005, 0.5 }, { 2870.0, 0.004, 0.8 }, { 3710.0, 0.004, 1.0 }, { 4630.0, 0.003, 0.9 },
-        { 5890.0, 0.003, 0.7 }, { 7090.0, 0.002, 0.5 } });
+        { 5340.0, 0.003, 0.8 }, { 5890.0, 0.003, 0.9 }, { 6620.0, 0.0025, 0.8 }, { 7090.0, 0.0025, 0.8 },
+        { 7910.0, 0.002, 0.7 }, { 8650.0, 0.002, 0.7 }, { 9480.0, 0.0018, 0.6 }, { 10370.0, 0.0016, 0.6 },
+        { 11520.0, 0.0014, 0.5 }, { 12800.0, 0.0012, 0.4 } });
     m_synthesizer.setChannelBus(block, Synthesizer::FrontBus);
     m_synthesizer.setChannelBus(block + 1, Synthesizer::FrontBus);
     m_synthesizer.setChannelDirect(block + 2);

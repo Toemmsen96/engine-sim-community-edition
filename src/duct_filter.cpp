@@ -124,10 +124,13 @@ void DuctFilter::initialize(
         // Each pass along a section loses a little, and packing takes the highs. Fibre packing
         // absorbs more the higher the frequency, so a packed silencer passes the firing pulses but
         // cuts 20 dB or more above 1-2 kHz: here a pass is down 3 dB at about 340 Hz at absorption
-        // 0.5, and falls 12 dB per octave above.
+        // 0.5, and falls 12 dB per octave above. Not forever: once the waves are shorter than the tube is
+        // wide they beam through its middle, past the packing, so the loss levels off in the kHz, at
+        // some 17 dB a pass at absorption 0.3.
         const double absorption = std::clamp(section.absorption, 0.0, 1.0);
         const double cutoff = 60.0 + 1900.0 * (1.0 - absorption) * (1.0 - absorption);
         state.lossCoefficient = absorption > 0 ? lowPassCoefficient(cutoff, sampleRate) : 1.0f;
+        state.lossShelf = static_cast<float>(ShelfLevel * (1.0 - absorption));
         state.lossGain = static_cast<float>(0.998 - 0.3 * absorption);
 
         if (i + 1 < sections.size()) {
@@ -223,7 +226,7 @@ float DuctFilter::loss(const SectionState &section, Wave &wave, float sample) co
     // (which rises 6 dB per octave) gives back, so sharp pulses come out rounded.
     wave.lowPass += (sample - wave.lowPass) * section.lossCoefficient;
     wave.lowPass2 += (wave.lowPass - wave.lowPass2) * section.lossCoefficient;
-    return wave.lowPass2 * section.lossGain;
+    return (wave.lowPass2 + section.lossShelf * (sample - wave.lowPass2)) * section.lossGain;
 }
 
 float DuctFilter::f(float sample) {

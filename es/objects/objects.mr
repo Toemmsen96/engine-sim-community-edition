@@ -723,6 +723,9 @@ public node intake_parameters {
     // The intake's own sound, 0 for none, and the ducts it passes through to the air.
     input audio_volume: 0.0;
     input throttle_noise: 0.0;
+    // The rush of air past the intake valves, loudest at full throttle and high rpm: 0 for none, about 1
+    // for what open trumpets let out.
+    input port_noise: 0.0;
     input intake_tube_length: 0.4 * units.m;
     input intake_tube_diameter: 7.0 * units.cm;
     input airbox_length: 0.3 * units.m;
@@ -745,6 +748,7 @@ private node _intake => __engine_sim__intake {
     input velocity_decay [float];
     input audio_volume [float];
     input throttle_noise [float];
+    input port_noise [float];
     input intake_tube_length [float];
     input intake_tube_diameter [float];
     input airbox_length [float];
@@ -769,6 +773,7 @@ public node intake {
     input velocity_decay: parameters.velocity_decay;
     input audio_volume: parameters.audio_volume;
     input throttle_noise: parameters.throttle_noise;
+    input port_noise: parameters.port_noise;
     input intake_tube_length: parameters.intake_tube_length;
     input intake_tube_diameter: parameters.intake_tube_diameter;
     input airbox_length: parameters.airbox_length;
@@ -790,6 +795,7 @@ public node intake {
             velocity_decay: velocity_decay,
             audio_volume: audio_volume,
             throttle_noise: throttle_noise,
+            port_noise: port_noise,
             intake_tube_length: intake_tube_length,
             intake_tube_diameter: intake_tube_diameter,
             airbox_length: airbox_length,

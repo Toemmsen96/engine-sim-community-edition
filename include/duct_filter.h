@@ -96,7 +96,11 @@ class DuctFilter {
             float reflection = 0;  // for a forward wave at the junction with the next section
             float lossCoefficient = 1;
             float lossGain = 1;
+            // What of the highs the packing lets through all the same, see initialize.
+            float lossShelf = 1;
         };
+        // Of the highs a pass through packing lets through, at no absorption; see initialize.
+        static constexpr double ShelfLevel = 0.2;
 
         float loss(const SectionState &section, Wave &wave, float sample) const;
 
