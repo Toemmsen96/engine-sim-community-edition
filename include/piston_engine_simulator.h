@@ -48,6 +48,10 @@ class PistonEngineSimulator : public Simulator {
         
     protected:
         virtual void writeToSynthesizer() override;
+        // A piston engine's intake sound starts at its valves: up the runners, through the plenum, then
+        // the tube, airbox and snorkel. A valve is mostly shut, so the runner's end reflects.
+        virtual std::vector<DuctFilter::Section> intakeSoundSections(int intake) const override;
+        virtual double intakeSoundSourceReflection() const override { return 0.7; }
 
     protected:
         DelayFilter *m_delayFilters;
@@ -102,6 +106,8 @@ class PistonEngineSimulator : public Simulator {
             // The same for how hard its combustion and piston knock the block: bores, pistons and
             // their clearances differ a little too.
             double knock = 1;
+            // How strongly its intake pulse reaches the trumpet: runners, ports and valve timing differ.
+            double breath = 1;
         };
         std::vector<MechanicalState> m_mechanical;
 

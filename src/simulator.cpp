@@ -224,7 +224,7 @@ void Simulator::initializeSynthesizer() {
     // from the collector, which reflects some back; the intake's from the plenum, a larger volume.
     initializeExhaustSound();
     for (int i = 0; i < intakeCount; ++i) {
-        m_synthesizer.initializeDuct(exhaustCount + i, m_engine->getIntake(i)->getAirboxSections(), 345.0, -0.5);
+        m_synthesizer.initializeDuct(exhaustCount + i, intakeSoundSections(i), 345.0, intakeSoundSourceReflection());
         m_synthesizer.setChannelBus(exhaustCount + i, Synthesizer::FrontBus);
     }
 
@@ -248,6 +248,10 @@ void Simulator::initializeSynthesizer() {
     m_synthesizer.setChannelDirect(block + 2);
     m_driveWhine.initialize(m_engine->getTimingChainTeeth(), m_engine->getAccessoryVolume(), getSimulationFrequency());
     m_synthesizer.setChannelBus(block + 2, Synthesizer::FrontBus);
+}
+
+std::vector<DuctFilter::Section> Simulator::intakeSoundSections(int intake) const {
+    return m_engine->getIntake(intake)->getAirboxSections();
 }
 
 void Simulator::initializeExhaustSound() {

@@ -92,6 +92,10 @@ protected:
     DriveWhine m_driveWhine;
     virtual void simulateStep_();
     virtual void writeToSynthesizer() = 0;
+    // The ducts an intake's sound passes through, from where it starts, and how much of what comes back
+    // that end reflects. By default it starts at the plenum: its tube, airbox and snorkel.
+    virtual std::vector<DuctFilter::Section> intakeSoundSections(int intake) const;
+    virtual double intakeSoundSourceReflection() const { return -0.5; }
 
     atg_scs::RigidBodySystem *m_system;
 

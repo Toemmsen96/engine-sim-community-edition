@@ -236,6 +236,10 @@ void PistonEngineSimulator::placeAndInitialize() {
         m_mechanical[i].intakeLash = spread(0.13);
         m_mechanical[i].exhaustLash = spread(0.57);
         m_mechanical[i].knock = spread(0.81);
+        // Less than the valves': a runner a fifth stronger than the next already beats clearly. The
+        // offset leaves out a beat once a turn in the usual firing orders of four and six cylinders, which
+        // real intakes hardly have, and keeps the beats at half and one and a half times a turn.
+        m_mechanical[i].breath = 1 + 0.5 * (spread(0.8) - 1);
     }
     m_intakeStepFlow.assign(m_engine->getIntakeCount(), 0.0);
     m_turbulenceFilter.assign(2 * m_engine->getCylinderCount(), 0.0);
@@ -499,6 +503,29 @@ void PistonEngineSimulator::writeMechanicalNoise(int channel, double attenuation
         DriveWhine::Level * volume * m_driveWhine.next(rpm, m_engine->getThrottle(), timestep);
 }
 
+std::vector<DuctFilter::Section> PistonEngineSimulator::intakeSoundSections(int index) const {
+    Intake *intake = m_engine->getIntake(index);
+    // The runners of the cylinders on this intake side by side, as one duct as wide as all of them:
+    // the same length, so they ring together.
+    double runnerArea = 0;
+    for (int i = 0; i < m_engine->getCylinderCount(); ++i) {
+        Piston *piston = m_engine->getPiston(i);
+        CylinderHead *head = m_engine->getHead(piston->getCylinderBank()->getIndex());
+        if (head->getIntake(piston->getCylinderIndex()) == intake) {
+            runnerArea += head->getIntakeRunnerCrossSectionArea();
+        }
+    }
+    std::vector<DuctFilter::Section> sections;
+    if (runnerArea <= 0) return intake->getAirboxSections();
+    sections.push_back({ intake->getRunnerLength(), runnerArea, 0.0 });
+    const double plenumArea = intake->getPlenumCrossSectionArea();
+    if (plenumArea > 0) {
+        sections.push_back({ intake->m_system.volume() / plenumArea, plenumArea, 0.0 });
+    }
+    for (const DuctFilter::Section &section : intake->getAirboxSections()) sections.push_back(section);
+    return sections;
+}
+
 double PistonEngineSimulator::contact(double *state, double force, double frequency) const {
     const double alpha = 1.0 - std::exp(-2 * constants::pi * frequency * getTimestep());
     state[0] += alpha * (force - state[0]);
@@ -675,8 +702,20 @@ void PistonEngineSimulator::writeToSynthesizer() {
         constexpr double airDensity = 1.18;  // kg/m^3
         const double tubeArea = intake->getAirboxSections().front().area;
         const double molarFlow = m_intakeStepFlow[i] / timestep;
-        const double wave =
-            smoothWave(&m_intakeWaveFilter[2 * i], -airMolarMass * airSpeedOfSound * molarFlow / tubeArea);
+        // The wave starts at the valves: each draws in and, as it shuts on air still rushing in, sends
+        // the pressure back up its runner. The flow into the plenum is smoothed by its volume and lost
+        // those pulses, which are what open trumpets howl with.
+        double valveFlow = 0, runnerArea = 0;
+        for (int j = 0; j < cylinderCount; ++j) {
+            Piston *piston = m_engine->getPiston(j);
+            CylinderHead *head = m_engine->getHead(piston->getCylinderBank()->getIndex());
+            if (head->getIntake(piston->getCylinderIndex()) != intake) continue;
+            valveFlow += m_mechanical[j].breath * m_engine->getChamber(j)->getLastTimestepIntakeFlow() / timestep;
+            runnerArea += head->getIntakeRunnerCrossSectionArea();
+        }
+        const double wave = runnerArea > 0
+            ? smoothWave(&m_intakeWaveFilter[2 * i], -airMolarMass * airSpeedOfSound * valveFlow / runnerArea)
+            : smoothWave(&m_intakeWaveFilter[2 * i], -airMolarMass * airSpeedOfSound * molarFlow / tubeArea);
 
         const double tubeSpeed = std::abs(molarFlow) * airMolarVolume / tubeArea;
         const double drop = std::max(0.0, units::pressure(1.0, units::atm) - intake->m_system.pressure());
