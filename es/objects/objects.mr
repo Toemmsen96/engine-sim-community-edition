@@ -101,6 +101,7 @@ private node _engine => __engine_sim__engine {
     input mechanical_volume [float];
     input timing_chain_teeth [float];
     input accessory_volume [float];
+    input valve_jet [float];
 
     alias output __out [engine_channel];
 }
@@ -136,6 +137,9 @@ public node engine {
     input timing_chain_teeth: 0.0;
     // How loud the alternator's fan whirrs with the mechanical noise: 1 for a typical amount.
     input accessory_volume: 1.0;
+    // How loud the gas hisses through the exhaust valves, with flow_noise: 1 for a typical amount. Less for
+    // an engine that blows all its cylinders through one pipe.
+    input valve_jet: 1.0;
 
     alias output __out [_engine]:
         _engine(
@@ -163,7 +167,8 @@ public node engine {
             combustion_variation: combustion_variation,
             mechanical_volume: mechanical_volume,
             timing_chain_teeth: timing_chain_teeth,
-            accessory_volume: accessory_volume
+            accessory_volume: accessory_volume,
+            valve_jet: valve_jet
         );
 }
 
@@ -208,6 +213,7 @@ private node _wankel_engine => __engine_sim__wankel_engine {
     input mechanical_volume [float];
     input timing_chain_teeth [float];
     input accessory_volume [float];
+    input valve_jet [float];
 
     input heat_transfer_coefficient [float];
     input block_temperature [float];
@@ -249,6 +255,7 @@ public node wankel_engine {
     input timing_chain_teeth: 0.0;
     // How loud the alternator's fan whirrs with the mechanical noise: 1 for a typical amount.
     input accessory_volume: 1.0;
+    input valve_jet: 1.0;
 
     // Heat lost to the housing and rotor faces, in W/m^2K, and their temperature.
     input heat_transfer_coefficient: 1000.0;
@@ -288,6 +295,7 @@ public node wankel_engine {
             mechanical_volume: mechanical_volume,
             timing_chain_teeth: timing_chain_teeth,
             accessory_volume: accessory_volume,
+            valve_jet: valve_jet,
 
             heat_transfer_coefficient: heat_transfer_coefficient,
             block_temperature: block_temperature

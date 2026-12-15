@@ -124,7 +124,7 @@ class PistonEngineSimulator : public Simulator {
         static constexpr double ValvetrainRustle = 6000.0;
         static constexpr double RustleLevel = 2.0;
         // How loud the jet through an exhaust valve is, as a share of its dynamic pressure, times flow_noise.
-        static constexpr double ValveJetLevel = 10.0;
+        static constexpr double ValveJetLevel = 3.0;
 
         int m_fluidSimulationSteps;
 };

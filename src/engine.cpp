@@ -87,6 +87,7 @@ void Engine::initialize(const Parameters &params) {
     m_mechanicalVolume = params.mechanicalVolume;
     m_timingChainTeeth = params.timingChainTeeth;
     m_accessoryVolume = params.accessoryVolume;
+    m_valveJet = params.valveJet;
 
     m_crankshafts = new Crankshaft[m_crankshaftCount];
     m_cylinderBanks = new CylinderBank[m_cylinderBankCount];

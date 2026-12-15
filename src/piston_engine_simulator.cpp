@@ -597,7 +597,7 @@ void PistonEngineSimulator::writeToSynthesizer() {
             // at full load would otherwise bury the pulses, which real exhausts keep.
             constexpr double referencePressure = 1e4;  // Pa
             const double jetPressure = 0.5 * density * jetSpeed * jetSpeed;
-            jetNoise = ValveJetLevel * std::sqrt(jetPressure * referencePressure)
+            jetNoise = ValveJetLevel * m_engine->getValveJet() * std::sqrt(jetPressure * referencePressure)
                 * std::min(exhaustGap / fullLift, 1.0) * (jet[1] - jet[2]);
         }
         const double turbulence = flowNoise * (dynamicPressure * shapedNoise + jetNoise);
