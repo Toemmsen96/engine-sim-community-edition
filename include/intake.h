@@ -41,10 +41,6 @@ class Intake : public Part {
             // Loudness of the intake's own sound, 0 for none, and the ducts it passes through to the air
             // (m): a tube from the throttle to the airbox, the airbox with its filter, and the snorkel.
             double AudioVolume = 0.0;
-            // The hiss of air jetting past a part-open throttle plate, as a share of the jet's
-            // momentum. 0 for none.
-            double ThrottleNoise = 0.0;
-            double PortNoise = 0.0;
             double TubeLength = 0.4;
             double TubeDiameter = 0.07;
             double AirboxLength = 0.3;
@@ -69,8 +65,6 @@ class Intake : public Part {
         inline double getPlenumCrossSectionArea() const { return m_crossSectionArea; }
         inline double getVelocityDecay() const { return m_velocityDecay; }
         inline double getAudioVolume() const { return m_audioVolume; }
-        inline double getThrottleNoise() const { return m_throttleNoise; }
-        inline double getPortNoise() const { return m_portNoise; }
         inline const std::vector<DuctFilter::Section> &getAirboxSections() const { return m_airboxSections; }
 
         GasSystem m_system;
@@ -90,8 +84,6 @@ class Intake : public Part {
         double m_runnerLength;
         double m_velocityDecay;
         double m_audioVolume;
-        double m_throttleNoise;
-        double m_portNoise;
         std::vector<DuctFilter::Section> m_airboxSections;
 
         GasSystem m_atmosphere;

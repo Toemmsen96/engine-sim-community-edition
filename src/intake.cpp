@@ -10,8 +10,6 @@ Intake::Intake() {
     m_idleFlowK = 0;
     m_flow = 0;
     m_audioVolume = 0;
-    m_throttleNoise = 0;
-    m_portNoise = 0;
     m_throttle = 1.0;
     m_idleThrottlePlatePosition = 0.0;
     m_crossSectionArea = 0.0;
@@ -57,8 +55,6 @@ void Intake::initialize(Parameters &params) {
     m_runnerFlowRate = params.RunnerFlowRate;
 
     m_audioVolume = params.AudioVolume;
-    m_throttleNoise = params.ThrottleNoise;
-    m_portNoise = params.PortNoise;
     auto area = [](double diameter) { return constants::pi * diameter * diameter / 4; };
     m_airboxSections = {
         { params.TubeLength, area(params.TubeDiameter), 0.0 },

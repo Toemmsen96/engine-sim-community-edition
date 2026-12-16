@@ -431,20 +431,12 @@ void WankelEngineSimulator::writeToSynthesizer() {
 
         constexpr double airMolarMass = 0.029;
         constexpr double airSpeedOfSound = 345.0;
-        constexpr double airMolarVolume = 0.0245;
-        constexpr double airDensity = 1.18;
         const double tubeArea = intake->getAirboxSections().front().area;
         const double molarFlow = m_intakeStepFlow[i] / timestep;
         const double wave =
             smoothWave(&m_intakeWaveFilter[2 * i], -airMolarMass * airSpeedOfSound * molarFlow / tubeArea);
 
-        const double tubeSpeed = std::abs(molarFlow) * airMolarVolume / tubeArea;
-        const double drop = std::max(0.0, units::pressure(1.0, units::atm) - intake->m_system.pressure());
-        const double hiss =
-            intake->getThrottleNoise() * tubeSpeed * std::sqrt(airDensity * drop / 2) * whiteNoise();
-
-        m_exhaustFlowStagingBuffer[exhaustSystemCount + i] =
-            attenuation_3 * intake->getAudioVolume() * (wave + hiss);
+        m_exhaustFlowStagingBuffer[exhaustSystemCount + i] = attenuation_3 * intake->getAudioVolume() * wave;
     }
 
     writeMechanicalNoise(exhaustSystemCount + intakeCount, attenuation_3);

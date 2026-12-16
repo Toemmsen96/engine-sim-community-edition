@@ -101,7 +101,6 @@ private node _engine => __engine_sim__engine {
     input mechanical_volume [float];
     input timing_chain_teeth [float];
     input accessory_volume [float];
-    input valve_jet [float];
 
     alias output __out [engine_channel];
 }
@@ -137,9 +136,6 @@ public node engine {
     input timing_chain_teeth: 0.0;
     // How loud the alternator's fan whirrs with the mechanical noise: 1 for a typical amount.
     input accessory_volume: 1.0;
-    // How loud the gas hisses through the exhaust valves, with flow_noise: 1 for a typical amount. Less for
-    // an engine that blows all its cylinders through one pipe.
-    input valve_jet: 1.0;
 
     alias output __out [_engine]:
         _engine(
@@ -167,8 +163,7 @@ public node engine {
             combustion_variation: combustion_variation,
             mechanical_volume: mechanical_volume,
             timing_chain_teeth: timing_chain_teeth,
-            accessory_volume: accessory_volume,
-            valve_jet: valve_jet
+            accessory_volume: accessory_volume
         );
 }
 
@@ -213,7 +208,6 @@ private node _wankel_engine => __engine_sim__wankel_engine {
     input mechanical_volume [float];
     input timing_chain_teeth [float];
     input accessory_volume [float];
-    input valve_jet [float];
 
     input heat_transfer_coefficient [float];
     input block_temperature [float];
@@ -255,7 +249,6 @@ public node wankel_engine {
     input timing_chain_teeth: 0.0;
     // How loud the alternator's fan whirrs with the mechanical noise: 1 for a typical amount.
     input accessory_volume: 1.0;
-    input valve_jet: 1.0;
 
     // Heat lost to the housing and rotor faces, in W/m^2K, and their temperature.
     input heat_transfer_coefficient: 1000.0;
@@ -295,7 +288,6 @@ public node wankel_engine {
             mechanical_volume: mechanical_volume,
             timing_chain_teeth: timing_chain_teeth,
             accessory_volume: accessory_volume,
-            valve_jet: valve_jet,
 
             heat_transfer_coefficient: heat_transfer_coefficient,
             block_temperature: block_temperature
@@ -730,10 +722,6 @@ public node intake_parameters {
 
     // The intake's own sound, 0 for none, and the ducts it passes through to the air.
     input audio_volume: 0.0;
-    input throttle_noise: 0.0;
-    // The rush of air past the intake valves, loudest at full throttle and high rpm: 0 for none, about 1
-    // for what open trumpets let out.
-    input port_noise: 0.0;
     input intake_tube_length: 0.4 * units.m;
     input intake_tube_diameter: 7.0 * units.cm;
     input airbox_length: 0.3 * units.m;
@@ -755,8 +743,6 @@ private node _intake => __engine_sim__intake {
     input runner_length [float];
     input velocity_decay [float];
     input audio_volume [float];
-    input throttle_noise [float];
-    input port_noise [float];
     input intake_tube_length [float];
     input intake_tube_diameter [float];
     input airbox_length [float];
@@ -780,8 +766,6 @@ public node intake {
     input runner_length: parameters.runner_length;
     input velocity_decay: parameters.velocity_decay;
     input audio_volume: parameters.audio_volume;
-    input throttle_noise: parameters.throttle_noise;
-    input port_noise: parameters.port_noise;
     input intake_tube_length: parameters.intake_tube_length;
     input intake_tube_diameter: parameters.intake_tube_diameter;
     input airbox_length: parameters.airbox_length;
@@ -802,8 +786,6 @@ public node intake {
             runner_length: runner_length,
             velocity_decay: velocity_decay,
             audio_volume: audio_volume,
-            throttle_noise: throttle_noise,
-            port_noise: port_noise,
             intake_tube_length: intake_tube_length,
             intake_tube_diameter: intake_tube_diameter,
             airbox_length: airbox_length,
