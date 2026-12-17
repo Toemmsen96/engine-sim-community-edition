@@ -22,7 +22,9 @@
 
 namespace {
     // A block of threads, one for each cell, steps a few pipes side by side: as many as fit in its cells.
-    constexpr int Threads = 384;
+    // A whole exhaust is one pipe of up to about 4.5 m. 384 threads ran about a fifth faster, two blocks to a
+    // multiprocessor instead of one, but held only 3.84 m.
+    constexpr int Threads = 512;
     constexpr int Warps = Threads / 32;
     constexpr int MaxSegments = 16;
     constexpr float R = 8.31446261815324f;
