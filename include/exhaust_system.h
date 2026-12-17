@@ -6,6 +6,7 @@
 #include "gas_system.h"
 #include "impulse_response.h"
 #include "duct_filter.h"
+#include "gas_pipe.h"
 
 #include <vector>
 
@@ -25,8 +26,9 @@ class ExhaustSystem : public Part {
             double audioVolume;
             ImpulseResponse *impulseResponse;
 
-            // The pipes and silencers after the collector, for the sound only (m). With a muffler the sound
-            // is simulated travelling through them; without one it is made as before.
+            // The pipes and silencers after the collector (m). With a muffler the gas is simulated flowing
+            // through them (GasPipe), and the sound is what leaves the tailpipe; without one the collector
+            // opens straight to the air through outletFlowRate, and the sound is made as before.
             double pipeDiameter = 0.0;
             double frontPipeLength = 1.0;
             double catalystLength = 0.0;
@@ -38,12 +40,8 @@ class ExhaustSystem : public Part {
             double mufflerDiameter = 0.0;
             double mufflerAbsorption = 0.5;
             double tailpipeLength = 0.5;
-            // The rush of the gas leaving the tailpipe: 1 for a typical amount, 0 for none.
-            double jetNoise = 1.0;
             // How much strong pulses steepen on their way: 1 as the theory gives, 0 for none.
             double nonlinearity = 0.25;
-            // How loud the silencer's shell rings: 1 for a typical amount, 0 for none.
-            double shellVolume = 1.0;
         };
 
     public:
@@ -54,6 +52,10 @@ class ExhaustSystem : public Part {
         virtual void destroy();
 
         void process(double dt);
+        // process() in two parts, around the step of the pipe (GasPipe::run) when it is piped.
+        void beginProcess(double dt);
+        void endProcess(double dt);
+        void processCollectorWalls(double dt);
 
         inline int getIndex() const { return m_index; }
         inline double getLength() const { return m_length; }
@@ -67,9 +69,7 @@ class ExhaustSystem : public Part {
         // The pipes and silencers the sound passes through, from the collector on; empty for none.
         inline const std::vector<DuctFilter::Section> &getMufflerSections() const { return m_mufflerSections; }
         inline double getPipeArea() const { return m_pipeArea; }
-        inline double getJetNoise() const { return m_jetNoise; }
         inline double getNonlinearity() const { return m_nonlinearity; }
-        inline double getShellVolume() const { return m_shellVolume; }
 
         // Sets the speed of sound in the pipes from the temperature of the gas leaving the collector (K): it
         // falls along the pipes as the gas cools. Hot gas at full load raises the pipes' resonances by a
@@ -78,12 +78,17 @@ class ExhaustSystem : public Part {
 
         inline GasSystem *getSystem() { return &m_system; }
 
+        // Whether the gas flows on through simulated pipes after the collector.
+        inline bool isPiped() const { return m_piped; }
+        inline const GasPipe &getPipe() const { return m_pipe; }
+        inline GasPipe &getPipe() { return m_pipe; }
+        // The mass that has left the tailpipe since the last call (kg).
+        double takeRadiatedMass();
+
     protected:
         GasSystem m_atmosphere;
         GasSystem m_system;
-        double m_jetNoise = 1.0;
         double m_nonlinearity = 0.25;
-        double m_shellVolume = 1.0;
 
         ImpulseResponse *m_impulseResponse;
         std::vector<DuctFilter::Section> m_mufflerSections;
@@ -103,6 +108,10 @@ class ExhaustSystem : public Part {
         double m_heatFlow = 0.0;
 
         double m_flow;
+
+        GasPipe m_pipe;
+        bool m_piped = false;
+        double m_radiatedMass = 0.0;
 };
 
 #endif /* ATG_ENGINE_SIM_EXHAUST_SYSTEM_H */

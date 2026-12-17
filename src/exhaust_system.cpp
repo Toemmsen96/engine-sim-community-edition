@@ -26,10 +26,21 @@ ExhaustSystem::~ExhaustSystem() {
     /* void */
 }
 
+namespace {
+    // With simulated pipes, the collector is only the junction where the primaries meet; the pipes hold
+    // the rest of the exhaust's gas.
+    constexpr double JunctionLength = 0.15;
+    // A catalyst of 400 cells per square inch: channels about 1.1 mm wide.
+    constexpr double CatalystChannel = 0.0011;
+    // A straight-through resonator's core is about as open into its packing as a sport silencer's.
+    constexpr double ResonatorPacking = 0.5;
+}
+
 void ExhaustSystem::initialize(const Parameters &params) {
+    m_piped = params.mufflerLength > 0 && params.pipeDiameter > 0;
+    const double systemLength = m_piped ? JunctionLength : params.length;
     const double systemWidth = std::sqrt(params.collectorCrossSectionArea);
-    const double volume = params.collectorCrossSectionArea * params.length;
-    const double systemLength = params.length;
+    const double volume = params.collectorCrossSectionArea * systemLength;
     m_system.initialize(
             units::pressure(1.0, units::atm),
             volume,
@@ -57,7 +68,7 @@ void ExhaustSystem::initialize(const Parameters &params) {
     m_collectorDiameter = std::sqrt(4 * m_collectorCrossSectionArea / constants::pi);
     m_velocityDecay = params.velocityDecay;
     m_impulseResponse = params.impulseResponse;
-    m_length = params.length;
+    m_length = systemLength;
     m_primaryTubeLength = params.primaryTubeLength;
 
     m_mufflerSections.clear();
@@ -69,9 +80,7 @@ void ExhaustSystem::initialize(const Parameters &params) {
         // Front pipe (with the catalyst a short way down it, if there is one), resonator, mid pipe,
         // muffler and tailpipe. A straight-through resonator is a perforated pipe in packing, so it mostly
         // takes the highs; a catalyst's honeycomb damps a little.
-        m_jetNoise = params.jetNoise;
         m_nonlinearity = params.nonlinearity;
-        m_shellVolume = params.shellVolume;
         auto &s = m_mufflerSections;
         if (params.catalystLength > 0) {
             const double beforeCatalyst = std::min(0.3, params.frontPipeLength);
@@ -91,7 +100,57 @@ void ExhaustSystem::initialize(const Parameters &params) {
 
         // Until the gas has a temperature of its own: about 690 K after the collector.
         setGasTemperature(690.0);
+
+        // The same pipes for the gas. A resonator or silencer with packing is a perforated core of the
+        // pipe's width with the packing around it; one without is an empty chamber.
+        auto plain = [](double length, double a) {
+            GasPipe::Section x;
+            x.length = length;
+            x.area = a;
+            return x;
+        };
+        auto packed = [&](double length, double outer, double packing) {
+            if (outer <= m_pipeArea || packing <= 0) return plain(length, outer);
+            GasPipe::Section x = plain(length, m_pipeArea);
+            x.kind = GasPipe::Kind::Packed;
+            x.packingArea = outer - m_pipeArea;
+            x.packing = packing;
+            return x;
+        };
+        std::vector<GasPipe::Section> pipe;
+        if (params.catalystLength > 0) {
+            const double beforeCatalyst = std::min(0.3, params.frontPipeLength);
+            pipe.push_back(plain(beforeCatalyst, m_pipeArea));
+            GasPipe::Section catalyst = plain(params.catalystLength, area(params.catalystDiameter));
+            catalyst.kind = GasPipe::Kind::Honeycomb;
+            catalyst.channelDiameter = CatalystChannel;
+            pipe.push_back(catalyst);
+            pipe.push_back(plain(std::max(0.05, params.frontPipeLength - beforeCatalyst), m_pipeArea));
+        }
+        else {
+            pipe.push_back(plain(params.frontPipeLength, m_pipeArea));
+        }
+        if (params.resonatorLength > 0) {
+            pipe.push_back(packed(params.resonatorLength, area(params.resonatorDiameter), ResonatorPacking));
+            pipe.push_back(plain(params.midPipeLength, m_pipeArea));
+        }
+        pipe.push_back(packed(params.mufflerLength, area(params.mufflerDiameter), params.mufflerAbsorption));
+        // The air just outside moves with the gas at the open end, as if the pipe were 0.6 radii longer.
+        pipe.push_back(plain(params.tailpipeLength + 0.3 * params.pipeDiameter, m_pipeArea));
+
+        GasPipe::Parameters pipeParams;
+        pipeParams.sections = pipe;
+        pipeParams.cellLength = GasPipe::CellLength;
+        pipeParams.temperature = units::celcius(25.0);
+        pipeParams.wallTemperature = 600.0;
+        m_pipe.initialize(pipeParams);
     }
+}
+
+double ExhaustSystem::takeRadiatedMass() {
+    const double mass = m_radiatedMass;
+    m_radiatedMass = 0;
+    return mass;
 }
 
 void ExhaustSystem::setGasTemperature(double temperature) {
@@ -115,6 +174,31 @@ void ExhaustSystem::destroy() {
 }
 
 void ExhaustSystem::process(double dt) {
+    beginProcess(dt);
+    if (m_piped) m_pipe.run();
+    endProcess(dt);
+}
+
+void ExhaustSystem::endProcess(double dt) {
+    if (!m_piped) return;
+    m_pipe.finish();
+    // Into the collector is positive, as for the flow from the air below.
+    m_flow = m_pipe.startMass() / GasPipe::molarMass();
+    m_radiatedMass += m_pipe.endMass();
+    processCollectorWalls(dt);
+}
+
+void ExhaustSystem::beginProcess(double dt) {
+    if (m_piped) {
+        GasPipe::End start;
+        start.type = GasPipe::End::Type::Volume;
+        start.volume = &m_system;
+        GasPipe::End end;
+        end.type = GasPipe::End::Type::Open;
+        m_pipe.prepare(dt, start, end);
+        return;
+    }
+
     GasSystem::Mix airMix;
     airMix.p_fuel = 0;
     airMix.p_inert = 1.0;
@@ -132,7 +216,10 @@ void ExhaustSystem::process(double dt) {
     flowParams.k_flow = m_outletFlowRate;
 
     m_flow = m_system.flow(flowParams);
+    processCollectorWalls(dt);
+}
 
+void ExhaustSystem::processCollectorWalls(double dt) {
     const double heatTransfer = (m_engine != nullptr) ? m_engine->getExhaustHeatTransfer() : 0.0;
     m_heatFlow += std::abs(m_flow);
     if (heatTransfer > 0 && ++m_heatStep >= wall_heat::PipeStepInterval) {

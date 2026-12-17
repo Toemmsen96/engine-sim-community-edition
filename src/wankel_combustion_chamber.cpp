@@ -169,7 +169,7 @@ void WankelCombustionChamber::ignite() {
             * clamp(1 - dilution / m_fuel->getMaxDilutionEffect()));
     const double rand_s =
         m_fuel->getLowEfficiencyAttenuation()
-        * ((1 - randomness) + randomness * ((double)rand() / RAND_MAX));
+        * ((1 - randomness) + randomness * m_uniform(m_random));
 
     FlameEvent &flame = m_flameEvents[c];
     flame.total_n = gas.n();

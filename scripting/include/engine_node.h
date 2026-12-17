@@ -168,7 +168,6 @@ namespace es_script {
             addInput("hf_gain", &m_parameters.initialHighFrequencyGain);
             addInput("jitter", &m_parameters.initialJitter);
             addInput("noise", &m_parameters.initialNoise);
-            addInput("flow_noise", &m_parameters.initialFlowNoise);
             addInput("cylinder_heat_transfer", &m_parameters.cylinderHeatTransfer);
             addInput("cylinder_wall_temperature", &m_parameters.cylinderWallTemperature);
             addInput("exhaust_heat_transfer", &m_parameters.exhaustHeatTransfer);

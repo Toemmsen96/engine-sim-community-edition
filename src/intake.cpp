@@ -61,6 +61,33 @@ void Intake::initialize(Parameters &params) {
         { params.AirboxLength, area(params.AirboxDiameter), params.AirboxAbsorption },
         { params.SnorkelLength, area(params.SnorkelDiameter), 0.0 }
     };
+
+    // The same ducts for the air, from the throttle out to the snorkel's mouth: the tube, the airbox as
+    // an empty chamber, and the snorkel, which the air just outside lengthens by 0.6 radii.
+    m_piped = params.TubeLength > 0 && params.TubeDiameter > 0;
+    if (m_piped) {
+        auto plain = [](double length, double a) {
+            GasPipe::Section x;
+            x.length = length;
+            x.area = a;
+            return x;
+        };
+        GasPipe::Parameters pipe;
+        pipe.sections = {
+            plain(params.TubeLength, area(params.TubeDiameter)),
+            plain(params.AirboxLength, area(params.AirboxDiameter)),
+            plain(params.SnorkelLength + 0.3 * params.SnorkelDiameter, area(params.SnorkelDiameter)) };
+        pipe.cellLength = GasPipe::CellLength;
+        pipe.temperature = units::celcius(25.0);
+        pipe.wallTemperature = units::celcius(40.0);
+        m_pipe.initialize(pipe);
+    }
+}
+
+double Intake::takeMouthMass() {
+    const double mass = m_mouthMass;
+    m_mouthMass = 0;
+    return mass;
 }
 
 void Intake::destroy() {
@@ -68,8 +95,13 @@ void Intake::destroy() {
 }
 
 void Intake::process(double dt) {
+    beginProcess(dt);
+    if (m_piped) m_pipe.run();
+    endProcess(dt);
+}
+
+void Intake::beginProcess(double dt) {
     const double ideal_afr = 0.8 * m_molecularAfr * 4;
-    const double current_afr = (m_system.mix().p_o2 + m_system.mix().p_inert) / m_system.mix().p_fuel;
 
     const double p_air = ideal_afr / (1 + ideal_afr);
     GasSystem::Mix fuelAirMix;
@@ -83,9 +115,35 @@ void Intake::process(double dt) {
     fuelMix.p_fuel = (1.0 - p_idle_air);
     fuelMix.p_inert = p_idle_air * 0.75;
     fuelMix.p_o2 = p_idle_air * 0.25;
+    m_pendingMainFuel = fuelAirMix.p_fuel;
+    m_pendingIdleFuel = fuelMix.p_fuel;
 
     const double throttle = getThrottlePlatePosition();
     const double flowAttenuation = std::cos(throttle * constants::pi / 2);
+
+    if (m_piped) {
+        // The throttle and the idle circuit side by side, between the tube and the plenum; the fuel
+        // joins the air there, as in engine-sim's carburettor.
+        const double main = flowAttenuation * m_inputFlowK;
+        const double total = main + m_idleFlowK;
+        m_pendingMain = main;
+        m_pendingIdle = m_idleFlowK;
+        GasPipe::End throttle;
+        throttle.type = GasPipe::End::Type::Orifice;
+        throttle.volume = &m_system;
+        throttle.flowK = total;
+        if (total > 0) {
+            const double a = main / total, b = m_idleFlowK / total;
+            throttle.mix = {
+                a * fuelAirMix.p_fuel + b * fuelMix.p_fuel,
+                a * fuelAirMix.p_inert + b * fuelMix.p_inert,
+                a * fuelAirMix.p_o2 + b * fuelMix.p_o2 };
+        }
+        GasPipe::End mouth;
+        mouth.type = GasPipe::End::Type::Open;
+        m_pipe.prepare(dt, throttle, mouth);
+        return;
+    }
 
     GasSystem::FlowParameters flowParams;
     flowParams.crossSectionArea_0 = units::area(10, units::m2);
@@ -105,15 +163,29 @@ void Intake::process(double dt) {
     flowParams.system_1 = &m_system;
     flowParams.k_flow = m_idleFlowK;
     const double idleCircuitFlow = m_system.flow(flowParams);
+    finishProcess(dt, idleCircuitFlow);
+}
 
+void Intake::endProcess(double dt) {
+    if (!m_piped) return;
+    m_pipe.finish();
+    const double total = m_pendingMain + m_pendingIdle;
+    const double moles = m_pipe.startMass() / GasPipe::molarMass();
+    m_flow = (total > 0) ? moles * m_pendingMain / total : 0.0;
+    const double idleCircuitFlow = (total > 0) ? moles * m_pendingIdle / total : 0.0;
+    m_mouthMass += m_pipe.endMass();
+    finishProcess(dt, idleCircuitFlow);
+}
+
+void Intake::finishProcess(double dt, double idleCircuitFlow) {
     m_system.dissipateExcessVelocity();
     m_system.updateVelocity(dt, m_velocityDecay);
 
     if (m_flow > 0) {
-        m_totalFuelInjected += fuelAirMix.p_fuel * m_flow;
+        m_totalFuelInjected += m_pendingMainFuel * m_flow;
     }
 
     if (idleCircuitFlow > 0) {
-        m_totalFuelInjected += fuelMix.p_fuel * idleCircuitFlow;
+        m_totalFuelInjected += m_pendingIdleFuel * idleCircuitFlow;
     }
 }

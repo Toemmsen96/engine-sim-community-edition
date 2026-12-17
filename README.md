@@ -7,7 +7,7 @@ This is [Engine Simulator](https://github.com/ange-yaghi/engine-sim) by [AngeThe
 - The script compiler can be given extra search paths and returns its errors instead of writing a log file.
 - It is headless: the user interface, its graphics libraries and the Discord and video capture code are removed. What's left builds as one library that a host program drives, and the original README's install and controls sections below no longer apply.
 - The physics is more detailed: heat lost to the cylinder and pipe walls, a flame that burns over a realistic crank angle, gas properties that change with temperature, and slight variation from one combustion to the next.
-- The sound is more detailed: the exhaust and intake are simulated as pipes with a catalyst, resonator, muffler and airbox, flow and jet noise come from the gas speed, and mechanical noise comes from the simulation's own events. The intake and mechanical sound can be read separately from the exhaust.
+- The sound is more detailed: the exhaust and intake are simulated as pipes with a catalyst, resonator, muffler and airbox, nothing is added to the gas's own sound as noise, and mechanical noise comes from the simulation's own events, the valves' ticks played from recordings of a real engine. The intake and mechanical sound can be read separately from the exhaust.
 - Some bugs are fixed (see the commit history).
 
 The free, ready-to-run *Engine Simulator - Community Edition* is at [Engine-Simulator/engine-sim-community-edition](https://github.com/Engine-Simulator/engine-sim-community-edition); its documentation and tutorial are in `docs/` and `tutorial/`.

@@ -131,6 +131,7 @@ class WankelCombustionChamber : public atg_scs::ForceGenerator {
         // Draws the cycle-to-cycle variation in turbulence; seeded per rotor.
         std::mt19937 m_random;
         std::normal_distribution<double> m_normal{0.0, 1.0};
+        std::uniform_real_distribution<double> m_uniform{0.0, 1.0};
 };
 
 #endif /* ATG_ENGINE_SIM_WANKEL_COMBUSTION_CHAMBER_H */

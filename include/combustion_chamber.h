@@ -5,6 +5,7 @@
 
 #include "piston.h"
 #include "gas_system.h"
+#include "gas_pipe.h"
 #include "cylinder_head.h"
 #include "units.h"
 #include "fuel.h"
@@ -80,6 +81,13 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         void ignite();
         void update(double dt);
         void flow(double dt);
+        // flow() in two parts, around the steps of the runner and the primary (GasPipe::run) when they are
+        // piped.
+        void beginFlow(double dt);
+        void endFlow(double dt);
+        // The pipes beginFlow prepares, into `pipes`.
+        void addPipes(std::vector<GasPipe *> &pipes);
+        void finishFlow(double dt, double intakeFlow, double exhaustFlow, double volume);
 
         double lastEventAfr() const;
 
@@ -97,6 +105,16 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         GasSystem m_system;
         GasSystem m_intakeRunnerAndManifold;
         GasSystem m_exhaustRunnerAndPrimary;
+        // With a simulated exhaust (ExhaustSystem::isPiped), the port and primary are a simulated pipe too,
+        // from the valve to the collector, and m_exhaustRunnerAndPrimary stays unused.
+        GasPipe m_primary;
+        bool m_pipedPrimary = false;
+        // Likewise the intake runner and port, from the plenum to the valve (Intake::isPiped).
+        GasPipe m_intakeRunner;
+        bool m_pipedRunner = false;
+        // Between beginFlow and endFlow: the cylinder's volume, and the flows through the valves when they
+        // are not piped.
+        double m_pendingVolume = 0.0, m_pendingIntakeFlow = 0.0, m_pendingExhaustFlow = 0.0;
         double m_exhaustRunnerLength = 0.0;
         double m_exhaustRunnerDiameter = 0.0;
         int m_exhaustHeatStep = 0;
@@ -136,6 +154,7 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         // Draws the cycle-to-cycle variation in turbulence; seeded per chamber.
         std::mt19937 m_random;
         std::normal_distribution<double> m_normal{0.0, 1.0};
+        std::uniform_real_distribution<double> m_uniform{0.0, 1.0};
         static constexpr int StateSamples = 256;
 
         bool m_litLastFrame;

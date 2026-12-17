@@ -44,8 +44,6 @@ class Engine : public Part {
             double initialHighFrequencyGain;
             double initialNoise;
             double initialJitter;
-            // Turbulent noise in the exhaust, as a share of the gas's dynamic pressure. 0 turns it off.
-            double initialFlowNoise = 0.0;
 
             // Heat lost to the cylinder walls: a multiplier on Woschni's correlation, or 0 for
             // the original fixed coefficient of 100 W/m^2K.
@@ -129,7 +127,6 @@ class Engine : public Part {
         double getInitialHighFrequencyGain() const { return m_initialHighFrequencyGain; }
         double getInitialNoise() const { return m_initialNoise; }
         double getInitialJitter() const { return m_initialJitter; }
-        double getInitialFlowNoise() const { return m_initialFlowNoise; }
         double getCylinderHeatTransfer() const { return m_cylinderHeatTransfer; }
         double getCylinderWallTemperature() const { return m_cylinderWallTemperature; }
         double getExhaustHeatTransfer() const { return m_exhaustHeatTransfer; }
@@ -167,7 +164,6 @@ class Engine : public Part {
         double m_initialHighFrequencyGain;
         double m_initialNoise;
         double m_initialJitter;
-        double m_initialFlowNoise;
         double m_cylinderHeatTransfer;
         double m_cylinderWallTemperature;
         double m_exhaustHeatTransfer;

@@ -1,5 +1,8 @@
 #include "../include/simulator.h"
 
+#include "../include/gas_pipe.h"
+#include "../include/gas_pipe_gpu.h"
+
 #include <cmath>
 
 Simulator::Simulator() {
@@ -95,6 +98,26 @@ void Simulator::startFrame(double dt) {
 }
 
 bool Simulator::simulateStep() {
+    if (!beginStep()) return false;
+    if (m_pipesOnGpu && m_pipeBatch == nullptr && !m_pipes.empty()) {
+        m_pipeBatch = new GasPipeBatch;
+        m_pipeBatch->add(m_pipes);
+    }
+    for (int i = 0; i < fluidStepCount(); ++i) {
+        beginFluidStep(i);
+        if (m_pipeBatch != nullptr) {
+            m_pipeBatch->run();
+        }
+        else {
+            for (GasPipe *pipe : m_pipes) pipe->run();
+        }
+        endFluidStep(i);
+    }
+    endStep();
+    return true;
+}
+
+bool Simulator::beginStep() {
     if (getCurrentIteration() >= simulationSteps()) {
         auto s1 = std::chrono::steady_clock::now();
 
@@ -150,12 +173,14 @@ bool Simulator::simulateStep() {
         m_lastDynoTorqueSample = index;
     }
 
-    simulateStep_();
-
-    writeToSynthesizer();
-
-    ++m_currentIteration;
+    beginStep_();
     return true;
+}
+
+void Simulator::endStep() {
+    endStep_();
+    writeToSynthesizer();
+    ++m_currentIteration;
 }
 
 double Simulator::getTotalExhaustFlow() const {
@@ -172,6 +197,8 @@ void Simulator::endFrame() {
 
 void Simulator::destroy() {
     m_synthesizer.destroy();
+    delete m_pipeBatch;
+    m_pipeBatch = nullptr;
 }
 
 void Simulator::startAudioRenderingThread() {
@@ -207,6 +234,12 @@ double Simulator::getAverageOutputSignal() const {
     return 0.0;
 }
 
+void Simulator::setRecordedTicks(const std::vector<std::vector<float>> &ticks, double recordedRpm, double level) {
+    m_synthesizer.setTicks(ticks);
+    m_tickRpm = recordedRpm;
+    m_tickLevel = level;
+}
+
 void Simulator::initializeSynthesizer() {
     Synthesizer::Parameters synthParams;
     synthParams.audioBufferSize = 44100;
@@ -224,26 +257,27 @@ void Simulator::initializeSynthesizer() {
     // from the collector, which reflects some back; the intake's from the plenum, a larger volume.
     initializeExhaustSound();
     for (int i = 0; i < intakeCount; ++i) {
-        m_synthesizer.initializeDuct(exhaustCount + i, intakeSoundSections(i), 345.0, intakeSoundSourceReflection());
+        if (m_engine->getIntake(i)->isPiped()) {
+            m_synthesizer.setChannelDirect(exhaustCount + i, Synthesizer::SamplePerPascal);
+        }
+        else {
+            m_synthesizer.initializeDuct(exhaustCount + i, intakeSoundSections(i), 345.0, intakeSoundSourceReflection());
+        }
         m_synthesizer.setChannelBus(exhaustCount + i, Synthesizer::FrontBus);
     }
 
     // The block and head ring at their own frequencies when knocked: a cast block in the hundreds of Hz
-    // to a few kHz, the thin cam cover and valvetrain higher and shorter. Typical inline-6 values.
+    // to a few kHz. Typical inline-6 values.
     const int block = exhaustCount + intakeCount;
     // Bolted to the car, with oil, gaskets and covers, they are heavily damped: each rings for a few
     // milliseconds, a dull knock rather than a tone.
     m_synthesizer.initializeModal(block, {
         { 640.0, 0.010, 0.5 }, { 1080.0, 0.008, 0.6 }, { 1630.0, 0.007, 0.8 }, { 2270.0, 0.006, 0.7 },
         { 3090.0, 0.005, 0.55 }, { 4210.0, 0.004, 0.45 }, { 5570.0, 0.003, 0.3 } });
-    // The cam cover is a thin plate, whose modes grow denser the higher they are: its sound fills the
-    // treble.
-    m_synthesizer.initializeModal(block + 1, {
-        { 1830.0, 0.005, 0.5 }, { 2870.0, 0.004, 0.8 }, { 3710.0, 0.004, 1.0 }, { 4630.0, 0.003, 0.9 },
-        { 5340.0, 0.003, 0.8 }, { 5890.0, 0.003, 0.9 }, { 6620.0, 0.0025, 0.8 }, { 7090.0, 0.0025, 0.8 },
-        { 7910.0, 0.002, 0.7 }, { 8650.0, 0.002, 0.7 }, { 9480.0, 0.0018, 0.6 }, { 10370.0, 0.0016, 0.6 },
-        { 11520.0, 0.0014, 0.5 }, { 12800.0, 0.0012, 0.4 } });
     m_synthesizer.setChannelBus(block, Synthesizer::FrontBus);
+    // The valvetrain's channel is silent: its ticks are recorded ones (setRecordedTicks), which the
+    // synthesizer plays at the audio rate.
+    m_synthesizer.setChannelDirect(block + 1);
     m_synthesizer.setChannelBus(block + 1, Synthesizer::FrontBus);
     m_synthesizer.setChannelDirect(block + 2);
     m_driveWhine.initialize(m_engine->getTimingChainTeeth(), m_engine->getAccessoryVolume(), getSimulationFrequency());
@@ -258,9 +292,14 @@ void Simulator::initializeExhaustSound() {
     for (int i = 0; i < m_engine->getExhaustSystemCount(); ++i) {
         const ExhaustSystem *exhaust = m_engine->getExhaustSystem(i);
         const auto &sections = exhaust->getMufflerSections();
-        if (!sections.empty()) {
+        if (exhaust->isPiped()) {
+            // The gas simulation itself carries the sound to the tailpipe: the channel is its sound
+            // pressure at 1 m.
+            m_synthesizer.setChannelDirect(i, Synthesizer::SamplePerPascal);
+        }
+        else if (!sections.empty()) {
             m_synthesizer.initializeDuct(
-                i, sections, 500.0, 0.5, exhaust->getJetNoise(), exhaust->getNonlinearity(), exhaust->getShellVolume());
+                i, sections, 500.0, 0.5, exhaust->getNonlinearity());
         }
     }
 }

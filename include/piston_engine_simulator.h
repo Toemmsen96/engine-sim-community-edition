@@ -39,8 +39,14 @@ class PistonEngineSimulator : public Simulator {
 
         DerivativeFilter m_derivativeFilter;
 
+        virtual int fluidStepCount() const override { return m_fluidSimulationSteps; }
+        virtual void beginFluidStep(int i) override;
+        virtual void endFluidStep(int i) override;
+
     protected:
-        virtual void simulateStep_() override;
+        virtual void beginStep_() override;
+        virtual void collectPipes() override;
+        virtual void endStep_() override;
 
     protected:
         void placeAndInitialize();
@@ -75,14 +81,16 @@ class PistonEngineSimulator : public Simulator {
 
         // Moles drawn into each intake over the last time step, the intake sound's source.
         std::vector<double> m_intakeStepFlow;
-        // Two one-pole low-pass stages per cylinder that shape its turbulence noise.
-        std::vector<double> m_turbulenceFilter;
         // Two-pole low-pass state for the flow waves into each exhaust (per cylinder) and intake.
         std::vector<double> m_waveFilter;
         std::vector<double> m_intakeWaveFilter;
         std::vector<double> m_mechanicalFilter;
         // Mach number of the gas leaving each exhaust's tailpipe, smoothed over a few cycles' worth.
         std::vector<double> m_outletMach;
+        // The mass flow out of each simulated tailpipe over the last step (kg/s).
+        std::vector<double> m_radiatedFlow;
+        // The same for each simulated intake's mouth.
+        std::vector<double> m_mouthFlow;
 
         // Per cylinder, for the mechanical noise: valve lifts, chamber pressure and its rate of change,
         // and chamber volume, as they were the step before.
@@ -103,13 +111,11 @@ class PistonEngineSimulator : public Simulator {
         double smoothWave(double *state, double wave) const;
         double contact(double *state, double force, double frequency) const;
 
-        // Hz; see smoothWave.
-        static constexpr double WaveCutoff = 2500.0;
+        // Of the simulation frequency; see smoothWave.
+        static constexpr double WaveCutoffShare = 0.125;
         // How long metal parts stay in contact when they strike, as the highest frequency the blow
         // carries, in Hz: a cast block struck through the crank and pistons, and valves on their seats.
         static constexpr double BlockContact = 800.0;
-        // A valve seats in a few hundredths of a millisecond, steel on hardened steel.
-        static constexpr double ValvetrainContact = 4000.0;
 
         int m_fluidSimulationSteps;
 };

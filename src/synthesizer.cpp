@@ -96,9 +96,24 @@ void Synthesizer::initialize(const Parameters &p) {
     }
 }
 
-void Synthesizer::setChannelDirect(int index) {
+void Synthesizer::setChannelDirect(int index, float scale) {
     std::lock_guard<std::mutex> lock(m_lock0);
     m_filters[index].direct = true;
+    m_filters[index].directScale = scale;
+}
+
+void Synthesizer::setTicks(const std::vector<std::vector<float>> &ticks) {
+    std::lock_guard<std::mutex> lock(m_tickLock);
+    m_ticks = ticks;
+    m_tickVoices.clear();
+    m_nextTick = 0;
+}
+
+void Synthesizer::addTick(float amplitude) {
+    std::lock_guard<std::mutex> lock(m_tickLock);
+    if (m_ticks.empty() || amplitude <= 0) return;
+    m_tickVoices.push_back({ m_nextTick, amplitude, m_samplesWritten });
+    m_nextTick = (m_nextTick + 1) % static_cast<int>(m_ticks.size());
 }
 
 void Synthesizer::initializeModal(int index, const std::vector<ModalFilter::Mode> &modes) {
@@ -111,13 +126,11 @@ void Synthesizer::initializeDuct(
     const std::vector<DuctFilter::Section> &sections,
     double speedOfSound,
     double sourceReflection,
-    double jetNoise,
-    double nonlinearity,
-    double shellVolume)
+    double nonlinearity)
 {
     std::lock_guard<std::mutex> lock(m_lock0);
     m_filters[index].duct.initialize(
-        sections, speedOfSound, m_audioSampleRate, sourceReflection, jetNoise, nonlinearity, shellVolume);
+        sections, speedOfSound, m_audioSampleRate, sourceReflection, nonlinearity);
 }
 
 void Synthesizer::initializeImpulseResponse(
@@ -230,6 +243,7 @@ void Synthesizer::writeInput(const double *data) {
             const double sample = lastInputSample * (1 - f) + data[i] * f;
 
             buffer.write(m_filters[i].antialiasing.fast_f(static_cast<float>(sample)));
+            if (i == 0) ++m_samplesWritten;
         }
 
         m_inputChannels[i].lastInputSample = data[i];
@@ -298,9 +312,18 @@ void Synthesizer::renderAudio() {
         m_filters[i].jitterFilter.setJitterScale(m_audioParameters.inputSampleNoise);
     }
 
+    std::lock_guard<std::mutex> ticks(m_tickLock);
     for (int i = 0; i < n; ++i) {
         m_audioBuffer.write(renderAudio(i));
         m_frontBuffer.write(m_frontSample);
+    }
+    m_samplesRendered += n;
+    if (!m_tickVoices.empty()) {
+        m_tickVoices.erase(
+            std::remove_if(m_tickVoices.begin(), m_tickVoices.end(), [this](const TickVoice &voice) {
+                return voice.start + static_cast<long long>(m_ticks[voice.tick].size()) <= m_samplesRendered;
+            }),
+            m_tickVoices.end());
     }
 
     m_cv0.notify_one();
@@ -362,14 +385,13 @@ int16_t Synthesizer::renderAudio(int inputSample) {
         if (m_filters[i].duct.isEnabled()) {
             // The channel is a pressure wave travelling through simulated pipes, which radiate from their
             // open end; this replaces the shaping below, including the impulse response.
-            constexpr float samplePerPascal = 1000.0f;  // at 1 m from the opening
-            float v = m_filters[i].duct.f(m_inputChannels[i].transferBuffer[inputSample]) * samplePerPascal;
+            float v = m_filters[i].duct.f(m_inputChannels[i].transferBuffer[inputSample]) * SamplePerPascal;
             if (std::fpclassify(v) == FP_SUBNORMAL) v = 0;
             signal += v;
             continue;
         }
         if (m_filters[i].direct) {
-            signal += m_inputChannels[i].transferBuffer[inputSample];
+            signal += m_filters[i].directScale * m_inputChannels[i].transferBuffer[inputSample];
             continue;
         }
         if (m_filters[i].modal.isEnabled()) {
@@ -385,7 +407,7 @@ int16_t Synthesizer::renderAudio(int inputSample) {
         const float f = f_in - f_dc;
         const float f_p = m_filters[i].derivative.f(f_in);
 
-        const float noise = 2.0 * ((double)rand() / RAND_MAX) - 1.0;
+        const float noise = m_noiseDistribution(m_noise);
         const float r =
             m_filters[i].airNoiseLowPass.fast_f(noise);
         const float r_mixed =
@@ -403,6 +425,16 @@ int16_t Synthesizer::renderAudio(int inputSample) {
             + (1 - convAmount) * v_in;
 
         signal += v;
+    }
+
+    // The recorded ticks sounding at this sample.
+    const long long now = m_samplesRendered + inputSample;
+    for (const TickVoice &voice : m_tickVoices) {
+        const std::vector<float> &tick = m_ticks[voice.tick];
+        const long long at = now - voice.start;
+        if (at >= 0 && at < static_cast<long long>(tick.size())) {
+            bus[FrontBus] += voice.amplitude * tick[at];
+        }
     }
 
     const float rear =

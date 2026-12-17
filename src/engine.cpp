@@ -40,7 +40,6 @@ Engine::Engine() {
     m_initialHighFrequencyGain = 0.01;
     m_initialJitter = 0.5;
     m_initialNoise = 1.0;
-    m_initialFlowNoise = 0.0;
     m_cylinderHeatTransfer = 0.0;
     m_cylinderWallTemperature = 363.15;
     m_exhaustHeatTransfer = 0.0;
@@ -78,7 +77,6 @@ void Engine::initialize(const Parameters &params) {
     m_initialSimulationFrequency = params.initialSimulationFrequency;
     m_initialJitter = params.initialJitter;
     m_initialNoise = params.initialNoise;
-    m_initialFlowNoise = params.initialFlowNoise;
     m_cylinderHeatTransfer = params.cylinderHeatTransfer;
     m_cylinderWallTemperature = params.cylinderWallTemperature;
     m_exhaustHeatTransfer = params.exhaustHeatTransfer;
@@ -407,7 +405,9 @@ Simulator *Engine::createSimulator(Vehicle *vehicle, Transmission *transmission)
     simulator->initialize(simulatorParams);
 
     simulator->loadSimulation(this, vehicle, transmission);
-    simulator->setFluidSimulationSteps(8);
+    // 80 kHz. The pipes take their own steps where the speed of sound needs them (GasPipe); 8 steps gave
+    // the same torque and sound to within a few tenths of a dB, at nearly twice the cost.
+    simulator->setFluidSimulationSteps(4);
 
     return static_cast<Simulator *>(simulator);
 }

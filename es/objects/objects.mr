@@ -92,7 +92,6 @@ private node _engine => __engine_sim__engine {
     input hf_gain [float];
     input jitter [float];
     input noise [float];
-    input flow_noise [float];
     input cylinder_heat_transfer [float];
     input cylinder_wall_temperature [float];
     input exhaust_heat_transfer [float];
@@ -125,7 +124,6 @@ public node engine {
     input hf_gain: 0.01;
     input jitter: 0.5;
     input noise: 1.0;
-    input flow_noise: 0.0;
     input cylinder_heat_transfer: 0.0;
     input cylinder_wall_temperature: (90.0 * units.C) + units.K0;
     input exhaust_heat_transfer: 0.0;
@@ -155,7 +153,6 @@ public node engine {
             hf_gain: hf_gain,
             jitter: jitter,
             noise: noise,
-            flow_noise: flow_noise,
             cylinder_heat_transfer: cylinder_heat_transfer,
             cylinder_wall_temperature: cylinder_wall_temperature,
             exhaust_heat_transfer: exhaust_heat_transfer,
@@ -199,7 +196,6 @@ private node _wankel_engine => __engine_sim__wankel_engine {
     input hf_gain [float];
     input jitter [float];
     input noise [float];
-    input flow_noise [float];
     input cylinder_heat_transfer [float];
     input cylinder_wall_temperature [float];
     input exhaust_heat_transfer [float];
@@ -237,7 +233,6 @@ public node wankel_engine {
     input hf_gain: 0.01;
     input jitter: 0.5;
     input noise: 1.0;
-    input flow_noise: 0.0;
     // Unused: a rotor loses heat by heat_transfer_coefficient below.
     input cylinder_heat_transfer: 0.0;
     input cylinder_wall_temperature: (90.0 * units.C) + units.K0;
@@ -279,7 +274,6 @@ public node wankel_engine {
             hf_gain: hf_gain,
             jitter: jitter,
             noise: noise,
-            flow_noise: flow_noise,
             cylinder_heat_transfer: cylinder_heat_transfer,
             cylinder_wall_temperature: cylinder_wall_temperature,
             exhaust_heat_transfer: exhaust_heat_transfer,
@@ -826,16 +820,11 @@ public node exhaust_system_parameters {
     input muffler_diameter: 8.0 * units.inch;
     input muffler_absorption: 0.5;
     input tailpipe_length: 0.5 * units.m;
-    // The rush of the gas leaving the tailpipe, which the silencers don't damp: 1 for a typical amount,
-    // 0 for none.
-    input jet_noise: 1.0;
     // How much louder parts of a pulse outrun quieter ones on the way down the pipes, which steepens
     // strong pulses into the rasp of a loud exhaust: 1 as the theory gives for hot exhaust gas, 0 for
     // none. Below 1 by default: at full strength the pulses of a bare pipe on a closed throttle turn
     // harsh.
     input nonlinearity: 0.25;
-    // How loud the silencer's thin shell rings, shaken by the pressure inside: 1 for a typical amount.
-    input shell_volume: 1.0;
 }
 
 private node _exhaust_system => __engine_sim__exhaust_system {
@@ -858,9 +847,7 @@ private node _exhaust_system => __engine_sim__exhaust_system {
     input muffler_diameter [float];
     input muffler_absorption [float];
     input tailpipe_length [float];
-    input jet_noise [float];
     input nonlinearity [float];
-    input shell_volume [float];
     alias output __out [exhaust_system_channel];
 }
 
@@ -885,9 +872,7 @@ public node exhaust_system {
     input muffler_diameter: parameters.muffler_diameter;
     input muffler_absorption: parameters.muffler_absorption;
     input tailpipe_length: parameters.tailpipe_length;
-    input jet_noise: parameters.jet_noise;
     input nonlinearity: parameters.nonlinearity;
-    input shell_volume: parameters.shell_volume;
     alias output __out [_exhaust_system]:
         _exhaust_system(
             length: length,
@@ -909,9 +894,7 @@ public node exhaust_system {
             muffler_diameter: muffler_diameter,
             muffler_absorption: muffler_absorption,
             tailpipe_length: tailpipe_length,
-            jet_noise: jet_noise,
-            nonlinearity: nonlinearity,
-            shell_volume: shell_volume
+            nonlinearity: nonlinearity
         );
 }
 

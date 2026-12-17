@@ -14,6 +14,10 @@
 #include "engine.h"
 
 #include <chrono>
+#include <vector>
+
+class GasPipe;
+class GasPipeBatch;
 
 class Simulator {
 public:
@@ -38,6 +42,21 @@ public:
 
     virtual void startFrame(double dt);
     bool simulateStep();
+
+    // simulateStep() in parts, so that many simulations can step their pipes together: beginStep(), then
+    // for each of fluidStepCount() fluid steps beginFluidStep(i), every pipe of pipes() stepped
+    // (GasPipe::run) and endFluidStep(i), then endStep(). beginStep() is false when the frame is done.
+    bool beginStep();
+    virtual int fluidStepCount() const { return 0; }
+    virtual void beginFluidStep(int i) {}
+    virtual void endFluidStep(int i) {}
+    void endStep();
+    const std::vector<GasPipe *> &pipes() {
+        if (m_pipes.empty()) collectPipes();
+        return m_pipes;
+    }
+    // From the next step on, simulateStep() steps this simulation's pipes on the GPU (GasPipeBatch).
+    void setPipesOnGpu(bool on) { m_pipesOnGpu = on; }
     virtual double getTotalExhaustFlow() const;
     int readAudioOutput(int samples, int16_t *target);
     virtual void endFrame();
@@ -82,6 +101,11 @@ public:
 
     double filteredEngineSpeed() const { return m_filteredEngineSpeed; }
 
+    // Ticks of a real engine's valvetrain, recorded at idle at recordedRpm: each valve that closes plays the
+    // next of them, at level times how much faster the engine turns than it did then (see
+    // Synthesizer::setTicks). Without them the valves are silent.
+    void setRecordedTicks(const std::vector<std::vector<float>> &ticks, double recordedRpm, double level);
+
     Dynamometer m_dyno;
     StarterMotor m_starterMotor;
 
@@ -90,7 +114,19 @@ protected:
 
     // The whine of the timing chain and the alternator, written by writeToSynthesizer.
     DriveWhine m_driveWhine;
+    // See setRecordedTicks.
+    double m_tickRpm = 0;
+    double m_tickLevel = 0;
     virtual void simulateStep_();
+    // The parts of a step before and after its fluid steps; by default the whole of simulateStep_().
+    virtual void beginStep_() { simulateStep_(); }
+    virtual void endStep_() {}
+    // Fills m_pipes with the simulation's gas pipes.
+    virtual void collectPipes() {}
+    // The simulated pipes, which each fluid step prepares and steps.
+    std::vector<GasPipe *> m_pipes;
+    bool m_pipesOnGpu = false;
+    GasPipeBatch *m_pipeBatch = nullptr;
     virtual void writeToSynthesizer() = 0;
     // The ducts an intake's sound passes through, from where it starts, and how much of what comes back
     // that end reflects. By default it starts at the plenum: its tube, airbox and snorkel.

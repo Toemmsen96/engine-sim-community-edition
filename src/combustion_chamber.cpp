@@ -114,6 +114,32 @@ void CombustionChamber::initialize(const Parameters &params) {
         exhaustRunnerWidth,
         1.0,
         0.0);
+
+    m_pipedRunner = intake->isPiped();
+    if (m_pipedRunner) {
+        GasPipe::Section runner;
+        runner.length = overallIntakeRunnerLength;
+        runner.area = intakeRunnerCrossSection;
+        GasPipe::Parameters params;
+        params.sections = { runner };
+        params.cellLength = GasPipe::CellLength;
+        params.temperature = units::celcius(25.0);
+        params.wallTemperature = units::celcius(60.0);
+        m_intakeRunner.initialize(params);
+    }
+
+    m_pipedPrimary = exhaust->isPiped();
+    if (m_pipedPrimary) {
+        GasPipe::Section primary;
+        primary.length = overallExhaustRunnerLength;
+        primary.area = exhaustRunnerCrossSection;
+        GasPipe::Parameters params;
+        params.sections = { primary };
+        params.cellLength = GasPipe::CellLength;
+        params.temperature = units::celcius(25.0);
+        params.wallTemperature = 700.0;
+        m_primary.initialize(params);
+    }
 }
 
 void CombustionChamber::destroy() {
@@ -210,7 +236,7 @@ void CombustionChamber::ignite() {
                 * clamp(1 - dilution / maxDilutionEffect));
         const double rand_s =
             lowEfficiencyAttenuation
-            * ((1 - randomness) + randomness * ((double)rand() / RAND_MAX));
+            * ((1 - randomness) + randomness * m_uniform(m_random));
         const double efficiencyAttenuation =
             (mixingFactor * rand_s + (1 - mixingFactor));
         m_flameEvent.efficiency =
@@ -243,6 +269,13 @@ void CombustionChamber::update(double dt) {
 }
 
 void CombustionChamber::flow(double dt) {
+    beginFlow(dt);
+    if (m_pipedRunner) m_intakeRunner.run();
+    if (m_pipedPrimary) m_primary.run();
+    endFlow(dt);
+}
+
+void CombustionChamber::beginFlow(double dt) {
     if (m_system.temperature() > m_peakTemperature) {
         m_peakTemperature = m_system.temperature();
     }
@@ -277,28 +310,61 @@ void CombustionChamber::flow(double dt) {
     GasSystem::FlowParameters flowParams;
     flowParams.dt = dt;
 
-    flowParams.k_flow = m_manifoldToRunnerFlowRate;
-    flowParams.crossSectionArea_0 = intake->getPlenumCrossSectionArea();
-    flowParams.crossSectionArea_1 = m_head->getIntakeRunnerCrossSectionArea();
-    flowParams.direction_x = 1.0;
-    flowParams.direction_y = 0.0;
-    flowParams.system_0 = &intake->m_system;
-    flowParams.system_1 = &m_intakeRunnerAndManifold;
-    GasSystem::flow(flowParams);
+    double intakeFlow;
+    if (m_pipedRunner) {
+        // The runner opens from the plenum and ends at the valve. The charge in it is the plenum's.
+        GasPipe::End plenum;
+        plenum.type = GasPipe::End::Type::Volume;
+        plenum.volume = &intake->m_system;
+        plenum.mix = intake->m_system.mix();
+        GasPipe::End valve;
+        valve.type = GasPipe::End::Type::Orifice;
+        valve.volume = &m_system;
+        valve.flowK = m_intakeFlowRate;
+        valve.mix = plenum.mix;
+        m_intakeRunner.prepare(dt, plenum, valve);
+        intakeFlow = 0.0;
+    }
+    else {
+        flowParams.k_flow = m_manifoldToRunnerFlowRate;
+        flowParams.crossSectionArea_0 = intake->getPlenumCrossSectionArea();
+        flowParams.crossSectionArea_1 = m_head->getIntakeRunnerCrossSectionArea();
+        flowParams.direction_x = 1.0;
+        flowParams.direction_y = 0.0;
+        flowParams.system_0 = &intake->m_system;
+        flowParams.system_1 = &m_intakeRunnerAndManifold;
+        GasSystem::flow(flowParams);
 
-    m_intakeRunnerAndManifold.dissipateExcessVelocity();
+        m_intakeRunnerAndManifold.dissipateExcessVelocity();
 
-    flowParams.k_flow = m_intakeFlowRate;
-    flowParams.crossSectionArea_0 = m_head->getIntakeRunnerCrossSectionArea();
-    flowParams.crossSectionArea_1 = volume / cylinderHeight;
-    flowParams.direction_x = 1.0;
-    flowParams.direction_y = 0.0;
-    flowParams.system_0 = &m_intakeRunnerAndManifold;
-    flowParams.system_1 = &m_system;
-    const double intakeFlow = GasSystem::flow(flowParams);
+        flowParams.k_flow = m_intakeFlowRate;
+        flowParams.crossSectionArea_0 = m_head->getIntakeRunnerCrossSectionArea();
+        flowParams.crossSectionArea_1 = volume / cylinderHeight;
+        flowParams.direction_x = 1.0;
+        flowParams.direction_y = 0.0;
+        flowParams.system_0 = &m_intakeRunnerAndManifold;
+        flowParams.system_1 = &m_system;
+        intakeFlow = GasSystem::flow(flowParams);
 
-    m_intakeRunnerAndManifold.dissipateExcessVelocity();
-    m_system.dissipateExcessVelocity();
+        m_intakeRunnerAndManifold.dissipateExcessVelocity();
+        m_system.dissipateExcessVelocity();
+    }
+
+    m_pendingVolume = volume;
+    m_pendingIntakeFlow = intakeFlow;
+    if (m_pipedPrimary) {
+        // The valve opens from the cylinder into the primary, which ends in the collector. Gas pushed back
+        // into the cylinder is burnt gas.
+        GasPipe::End valve;
+        valve.type = GasPipe::End::Type::Orifice;
+        valve.volume = &m_system;
+        valve.flowK = m_exhaustFlowRate;
+        GasPipe::End collector;
+        collector.type = GasPipe::End::Type::Volume;
+        collector.volume = exhaust->getSystem();
+        m_primary.prepare(dt, valve, collector);
+        return;
+    }
 
     flowParams.k_flow = m_exhaustFlowRate;
     flowParams.crossSectionArea_0 = volume / cylinderHeight;
@@ -342,9 +408,38 @@ void CombustionChamber::flow(double dt) {
             stepTime);
     }
 
-    m_intakeRunnerAndManifold.updateVelocity(dt, intake->getVelocityDecay());
+    m_pendingExhaustFlow = exhaustFlow;
+}
+
+void CombustionChamber::addPipes(std::vector<GasPipe *> &pipes) {
+    if (m_pipedRunner) pipes.push_back(&m_intakeRunner);
+    if (m_pipedPrimary) pipes.push_back(&m_primary);
+}
+
+void CombustionChamber::endFlow(double dt) {
+    double intakeFlow = m_pendingIntakeFlow, exhaustFlow = m_pendingExhaustFlow;
+    if (m_pipedRunner) {
+        m_intakeRunner.finish();
+        intakeFlow = m_intakeRunner.endMass() / GasPipe::molarMass();
+        m_system.dissipateExcessVelocity();
+    }
+    if (m_pipedPrimary) {
+        m_primary.finish();
+        exhaustFlow = -m_primary.startMass() / GasPipe::molarMass();
+        const double collectorFlow = m_primary.endMass() / GasPipe::molarMass();
+        m_lastTimestepCollectorFlow += collectorFlow;
+        m_system.dissipateExcessVelocity();
+    }
+    finishFlow(dt, intakeFlow, exhaustFlow, m_pendingVolume);
+}
+
+// After the gas has moved: the flame, and what each step reports.
+void CombustionChamber::finishFlow(double dt, double intakeFlow, double exhaustFlow, double volume) {
+    m_intakeRunnerAndManifold.updateVelocity(dt, m_head->getIntake(m_piston->getCylinderIndex())->getVelocityDecay());
     m_system.updateVelocity(dt, 0.5);
-    m_exhaustRunnerAndPrimary.updateVelocity(dt, exhaust->getVelocityDecay());
+    if (!m_pipedPrimary) {
+        m_exhaustRunnerAndPrimary.updateVelocity(dt, m_head->getExhaustSystem(m_piston->getCylinderIndex())->getVelocityDecay());
+    }
 
     if (std::abs(intakeFlow) > 1E-9 && m_lit) {
         m_lit = false;

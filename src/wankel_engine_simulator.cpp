@@ -151,7 +151,6 @@ void WankelEngineSimulator::placeAndInitialize() {
     const int intakeCount = m_engine->getIntakeCount();
     m_exhaustFlowStagingBuffer = new double[exhaustCount + intakeCount + 3];
     m_intakeStepFlow.assign(intakeCount, 0.0);
-    m_turbulenceFilter.assign(2 * rotorCount, 0.0);
     m_waveFilter.assign(2 * rotorCount, 0.0);
     m_intakeWaveFilter.assign(2 * intakeCount, 0.0);
     m_mechanicalFilter.assign(4, 0.0);
@@ -282,19 +281,6 @@ void WankelEngineSimulator::destroy() {
     m_engine = nullptr;
 }
 
-namespace {
-
-// Uniform noise from -1 to 1.
-double whiteNoise() {
-    static thread_local uint32_t state = 0x2545F491u;
-    state ^= state << 13;
-    state ^= state >> 17;
-    state ^= state << 5;
-    return state * (2.0 / 4294967295.0) - 1.0;
-}
-
-}
-
 // A rotary has no valves or pistons to knock: its mechanical noise is the combustion knocking the
 // housings through the rotor and shaft (channel). The valvetrain channel (channel + 1) stays silent.
 void WankelEngineSimulator::writeMechanicalNoise(int channel, double attenuation) {
@@ -333,7 +319,7 @@ double WankelEngineSimulator::contact(double *state, double force, double freque
 
 // See PistonEngineSimulator::smoothWave.
 double WankelEngineSimulator::smoothWave(double *state, double wave) const {
-    const double alpha = 1.0 - std::exp(-2 * constants::pi * WaveCutoff * getTimestep());
+    const double alpha = 1.0 - std::exp(-2 * constants::pi * WaveCutoffShare);
     state[0] += alpha * (wave - state[0]);
     state[1] += alpha * (state[0] - state[1]);
     return state[1];
@@ -356,7 +342,6 @@ void WankelEngineSimulator::writeToSynthesizer() {
     const double attenuation_3 = attenuation * attenuation * attenuation;
 
     const double timestep = getTimestep();
-    const double flowNoise = m_engine->getInitialFlowNoise();
     const int rotorCount = m_engine->getRotorCount();
     for (int i = 0; i < rotorCount; ++i) {
         WankelCombustionChamber *chamber = m_engine->getRotorChamber(i);
@@ -364,21 +349,6 @@ void WankelEngineSimulator::writeToSynthesizer() {
         const GasSystem &runner = chamber->m_exhaustRunner;
 
         const double dynamicPressure = runner.dynamicPressure(1.0, 0.0) + runner.dynamicPressure(-1.0, 0.0);
-
-        const double runnerArea = chamber->getExhaustCrossSectionArea();
-        const double runnerDiameter = std::sqrt(4 * runnerArea / constants::pi);
-        const double runnerSpeed =
-            std::abs(chamber->getLastTimestepCollectorFlow() / timestep)
-            * constants::R * runner.temperature()
-            / (std::max(runner.pressure(), 1000.0) * runnerArea);
-        const double turbulenceCutoff = std::clamp(0.2 * runnerSpeed / runnerDiameter, 50.0, 8000.0);
-        const double turbulenceAlpha = 1.0 - std::exp(-2 * constants::pi * turbulenceCutoff * timestep);
-        double &stage0 = m_turbulenceFilter[2 * i];
-        double &stage1 = m_turbulenceFilter[2 * i + 1];
-        const double noiseIn = whiteNoise() / std::sqrt(std::max(turbulenceAlpha, 1e-6) * 0.5);
-        stage0 += turbulenceAlpha * (noiseIn - stage0);
-        stage1 += turbulenceAlpha * (stage0 - stage1);
-        const double turbulence = flowNoise * dynamicPressure * stage1;
 
         double sample;
         if (!exhaust->getMufflerSections().empty()) {
@@ -390,15 +360,14 @@ void WankelEngineSimulator::writeToSynthesizer() {
             const double wave = smoothWave(
                 &m_waveFilter[2 * i],
                 exhaustMolarMass * speedOfSound * molarFlow / exhaust->getPipeArea());
-            sample = m_delayFilters[i].fast_f(wave + turbulence);
+            sample = m_delayFilters[i].fast_f(wave);
         }
         else {
             const double exhaustLength = chamber->getPrimaryLength() + exhaust->getLength();
             const double pulse =
                 1600 * (
                     1.0 * (runner.pressure() - units::pressure(1.0, units::atm))
-                    + 0.1 * dynamicPressure
-                    + turbulence);
+                    + 0.1 * dynamicPressure);
             sample = m_delayFilters[i].fast_f(pulse) / rotorCount / (exhaustLength * exhaustLength);
         }
 
@@ -412,7 +381,7 @@ void WankelEngineSimulator::writeToSynthesizer() {
         if (sections.empty()) continue;
 
         const DuctFilter::Section &tail = sections.back();
-        // At the speed of sound the jet's rush was set for, however hot the gas (see DuctFilter).
+        // At the speed of sound the radiation was set for, however hot the gas (see DuctFilter).
         const double c = DuctFilter::ReferenceEndSpeed;
         constexpr double exhaustGasConstant = constants::R / 0.0286;
         constexpr double exhaustHeatCapacityRatio = 1.35;

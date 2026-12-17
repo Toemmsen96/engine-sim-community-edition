@@ -46,9 +46,7 @@ namespace es_script {
             addInput("muffler_diameter", &m_parameters.mufflerDiameter);
             addInput("muffler_absorption", &m_parameters.mufflerAbsorption);
             addInput("tailpipe_length", &m_parameters.tailpipeLength);
-            addInput("jet_noise", &m_parameters.jetNoise);
             addInput("nonlinearity", &m_parameters.nonlinearity);
-            addInput("shell_volume", &m_parameters.shellVolume);
 
             ObjectReferenceNode<ExhaustSystemNode>::registerInputs();
         }

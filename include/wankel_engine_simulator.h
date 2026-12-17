@@ -59,7 +59,6 @@ class WankelEngineSimulator : public Simulator {
 
         // As in PistonEngineSimulator, with one entry per rotor where it has one per cylinder.
         std::vector<double> m_intakeStepFlow;
-        std::vector<double> m_turbulenceFilter;
         std::vector<double> m_waveFilter;
         std::vector<double> m_intakeWaveFilter;
         std::vector<double> m_mechanicalFilter;
@@ -71,7 +70,7 @@ class WankelEngineSimulator : public Simulator {
         int m_delayFilterFrequency;
         int m_fluidSimulationSteps;
 
-        static constexpr double WaveCutoff = 2500.0;
+        static constexpr double WaveCutoffShare = 0.125;
         static constexpr double BlockContact = 800.0;
 };
 

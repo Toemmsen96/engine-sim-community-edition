@@ -16,9 +16,6 @@ float lowPassCoefficient(double cutoff, double sampleRate) {
 
 namespace {
 
-// Of the pressure inside the silencer, how much its shell radiates at its strongest mode, per unit of
-// shell_volume.
-constexpr float ShellLevel = 2e-5f;
 
 // The most a part of a wave may arrive sooner or later than its time, in samples, and how fast the delay may
 // change: half a sample each sample.
@@ -89,13 +86,8 @@ void DuctFilter::initialize(
     double speedOfSound,
     double sampleRate,
     double sourceReflection,
-    double jetNoise,
-    double nonlinearity,
-    double shellVolume)
+    double nonlinearity)
 {
-    m_jetNoise = static_cast<float>(jetNoise);
-    m_sampleRate = static_cast<float>(sampleRate);
-    m_jetFilter[0] = m_jetFilter[1] = m_jetFilter[2] = 0;
     m_sections.assign(sections.size(), SectionState());
     m_forwardOut.assign(sections.size(), 0.0f);
     m_backwardOut.assign(sections.size(), 0.0f);
@@ -146,79 +138,9 @@ void DuctFilter::initialize(
     m_openEndCoefficient = lowPassCoefficient(c / (2.0 * constants::pi * radius), sampleRate);
 
     // Flow out of the end is A (p+ - p-) / (rho c); at 1 m a monopole gives rho / (4 pi) dQ/dt, so the
-    // density cancels. The radiation and the rush of the jet take the speed of sound at the tailpipe that
-    // they were set for (DuctFilter::ReferenceEndSpeed), however hot the gas: the jet grows with the sixth
-    // power of the flow's speed, so hot gas at full load would otherwise rush some 10 dB louder and drown
-    // the pulses in crackle. The pipes' own resonances still follow the temperature.
+    // density cancels. The radiation takes the speed of sound at the tailpipe it was set for
+    // (DuctFilter::ReferenceEndSpeed), however hot the gas; the pipes' own resonances follow the temperature.
     m_radiation = static_cast<float>(end.area / (4.0 * constants::pi * ReferenceEndSpeed) * sampleRate);
-
-    m_endSpeedOfSound = static_cast<float>(ReferenceEndSpeed);
-    m_endDiameter = static_cast<float>(2 * radius);
-    // rho = gamma p / c^2, at about atmospheric pressure.
-    m_endDensity = static_cast<float>(1.35 * 101325.0 / (ReferenceEndSpeed * ReferenceEndSpeed));
-
-    // The silencer's shell: the widest section, if it is clearly wider than the pipe. Its flat sides are
-    // thin panels whose lowest modes lie at some hundreds of Hz, lower the bigger it is, and are damped
-    // by the packing and the hangers so they ring only briefly.
-    m_shellSection = -1;
-    m_shellGain = 0;
-    m_lastInside = 0;
-    m_shell = ModalFilter();
-    int widest = 0;
-    for (size_t i = 1; i < sections.size(); ++i) {
-        if (sections[i].area > sections[widest].area) widest = static_cast<int>(i);
-    }
-    if (shellVolume > 0 && sections[widest].area > 1.5 * sections[0].area) {
-        const double diameter = std::sqrt(4 * sections[widest].area / constants::pi);
-        const double lowest = std::clamp(50.0 / diameter, 150.0, 900.0);
-        const double ratios[] = { 1.0, 1.47, 2.09, 2.71, 3.6 };
-        const double gains[] = { 1.0, 0.7, 0.5, 0.35, 0.25 };
-        std::vector<ModalFilter::Mode> modes;
-        for (int k = 0; k < 5; ++k) modes.push_back({ lowest * ratios[k], 0.06 / std::sqrt(ratios[k]), gains[k] });
-        m_shell.initialize(modes, sampleRate);
-        m_shellSection = widest;
-        m_shellGain = static_cast<float>(ShellLevel * shellVolume);
-    }
-}
-
-// Gas rushing out of the open end roars and hisses. At the slow speeds in a car's tailpipe, tens of m/s,
-// the noise of the flow over the pipe's lip and through the silencer's perforated tubes (a dipole,
-// radiating a power of about K rho0 u^6 D^2 / c0^3) is far stronger than the turbulence of the free jet
-// (Lighthill's u^8). It peaks near a Strouhal number of 0.2 (f = 0.2 u / D) and is made after the
-// packing, so the silencers don't take its highs. u is the mean flow out plus the sound's own particle
-// speed, so it rushes with each pulse at full load and is faint at idle.
-float DuctFilter::jetPressure(float outflow) {
-    if (m_jetNoise <= 0) return 0;
-
-    constexpr float K = 6e-2f, rho0 = 1.2f, c0 = 343.0f, pi = 3.14159265f;
-    const float c = m_endSpeedOfSound;
-    // The sound's particle speed counts up to twice the mean flow: in a sudden surge, such as the
-    // throttle snapping open, the noise would otherwise burst far above what a real tailpipe makes.
-    const float mean = m_mach * c;
-    const float u = mean + std::clamp(outflow / (m_endDensity * c), -mean, 2 * mean);
-    const float u3 = u * u * u;
-    // p_rms at 1 m: sqrt(W / (4 pi) rho0 c0) with W as above.
-    const float dipole = std::sqrt(K * rho0 * u3 * u3 * m_endDiameter * m_endDiameter
-        / (c0 * c0 * c0) / (4 * pi) * rho0 * c0);
-    // Recorded exhausts keep more of their rush at low flow than u^3 gives: the hiss of a car at idle
-    // or cruising is only some 15-20 dB below full load, not 40. Below ReferenceSpeed it falls as u^2.
-    constexpr float ReferenceSpeed = 50.0f;
-    const float prms = dipole * std::max(1.0f, ReferenceSpeed / std::max(u, 1.0f));
-
-    // White noise shaped around the Strouhal peak: a high-pass there, and two low-passes a little above
-    // it, so the rush falls off at about 9 dB per octave as measured flow noise does. The peak is kept
-    // above 150 Hz: below that the slow flow of a closed throttle would only rumble.
-    m_random = m_random * 1664525u + 1013904223u;
-    const float white = static_cast<float>(m_random >> 8) / 8388608.0f - 1.0f;  // -1 to 1, rms 0.58
-    const float peak = std::clamp(0.2f * u / std::max(m_endDiameter, 0.01f), 150.0f, 0.4f * m_sampleRate);
-    const float alpha = 1.0f - std::exp(-2 * pi * 1.5f * peak / m_sampleRate);
-    const float beta = 1.0f - std::exp(-2 * pi * 1.0f * peak / m_sampleRate);
-    // Raised going in by what the low-passes take, so the level holds whatever the peak.
-    const float in = white * 1.73f / std::sqrt(std::max(alpha, 1e-6f) * 0.5f);
-    m_jetFilter[0] += alpha * (in - m_jetFilter[0]);
-    m_jetFilter[1] += alpha * (m_jetFilter[0] - m_jetFilter[1]);
-    m_jetFilter[2] += beta * (m_jetFilter[1] - m_jetFilter[2]);
-    return m_jetNoise * prms * (m_jetFilter[1] - m_jetFilter[2]);
 }
 
 float DuctFilter::loss(const SectionState &section, Wave &wave, float sample) const {
@@ -266,13 +188,5 @@ float DuctFilter::f(float sample) {
     const float radiated = (outflow - m_lastOutflow) * m_radiation;
     m_lastOutflow = outflow;
 
-    float shell = 0;
-    if (m_shellSection >= 0) {
-        // The pressure inside the silencer, where the waves both ways meet. A panel radiates slow swings
-        // poorly, so it is shaken by how fast the pressure changes, not by the pressure itself.
-        const float inside = m_forwardOut[m_shellSection] + m_backwardOut[m_shellSection];
-        shell = m_shellGain * m_shell.f(inside - m_lastInside);
-        m_lastInside = inside;
-    }
-    return radiated + jetPressure(outflow) + shell;
+    return radiated;
 }

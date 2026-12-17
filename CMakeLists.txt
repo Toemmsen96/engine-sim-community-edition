@@ -13,6 +13,17 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if (NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif ()
+# The library only renders sound offline on the machine that builds it, so it may use all of that processor.
+# Without errno, square roots become single instructions and the gas pipes' loops run on several cells at once.
+option(ENGINE_SIM_NATIVE "Build for this processor only" ON)
+add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fno-math-errno>)
+# And pow and exp from glibc's vector library, four cells at a time.
+if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fveclib=libmvec>)
+endif ()
+if (ENGINE_SIM_NATIVE)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-march=native>)
+endif ()
 
 set(DEPENDENCIES "${CMAKE_CURRENT_SOURCE_DIR}/dependencies/submodules")
 
@@ -35,6 +46,21 @@ set(CSV_SOURCES
     "${DEPENDENCIES}/csv-io/src/csv_data.cpp"
     "${DEPENDENCIES}/csv-io/src/information.cpp")
 
+# The gas pipes of many engines stepped together on an NVIDIA GPU (GasPipeBatch), when CUDA is installed;
+# without it they step on the processor.
+option(ENGINE_SIM_CUDA "Step gas pipes on an NVIDIA GPU when CUDA is installed" ON)
+if (ENGINE_SIM_CUDA)
+    include(CheckLanguage)
+    check_language(CUDA)
+endif ()
+if (ENGINE_SIM_CUDA AND CMAKE_CUDA_COMPILER)
+    enable_language(CUDA)
+    find_package(CUDAToolkit REQUIRED)
+    list(REMOVE_ITEM ENGINE_SIM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/gas_pipe_gpu_none.cpp")
+    list(APPEND ENGINE_SIM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/gas_pipe_gpu.cu")
+    set(ENGINE_SIM_HAS_CUDA ON)
+endif ()
+
 add_library(engine-sim STATIC
     ${ENGINE_SIM_SOURCES} ${SCRIPT_SOURCES}
     ${PIRANHA_SOURCES} ${SOLVER_SOURCES} ${CSV_SOURCES}
@@ -53,6 +79,11 @@ target_compile_definitions(engine-sim PUBLIC ATG_ENGINE_SIM_PIRANHA_ENABLED
     "__forceinline=inline" "__int64=long long")  # MSVC keywords used in the code
 find_package(Threads REQUIRED)
 target_link_libraries(engine-sim PUBLIC Threads::Threads)
+if (ENGINE_SIM_HAS_CUDA)
+    set_target_properties(engine-sim PROPERTIES CUDA_ARCHITECTURES native)
+    target_compile_options(engine-sim PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --use_fast_math>)
+    target_link_libraries(engine-sim PUBLIC CUDA::cudart_static)
+endif ()
 
 # Unit tests, when GoogleTest is installed.
 find_package(GTest QUIET)
@@ -60,6 +91,7 @@ if (GTest_FOUND)
     enable_testing()
     add_executable(engine-sim-test
         test/gas_system_tests.cpp
+        test/gas_pipe_tests.cpp
         test/function_test.cpp
         test/synthesizer_tests.cpp)
     target_link_libraries(engine-sim-test GTest::gtest_main engine-sim)

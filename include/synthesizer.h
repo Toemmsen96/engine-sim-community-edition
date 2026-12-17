@@ -12,6 +12,7 @@
 #include "modal_filter.h"
 
 #include <cinttypes>
+#include <random>
 #include <thread>
 #include <mutex>
 #include <atomic>
@@ -63,6 +64,7 @@ class Synthesizer {
             int bus = 0;
             // Passed to its bus as it is, without any shaping: for sound made in the simulation.
             bool direct = false;
+            float directScale = 1.0f;
         };
 
         // Output buses: the sound at the tailpipes and the sound from the engine bay.
@@ -88,16 +90,25 @@ class Synthesizer {
         // ModalFilter. Its input is then a force, in arbitrary units.
         void initializeModal(int index, const std::vector<ModalFilter::Mode> &modes);
         // Passes a channel to its bus as it is.
-        void setChannelDirect(int index);
+        // Samples per pascal at 1 m from an opening: the scale of channels that are sound pressure.
+        static constexpr float SamplePerPascal = 1000.0f;
+        void setChannelDirect(int index, float scale = 1.0f);
+
+        // Ticks recorded from a real engine's valvetrain, each at the audio rate (see cut_ticks.py). Played
+        // on the front bus as they are, rather than through the simulation's rate, which would cut their
+        // treble.
+        void setTicks(const std::vector<std::vector<float>> &ticks);
+        bool hasTicks() const { return !m_ticks.empty(); }
+        // Plays the next recorded tick, in the order they were recorded, from the sound of the simulation
+        // step about to be written (writeInput), at this amplitude.
+        void addTick(float amplitude);
 
         void initializeDuct(
             int index,
             const std::vector<DuctFilter::Section> &sections,
             double speedOfSound,
             double sourceReflection,
-            double jetNoise = 0.0,
-            double nonlinearity = 0.0,
-            double shellVolume = 0.0);
+            double nonlinearity = 0.0);
         void startAudioRenderingThread();
         void endAudioRenderingThread();
         void destroy();
@@ -138,6 +149,11 @@ class Synthesizer {
         int m_inputBufferSize;
         int m_inputSamplesRead;
         int m_latency;
+
+        // The air's noise, from a generator of each synthesizer's own, so that engines simulated side by
+        // side on threads each make the same sound as alone.
+        std::minstd_rand m_noise{ 1 };
+        std::uniform_real_distribution<float> m_noiseDistribution{ -1.0f, 1.0f };
         double m_inputWriteOffset;
         double m_lastInputSampleOffset;
 
@@ -173,6 +189,21 @@ class Synthesizer {
         std::condition_variable m_cv0;
 
         ProcessingFilters *m_filters;
+
+        // Samples written into the input channels and rendered from them since the start: a tick added
+        // while m_samplesWritten was s starts on the s-th rendered sample.
+        long long m_samplesWritten = 0;
+        long long m_samplesRendered = 0;
+        struct TickVoice {
+            int tick;
+            float amplitude;
+            long long start;
+        };
+        // Held while ticks are added and while the audio is rendered, which may be on another thread.
+        std::mutex m_tickLock;
+        std::vector<std::vector<float>> m_ticks;
+        std::vector<TickVoice> m_tickVoices;
+        int m_nextTick = 0;
 };
 
 #endif /* ATG_ENGINE_SIM_ENGINE_SYNTHESIZER_H */
