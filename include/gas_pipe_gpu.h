@@ -37,6 +37,14 @@ class GasPipeBatch {
         void launch(const std::vector<char> *active = nullptr);
         void wait();
 
+        // launch() and wait() in parts, so that threads can share the work around the GPU's: setInputs() for
+        // ranges of pipes that together cover all, from any threads, then start(); sync(), then takeOutputs()
+        // for each range, from any threads, before its volumes take what the pipes handed them.
+        void setInputs(int first, int count, bool active);
+        void start();
+        void sync();
+        void takeOutputs(int first, int count);
+
         // Copies the gas back from the GPU into the pipes' own arrays.
         void download();
 
@@ -45,6 +53,8 @@ class GasPipeBatch {
         Device *m_device = nullptr;
         std::vector<GasPipe *> m_pipes;
         bool m_launched = false;
+        // Without CUDA: which pipes start() steps.
+        std::vector<char> m_active;
 };
 
 #endif /* ATG_ENGINE_SIM_GAS_PIPE_GPU_H */

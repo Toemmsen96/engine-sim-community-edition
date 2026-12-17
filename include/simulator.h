@@ -57,6 +57,9 @@ public:
     }
     // From the next step on, simulateStep() steps this simulation's pipes on the GPU (GasPipeBatch).
     void setPipesOnGpu(bool on) { m_pipesOnGpu = on; }
+    // From the next step on, simulateStep() steps this simulation's pipes on this many threads, the
+    // caller's among them (PipeThreads); 1 steps them on the caller's alone.
+    void setPipeThreads(int threads) { m_pipeThreadCount = threads; }
     virtual double getTotalExhaustFlow() const;
     int readAudioOutput(int samples, int16_t *target);
     virtual void endFrame();
@@ -127,6 +130,8 @@ protected:
     std::vector<GasPipe *> m_pipes;
     bool m_pipesOnGpu = false;
     GasPipeBatch *m_pipeBatch = nullptr;
+    int m_pipeThreadCount = 1;
+    class PipeThreads *m_pipeThreads = nullptr;
     virtual void writeToSynthesizer() = 0;
     // The ducts an intake's sound passes through, from where it starts, and how much of what comes back
     // that end reflects. By default it starts at the plenum: its tube, airbox and snorkel.

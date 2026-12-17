@@ -2,6 +2,7 @@
 
 #include "../include/gas_pipe.h"
 #include "../include/gas_pipe_gpu.h"
+#include "../include/pipe_threads.h"
 
 #include <cmath>
 
@@ -103,10 +104,20 @@ bool Simulator::simulateStep() {
         m_pipeBatch = new GasPipeBatch;
         m_pipeBatch->add(m_pipes);
     }
+    if (m_pipeThreads != nullptr && m_pipeThreads->requested() != m_pipeThreadCount) {
+        delete m_pipeThreads;
+        m_pipeThreads = nullptr;
+    }
+    if (m_pipeThreads == nullptr && m_pipeThreadCount > 1 && !m_pipes.empty()) {
+        m_pipeThreads = new PipeThreads(m_pipes, m_pipeThreadCount);
+    }
     for (int i = 0; i < fluidStepCount(); ++i) {
         beginFluidStep(i);
         if (m_pipeBatch != nullptr) {
             m_pipeBatch->run();
+        }
+        else if (m_pipeThreads != nullptr) {
+            m_pipeThreads->run();
         }
         else {
             for (GasPipe *pipe : m_pipes) pipe->run();
@@ -199,6 +210,8 @@ void Simulator::destroy() {
     m_synthesizer.destroy();
     delete m_pipeBatch;
     m_pipeBatch = nullptr;
+    delete m_pipeThreads;
+    m_pipeThreads = nullptr;
 }
 
 void Simulator::startAudioRenderingThread() {

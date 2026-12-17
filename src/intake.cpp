@@ -173,7 +173,7 @@ void Intake::endProcess(double dt) {
     const double moles = m_pipe.startMass() / GasPipe::molarMass();
     m_flow = (total > 0) ? moles * m_pendingMain / total : 0.0;
     const double idleCircuitFlow = (total > 0) ? moles * m_pendingIdle / total : 0.0;
-    m_mouthMass += m_pipe.endMass();
+    m_mouthMass += m_pipe.endDisplaced();
     finishProcess(dt, idleCircuitFlow);
 }
 

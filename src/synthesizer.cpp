@@ -16,6 +16,9 @@ Synthesizer::Synthesizer() {
     m_inputBufferSize = 0;
     m_inputWriteOffset = 0.0;
     m_inputSamplesRead = 0;
+    // Read by the simulator's first frame, before any input block has set it: left unset, whatever the
+    // memory held changed that frame's length, and with it the whole sound.
+    m_latency = 0;
 
     m_audioBufferSize = 0;
 

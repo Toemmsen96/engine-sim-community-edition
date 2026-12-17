@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "../include/gas_pipe.h"
+#include "../include/pipe_threads.h"
 #include "../include/constants.h"
 #include "../include/units.h"
 
@@ -198,4 +199,56 @@ TEST(GasPipeTests, ANarrowingCostsOnlyWhatTheAirGainsInSpeed) {
     // friction: nowhere near the 1500 Pa a step that holds the air back would take.
     EXPECT_LT(u, -20.0);
     EXPECT_GT(p.pressure(39) - Atmosphere, -0.5 * rho * u * u - 150.0);
+}
+
+TEST(GasPipeTests, ThreadsGiveTheSameGasToTheBit) {
+    // Hot gas from a tank through a silencer and a widening, with the walls taking heat, and a short pipe
+    // into a box: the long pipe is cut between threads.
+    GasPipe::Section packed = plain(0.5, 0.057);
+    packed.kind = GasPipe::Kind::Packed;
+    packed.packingArea = constants::pi * (0.14 * 0.14 - 0.057 * 0.057) / 4;
+    packed.packing = 0.6;
+    const std::vector<GasPipe::Section> longOne = { plain(0.5, 0.05), packed, plain(1.0, 0.1) };
+    GasPipe alone[2] = { pipe(longOne, 1.0), pipe({ plain(0.3, 0.04) }, 1.0) };
+    GasPipe shared[2] = { pipe(longOne, 1.0), pipe({ plain(0.3, 0.04) }, 1.0) };
+    GasSystem tanks[2], boxes[2];
+    for (int i = 0; i < 2; ++i) {
+        tanks[i].initialize(Atmosphere + 30000.0, 0.01, 900.0);
+        boxes[i].initialize(Atmosphere, 0.002, Room);
+    }
+    const auto ends = [&](int i, GasPipe::End *start, GasPipe::End *end, GasPipe::End *boxEnd) {
+        start->type = GasPipe::End::Type::Orifice;
+        start->volume = &tanks[i];
+        start->flowK = GasSystem::k_carb(200.0);
+        end->type = GasPipe::End::Type::Open;
+        boxEnd->type = GasPipe::End::Type::Volume;
+        boxEnd->volume = &boxes[i];
+    };
+    GasPipe::End start[2], end[2], boxEnd[2];
+    for (int i = 0; i < 2; ++i) ends(i, &start[i], &end[i], &boxEnd[i]);
+    pulse(alone[1], 10, 500.0);
+    pulse(shared[1], 10, 500.0);
+
+    PipeThreads threads({ &shared[0], &shared[1] }, 3);
+    ASSERT_EQ(threads.threads(), 3);
+    for (int k = 0; k < 3000; ++k) {
+        alone[0].step(Step, start[0], end[0]);
+        alone[1].step(Step, {}, boxEnd[0]);
+        shared[0].prepare(Step, start[1], end[1]);
+        shared[1].prepare(Step, {}, boxEnd[1]);
+        threads.run();
+        shared[0].finish();
+        shared[1].finish();
+    }
+    for (int p = 0; p < 2; ++p) {
+        for (int i = 0; i < alone[p].cellCount(); ++i) {
+            ASSERT_EQ(alone[p].pressure(i), shared[p].pressure(i)) << "pipe " << p << " cell " << i;
+            ASSERT_EQ(alone[p].velocity(i), shared[p].velocity(i)) << "pipe " << p << " cell " << i;
+            ASSERT_EQ(alone[p].wallTemperature(i), shared[p].wallTemperature(i)) << "pipe " << p << " cell " << i;
+        }
+    }
+    EXPECT_EQ(tanks[0].mass(), tanks[1].mass());
+    EXPECT_EQ(boxes[0].mass(), boxes[1].mass());
+    // And something happened.
+    EXPECT_GT(alone[0].temperature(alone[0].cellCount() / 2), Room + 50);
 }

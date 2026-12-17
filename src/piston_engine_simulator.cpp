@@ -606,9 +606,11 @@ void PistonEngineSimulator::writeToSynthesizer() {
             * sample;
     }
 
-    // What the simulated tailpipes radiate: the open end is a source of mass, and at 1 m its sound is
-    // 1/(4 pi) times the rate of change of the mass flow. The flow is the mean over each step, which keeps
-    // what lies above the simulation's own rate out.
+    // What the simulated tailpipes radiate: the open end pushes the outside air away and draws it in, and at
+    // 1 m its sound is 1/(4 pi) times the rate of change of that air's mass flow, the outside air's density
+    // times the volume flow. The mass flow of the gas itself would also count hot and cold gas leaving at
+    // the same speed as sound, and a click whenever the flow turns and cold air follows hot gas. The flow
+    // is the mean over each step, which keeps what lies above the simulation's own rate out.
     for (int i = 0; i < exhaustSystemCount; ++i) {
         ExhaustSystem *exhaust = m_engine->getExhaustSystem(i);
         if (!exhaust->isPiped()) continue;
@@ -646,7 +648,7 @@ void PistonEngineSimulator::writeToSynthesizer() {
     for (int i = 0; i < intakeCount; ++i) {
         Intake *intake = m_engine->getIntake(i);
         if (intake->isPiped()) {
-            // The mouth is a source of mass, as the tailpipe is (above).
+            // The mouth radiates as the tailpipe does (above).
             const double flow = intake->takeMouthMass() / timestep;
             const double sound = (flow - m_mouthFlow[i]) / timestep / (4 * constants::pi);
             m_mouthFlow[i] = flow;

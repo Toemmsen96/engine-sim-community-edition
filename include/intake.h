@@ -75,7 +75,8 @@ class Intake : public Part {
         inline bool isPiped() const { return m_piped; }
         inline const GasPipe &getPipe() const { return m_pipe; }
         inline GasPipe &getPipe() { return m_pipe; }
-        // The mass that has left through the mouth since the last call (kg, drawn in is negative).
+        // The outside air pushed away through the mouth since the last call (kg, drawn in is negative; see
+        // GasPipe::endDisplaced).
         double takeMouthMass();
 
         GasSystem m_system;

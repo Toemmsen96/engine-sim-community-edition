@@ -184,7 +184,7 @@ void ExhaustSystem::endProcess(double dt) {
     m_pipe.finish();
     // Into the collector is positive, as for the flow from the air below.
     m_flow = m_pipe.startMass() / GasPipe::molarMass();
-    m_radiatedMass += m_pipe.endMass();
+    m_radiatedMass += m_pipe.endDisplaced();
     processCollectorWalls(dt);
 }
 

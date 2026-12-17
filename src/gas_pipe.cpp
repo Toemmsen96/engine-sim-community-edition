@@ -12,13 +12,27 @@ namespace {
     constexpr double Courant = 1.5;
     constexpr double MinTemperature = 50.0;
     // The most steps in one call.
-    constexpr int MaxSteps = 64;
     // Prandtl number of air and of exhaust gas.
     constexpr double Prandtl = 0.7;
-    // A packed core's perforations: how much of its wall is open at absorption 1, and the flow
-    // resistivity of glass-fibre packing (Pa s/m^2).
-    constexpr double PerforationAtFull = 0.5;
-    constexpr double PackingResistivity = 15000.0;
+    // A packed core's perforations: how much of its wall is open, and how long the gas in a hole is that
+    // moves with the flow (a wall of 1 mm, holes of 3 mm, and the gas they carry along at either side).
+    constexpr double Perforation = 0.2;
+    constexpr double HoleLength = 0.001 + 0.75 * 0.003;
+    // Packing of glass fibre 10 um thick: its density at absorption 1, as densely as silencers are packed
+    // (kg/m^3), the fibre's own density, and its flow resistivity (Pa s/m^2) as the density to the power
+    // 1.53 times this (Bies and Hansen).
+    constexpr double PackingDensity = 150.0;
+    constexpr double FibreDensity = 2500.0;
+    constexpr double ResistivityPerDensity = 31.8;
+    constexpr double ResistivityPower = 1.53;
+    // How much longer the way through the packing is than straight, at absorption 1 (tortuosity).
+    constexpr double PackingTortuosity = 1.1;
+    // Each layer of the packing this much thicker than the one inside it: the sound of high frequencies
+    // only gets a little way in, and needs thin layers there to be followed.
+    constexpr double PackingGrowth = 1.6;
+    // Viscosity of cold air (Pa s), at which the resistivity holds: through the fibre, the resistance grows
+    // with the gas's viscosity.
+    constexpr double ColdViscosity = 1.8e-5;
     // A square channel's laminar friction: the pressure drop per metre is this times mu u / d^2.
     constexpr double ChannelFriction = 28.5;
     // Nusselt number of laminar flow in a square channel.
@@ -90,7 +104,8 @@ void GasPipe::initialize(const Parameters &params) {
     m_perimeter.clear();
     m_outsideHeat.clear();
     m_kind.clear();
-    m_packingConductance.clear();
+    m_packingResistance.clear();
+    m_packingInertance.clear();
     m_packingVolume.clear();
     m_honeycomb.clear();
     for (const Section &s : params.sections) {
@@ -102,15 +117,31 @@ void GasPipe::initialize(const Parameters &params) {
             m_area.push_back(area);
             m_kind.push_back(s.kind);
             double perimeter = constants::pi * diameter;
-            double conductance = 0, volume = 0, honeycomb = 0;
+            double resistance[PackingLayers] = {}, inertance[PackingLayers] = {}, volume[PackingLayers] = {};
+            double honeycomb = 0;
             if (s.kind == Kind::Packed && s.packingArea > 0) {
-                // Gas breathes through the core's holes into the packing, through about half its depth.
+                // Gas flows through the core's holes into the first layer, and on through the fibre from the
+                // middle of each layer to the middle of the next. Radially, through a cylinder, the way from
+                // radius a to b counts as ln(b / a) / (2 pi) per metre of pipe.
                 const double outer = std::sqrt(4 * (s.area + s.packingArea) / constants::pi);
-                const double depth = std::max(0.25 * (outer - diameter), 0.002);
-                const double open = PerforationAtFull * std::clamp(s.packing, 0.0, 1.0);
-                // Mass flow per metre and per pascal, before multiplying by the density.
-                conductance = constants::pi * diameter * open / (PackingResistivity * depth);
-                volume = 0.95 * s.packingArea;
+                const double inner = 0.5 * diameter;
+                const double depth = std::max(0.5 * (outer - diameter), 0.004);
+                const double density = PackingDensity * std::clamp(s.packing, 0.0, 1.0);
+                const double sigma = ResistivityPerDensity * std::pow(density, ResistivityPower);
+                const double porosity = 1 - density / FibreDensity;
+                const double tortuosity = 1 + (PackingTortuosity - 1) * density / PackingDensity;
+                double first = depth * (PackingGrowth - 1) / (std::pow(PackingGrowth, PackingLayers) - 1);
+                double from = inner, edge = inner;
+                for (int k = 0; k < PackingLayers; ++k, first *= PackingGrowth) {
+                    const double middle = edge + 0.5 * first;
+                    const double way = std::log(middle / from) / (2 * constants::pi);
+                    resistance[k] = sigma * way;
+                    inertance[k] = tortuosity / porosity * way;
+                    if (k == 0) inertance[k] += HoleLength / (Perforation * 2 * constants::pi * inner);
+                    volume[k] = porosity * constants::pi * ((edge + first) * (edge + first) - edge * edge);
+                    from = middle;
+                    edge += first;
+                }
             }
             else if (s.kind == Kind::Honeycomb && s.channelDiameter > 0) {
                 honeycomb = s.channelDiameter;
@@ -121,8 +152,9 @@ void GasPipe::initialize(const Parameters &params) {
             double outside = diameter;
             if (s.kind == Kind::Packed) outside = std::sqrt(4 * (s.area + s.packingArea) / constants::pi);
             m_outsideHeat.push_back(params.outsideHeat * constants::pi * outside);
-            m_packingConductance.push_back(conductance);
-            m_packingVolume.push_back(volume);
+            m_packingResistance.insert(m_packingResistance.end(), resistance, resistance + PackingLayers);
+            m_packingInertance.insert(m_packingInertance.end(), inertance, inertance + PackingLayers);
+            m_packingVolume.insert(m_packingVolume.end(), volume, volume + PackingLayers);
             m_honeycomb.push_back(honeycomb);
         }
     }
@@ -138,8 +170,6 @@ void GasPipe::initialize(const Parameters &params) {
     };
     for (auto &w : m_fromLeft) w.assign(n + 1, 0.0);
     for (auto &w : m_fromRight) w.assign(n + 1, 0.0);
-    for (auto &w : m_leftWeight) w.assign(n + 1, 0.0);
-    for (auto &w : m_rightWeight) w.assign(n + 1, 0.0);
     const double ambientDensity = m_ambientPressure * molarMass() / (constants::R * m_ambientTemperature);
     m_pressureScale = 1 / square(m_ambientPressure);
     m_densityScale = 1 / square(ambientDensity);
@@ -164,7 +194,8 @@ void GasPipe::initialize(const Parameters &params) {
     m_mass.assign(n, 0.0);
     m_momentum.assign(n, 0.0);
     m_energy.assign(n, 0.0);
-    m_packingMass.assign(n, 0.0);
+    m_packingMass.assign(n * PackingLayers, 0.0);
+    m_packingFlow.assign(n * PackingLayers, 0.0);
     m_insideHeat.assign(n, 0.0);
     m_insideHeatTemperature.assign(n, 0.0);
     for (int i = 0; i < n; ++i) {
@@ -174,23 +205,25 @@ void GasPipe::initialize(const Parameters &params) {
             params.wallTemperature * (m_insideHeat[i] + m_outsideHeat[i]) - m_outsideHeat[i] * params.ambientTemperature;
         m_mass[i] = rho * m_area[i];
         m_energy[i] = energy * m_area[i];
-        m_packingMass[i] = rho * m_packingVolume[i];
+        // The packing at the pressure of the gas, and at its fibres' temperature.
+        const double fibre = packingTemperature(i, params.temperature);
+        for (int k = 0; k < PackingLayers; ++k) {
+            m_packingMass[i * PackingLayers + k] =
+                params.pressure * molarMass() / (constants::R * fibre) * m_packingVolume[i * PackingLayers + k];
+        }
     }
 
-    for (auto *v : { &m_rho, &m_u, &m_p, &m_central, &m_leftward, &m_rightward, &m_forward, &m_backward }) {
-        v->assign(n + 2 * Pad, 0.0);
-    }
-    for (auto *v : { &m_cs, &m_lrho, &m_lu, &m_lp, &m_rrho, &m_ru, &m_rp, &m_dm, &m_dp, &m_de, &m_sumMass, &m_sumMomentum, &m_sumEnergy,
-                      &m_inverseArea, &m_areaPerLength, &m_diameter }) {
+    for (auto *v : { &m_sumMass, &m_sumMomentum, &m_sumEnergy, &m_stageMass[0], &m_stageMass[1], &m_stageMomentum[0],
+                      &m_stageMomentum[1], &m_stageEnergy[0], &m_stageEnergy[1], &m_waveSpeed, &m_inverseArea,
+                      &m_areaPerLength, &m_diameter }) {
         v->assign(n, 0.0);
     }
-    for (auto *v : { &m_fm, &m_fp, &m_fe, &m_am, &m_ap, &m_ae }) v->assign(n + 1, 0.0);
     m_junctions.clear();
     m_packed.clear();
     for (int i = 0; i < n; ++i) {
         m_inverseArea[i] = 1 / m_area[i];
         m_areaPerLength[i] = m_area[i] / m_dx;
-        if (m_packingConductance[i] > 0) m_packed.push_back(i);
+        if (m_packingInertance[i * PackingLayers] > 0) m_packed.push_back(i);
         m_diameter[i] = 4 * m_area[i] / m_perimeter[i];
         if (i > 0 && m_area[i - 1] != m_area[i]) m_junctions.push_back(i);
     }
@@ -238,7 +271,10 @@ double GasPipe::wallTemperature(int cell) const {
 
 double GasPipe::totalMass() const {
     double m = 0;
-    for (int i = 0; i < cellCount(); ++i) m += (m_mass[i] + m_packingMass[i]) * m_dx;
+    for (int i = 0; i < cellCount(); ++i) {
+        m += m_mass[i] * m_dx;
+        for (int k = 0; k < PackingLayers; ++k) m += m_packingMass[i * PackingLayers + k] * m_dx;
+    }
     return m;
 }
 
@@ -246,9 +282,10 @@ double GasPipe::totalEnergy() const {
     double e = 0;
     for (int i = 0; i < cellCount(); ++i) {
         e += m_energy[i] * m_dx;
-        if (m_packingMass[i] > 0) {
-            // The packing's gas is at the temperature of the core beside it.
-            e += m_packingMass[i] * m_dx * GasSystem::internalEnergyPerMol(temperature(i)) / molarMass();
+        double packing = 0;
+        for (int k = 0; k < PackingLayers; ++k) packing += m_packingMass[i * PackingLayers + k];
+        if (packing > 0) {
+            e += packing * m_dx * GasSystem::internalEnergyPerMol(packingTemperature(i, temperature(i))) / molarMass();
         }
     }
     return e;
@@ -282,40 +319,6 @@ GasPipe::Flux GasPipe::hllc(const Primitive &l, const Primitive &r, double cl, d
         const Flux f = { r.rho * r.u, r.rho * r.u * r.u + r.p, r.u * (er + r.p) };
         return { f.mass + sr * (k - r.rho), f.momentum + sr * (k * s - r.rho * r.u), f.energy + sr * (estar - er) };
     }
-}
-
-// A sudden change of width at a face: the gas on both sides meets the waves arriving from them, the same
-// mass passes both, and the pressure follows Bernoulli, less Borda and Carnot's loss where the flow widens.
-// The wall of the step takes the difference in momentum. For sound this gives the reflection of a change
-// of area. The density at the step is the one upstream; the flows are slow beside the speed of sound.
-void GasPipe::junction(int face) {
-    const int il = face - 1, ir = face;
-    const double *m_rho = this->m_rho.data() + Pad, *m_u = this->m_u.data() + Pad, *m_p = this->m_p.data() + Pad;
-    const double zl = m_rho[il] * m_cs[il], zr = m_rho[ir] * m_cs[ir];
-    const double ratio = m_area[il] / m_area[ir];
-    const double pl = m_p[il] + zl * m_u[il], pr = m_p[ir] - zr * m_u[ir];
-    const double b = zl + zr * ratio;
-    const double linear = (pl - pr) / b;
-    const bool forward = linear >= 0;
-    const int up = forward ? il : ir;
-    const double rho = m_rho[up];
-    // Widening in the direction of the flow loses 1/2 rho (u1 - u2)^2.
-    const bool widens = forward ? ratio < 1 : ratio > 1;
-    const double loss = widens ? (1 - ratio) * (1 - ratio) : 0.0;
-    const double a = 0.5 * rho * (1 - ratio * ratio - (forward ? loss : -loss));
-    const double disc = b * b - 4 * a * (pl - pr);
-    double u = 2 * (pl - pr) / (b + std::sqrt(std::max(disc, 0.0)));
-    if ((u >= 0) != forward) u = linear;
-    const double u2 = ratio * u;
-    const double p1 = pl - zl * u, p2 = pr + zr * u2;
-    // The energy each kilogram carries is the upstream cell's total enthalpy, on both sides.
-    const double enthalpy = (energyPerVolume(m_rho[up], m_u[up], m_p[up], 0.0) + m_p[up]) / m_rho[up];
-    m_fm[face] = rho * u;
-    m_fp[face] = rho * u * u + p1;
-    m_fe[face] = rho * u * enthalpy;
-    m_am[face] = rho * u2;
-    m_ap[face] = rho * u2 * u2 + p2;
-    m_ae[face] = rho * u2 * enthalpy;
 }
 
 // The flux through an end of the pipe, in the direction of the pipe (+x).
@@ -508,9 +511,22 @@ void GasPipe::finish() {
 }
 
 void GasPipe::run() {
+    beginRun();
+    const int n = cellCount();
+    double fastest = -1;
+    for (int s = 0; s < m_steps; ++s) {
+        for (int k = 0; k < 4; ++k) stage(k, 0, n);
+        const double v = endSubstep(s, 0, n);
+        if (v >= 0) fastest = v;
+    }
+    endRun(fastest);
+}
+
+void GasPipe::beginRun() {
     const double dt = m_dt;
     m_startMass = 0;
     m_endMass = 0;
+    m_endDisplaced = 0;
     m_leftMass[0] = m_leftMass[1] = m_leftEnergy[0] = m_leftEnergy[1] = 0;
     if (m_maxSpeed == 0) {
         for (int i = 0; i < cellCount(); ++i) {
@@ -519,102 +535,61 @@ void GasPipe::run() {
         }
     }
     int steps = std::max(1, static_cast<int>(std::ceil(m_maxSpeed * dt / (Courant * m_dx))));
-    steps = std::min(steps, MaxSteps);
-    const double h = dt / steps;
-    for (int k = 0; k < steps; ++k) substep(h);
-}
-
-// The smoothness of the stencils around every cell, of the pressure and the density together, each relative
-// to the outside air's. The faces around a cell share these.
-void GasPipe::smoothness(const double *__restrict p, const double *__restrict rho) {
-    const int n = cellCount();
-    const double sp = m_pressureScale, sr = m_densityScale;
-    double *__restrict central = m_central.data() + Pad, *__restrict leftward = m_leftward.data() + Pad;
-    double *__restrict rightward = m_rightward.data() + Pad;
-    double *__restrict forward = m_forward.data() + Pad, *__restrict backward = m_backward.data() + Pad;
-    // Of the three cells around m: their smoothness seen from m, from the cell before it and from the cell
-    // after it (Jiang and Shu), from the curvature k and the difference h across them.
-    for (int m = -2; m < n + 2; ++m) {
-        const double kp = p[m - 1] - 2 * p[m] + p[m + 1], hp = p[m - 1] - p[m + 1];
-        const double kr = rho[m - 1] - 2 * rho[m] + rho[m + 1], hr = rho[m - 1] - rho[m + 1];
-        const double curved = 13.0 / 12 * (sp * kp * kp + sr * kr * kr);
-        central[m] = curved + 0.25 * (sp * hp * hp + sr * hr * hr);
-        leftward[m] = curved + 0.25 * (sp * square(2 * kp + hp) + sr * square(2 * kr + hr));
-        rightward[m] = curved + 0.25 * (sp * square(2 * kp - hp) + sr * square(2 * kr - hr));
-    }
-    // Of the four cells from m on, seen from m, and of the four up to m, seen from m.
-    const auto four = [](double c, double d, double e, double f) {
-        const double a = -11 * c + 18 * d - 9 * e + 2 * f, b = 2 * c - 5 * d + 4 * e - f, g = -c + 3 * d - 3 * e + f;
-        return (1.0 / 36) * a * a + 13.0 / 12 * b * b + 781.0 / 720 * g * g;
-    };
-    for (int m = 0; m < n; ++m) {
-        forward[m] = sp * four(p[m], p[m + 1], p[m + 2], p[m + 3]) + sr * four(rho[m], rho[m + 1], rho[m + 2], rho[m + 3]);
-        backward[m] = sp * four(p[m], p[m - 1], p[m - 2], p[m - 3]) + sr * four(rho[m], rho[m - 1], rho[m - 2], rho[m - 3]);
+    m_steps = std::min(steps, MaxSubsteps);
+    m_h = dt / m_steps;
+    // The walls, the packing and the honeycomb act every WallInterval, for all the steps since at once.
+    for (int s = 0; s < m_steps; ++s) {
+        m_wallTime += m_h;
+        if (m_wallTime < WallInterval * (1 - 1e-9)) {
+            m_wallStep[s] = 0;
+            continue;
+        }
+        m_wallStep[s] = m_wallTime;
+        m_wallTime = 0;
     }
 }
 
-// Chooses the stencils of every inner face, from both sides, from the smoothness gathered.
-void GasPipe::chooseStencils() {
-    const int n = cellCount();
-    const double *__restrict central = m_central.data() + Pad, *__restrict leftward = m_leftward.data() + Pad;
-    const double *__restrict rightward = m_rightward.data() + Pad;
-    const double *__restrict forward = m_forward.data() + Pad, *__restrict backward = m_backward.data() + Pad;
-    const double *__restrict l0 = m_fromLeft[0].data(), *__restrict l1 = m_fromLeft[1].data();
-    const double *__restrict l2 = m_fromLeft[2].data(), *__restrict l3 = m_fromLeft[3].data();
-    const double *__restrict r0 = m_fromRight[0].data(), *__restrict r1 = m_fromRight[1].data();
-    const double *__restrict r2 = m_fromRight[2].data(), *__restrict r3 = m_fromRight[3].data();
-    double *__restrict a0 = m_leftWeight[0].data(), *__restrict a1 = m_leftWeight[1].data();
-    double *__restrict a2 = m_leftWeight[2].data(), *__restrict a3 = m_leftWeight[3].data();
-    double *__restrict a4 = m_leftWeight[4].data();
-    double *__restrict c0 = m_rightWeight[0].data(), *__restrict c1 = m_rightWeight[1].data();
-    double *__restrict c2 = m_rightWeight[2].data(), *__restrict c3 = m_rightWeight[3].data();
-    double *__restrict c4 = m_rightWeight[4].data();
-    // Each side in a loop of its own: in one loop the compiler would carry the smoothness from one face to the
-    // next, which keeps it from doing several faces at once.
-    for (int j = 1; j < n; ++j) {
-        teno(central[j - 1], leftward[j], rightward[j - 2], forward[j - 1], l0[j], l1[j], l2[j], l3[j],
-             a0[j], a1[j], a2[j], a3[j], a4[j]);
-    }
-    for (int j = 1; j < n; ++j) {
-        teno(central[j], rightward[j - 1], leftward[j + 1], backward[j], r0[j], r1[j], r2[j], r3[j],
-             c0[j], c1[j], c2[j], c3[j], c4[j]);
-    }
+void GasPipe::endRun(double fastest) {
+    // With room for it to grow before it is measured again.
+    if (fastest >= 0) m_maxSpeed = 1.1 * fastest;
 }
 
-// One quantity at both sides of every inner face, with the stencils chosen: `toLeft[j - 1]` is its value at
-// face j seen from the cell before it, `toRight[j]` seen from the cell after it.
-void GasPipe::reconstruct(const double *__restrict v, double *__restrict toLeft, double *__restrict toRight) {
-    const int n = cellCount();
-    const double *__restrict a0 = m_leftWeight[0].data(), *__restrict a1 = m_leftWeight[1].data();
-    const double *__restrict a2 = m_leftWeight[2].data(), *__restrict a3 = m_leftWeight[3].data();
-    const double *__restrict a4 = m_leftWeight[4].data();
-    const double *__restrict c0 = m_rightWeight[0].data(), *__restrict c1 = m_rightWeight[1].data();
-    const double *__restrict c2 = m_rightWeight[2].data(), *__restrict c3 = m_rightWeight[3].data();
-    const double *__restrict c4 = m_rightWeight[4].data();
-    for (int j = 1; j < n; ++j) {
-        const double a = v[j - 3], b = v[j - 2], c = v[j - 1], d = v[j], e = v[j + 1], f = v[j + 2];
-        toLeft[j - 1] = a0[j] * (-b + 5 * c + 2 * d) + a1[j] * (2 * c + 5 * d - e) + a2[j] * (2 * a - 7 * b + 11 * c)
-            + a3[j] * (3 * c + 13 * d - 5 * e + f) + a4[j] * c;
-        toRight[j] = c0[j] * (-e + 5 * d + 2 * c) + c1[j] * (2 * d + 5 * c - b) + c2[j] * (2 * f - 7 * e + 11 * d)
-            + c3[j] * (3 * d + 13 * c - 5 * b + a) + c4[j] * d;
-    }
+void GasPipe::stage(int k, int from, int to) {
+    for (int a = from; a < to; a += Block) blockStage(k, a, std::min(a + Block, to));
 }
 
-// The rate of change of the gas per metre of pipe (mass, momentum, energy) and the fluxes through the ends.
-// The work is done in plain loops over arrays of one quantity each, without branches, so that the compiler
-// can do several cells at once.
-void GasPipe::rates() {
+// The classic fourth-order Runge-Kutta. For a sound wave it loses (w dt)^6 / 144 of its energy a step, where
+// the third-order strong-stability-preserving one lost (w dt)^4 / 24: at 6 kHz and 12.5 us, a third of a
+// decibel over a tailpipe instead of ten, in four stages instead of the six two steps of that one took. TENO6
+// keeps the steep fronts from ringing.
+//
+// One stage of cells [a, b), all of it at once while the block's numbers are in the processor's nearest cache:
+// the gas in the block and Pad cells either side, the faces' values and fluxes, and the cells' new gas. The
+// stage reads the gas of the stage before and writes the next stage's into a buffer of its own, so that
+// blocks of one pipe on different threads only wait for their neighbours to finish the stage before.
+void GasPipe::blockStage(int k, int a, int b) {
     const int n = cellCount();
     constexpr double R = constants::R;
     const double M = molarMass();
     constexpr double A = GasSystem::CvA, B = GasSystem::CvB;
-    double *__restrict rho = m_rho.data() + Pad, *__restrict u = m_u.data() + Pad, *__restrict p = m_p.data() + Pad;
-    double *__restrict cs = m_cs.data();
-    const double *__restrict mass = m_mass.data(), *__restrict mom = m_momentum.data(), *__restrict en = m_energy.data();
+    constexpr double ahead[4] = { 0.5, 0.5, 1.0, 0.0 };  // where the next stage is taken, in steps
+    constexpr double weight[4] = { 1.0 / 6, 1.0 / 3, 1.0 / 3, 1.0 / 6 };
+    // The first stage starts from the state, then the two buffers take turns; the last writes the state.
+    const int from = k == 0 ? -1 : k == 2 ? 1 : 0;
+    const double *__restrict mass = from < 0 ? m_mass.data() : m_stageMass[from].data();
+    const double *__restrict mom = from < 0 ? m_momentum.data() : m_stageMomentum[from].data();
+    const double *__restrict en = from < 0 ? m_energy.data() : m_stageEnergy[from].data();
     const double *__restrict inv = m_inverseArea.data();
 
+    // Per cell from a - Pad to b + Pad - 1, indexed by cell.
+    constexpr int Cells = Block + 2 * Pad;
+    alignas(64) double rhoAt[Cells], uAt[Cells], pAt[Cells], csAt[Cells];
+    double *__restrict rho = rhoAt + Pad - a, *__restrict u = uAt + Pad - a, *__restrict p = pAt + Pad - a;
+    double *__restrict cs = csAt + Pad - a;
+
     // The gas in each cell. The temperature from the internal energy per mole, cv = R (A + B T).
-    for (int i = 0; i < n; ++i) {
+    const int lo = std::max(a - Pad, 0), hi = std::min(b + Pad, n);
+    for (int i = lo; i < hi; ++i) {
         const double perMass = 1 / mass[i];
         const double r = mass[i] * inv[i];
         const double v = mom[i] * perMass;
@@ -628,41 +603,111 @@ void GasPipe::rates() {
         p[i] = r * R * T / M;
         cs[i] = std::sqrt(gamma * R * T / M);
     }
-
     // Beyond the ends, copies of the end cells: the stencils that reach there count for nothing, but what
     // they read must be a number.
-    for (int k = 1; k <= Pad; ++k) {
-        rho[-k] = rho[0], u[-k] = u[0], p[-k] = p[0];
-        rho[n - 1 + k] = rho[n - 1], u[n - 1 + k] = u[n - 1], p[n - 1 + k] = p[n - 1];
-    }
+    for (int i = a - Pad; i < lo; ++i) rho[i] = rho[0], u[i] = u[0], p[i] = p[0];
+    for (int i = hi; i < b + Pad; ++i) rho[i] = rho[n - 1], u[i] = u[n - 1], p[i] = p[n - 1];
 
-    // The gas on both sides of each face j, between cells j - 1 and j: rr[j - 1] and lr[j].
-    double *__restrict lr = m_lrho.data(), *__restrict lu = m_lu.data(), *__restrict lp = m_lp.data();
-    double *__restrict rr = m_rrho.data(), *__restrict ru = m_ru.data(), *__restrict rp = m_rp.data();
-    // One choice of stencils for all three quantities, from the smoothness of the pressure and the density
-    // together, each relative to the outside air's: a shock is steep in both, the edge of a slug of hot gas
-    // in the density. Where the gas is smooth every stencil counts either way.
-    smoothness(p, rho);
+    // The smoothness of the stencils of one quantity around every cell, times `scale` (the inverse square of
+    // the outside air's value), so that it is compared with the tiny constant of teno on the same footing for
+    // either quantity. The faces around a cell share these.
+    alignas(64) double centralAt[Cells], leftwardAt[Cells], rightwardAt[Cells], forwardAt[Cells], backwardAt[Cells];
+    double *__restrict central = centralAt + Pad - a, *__restrict leftward = leftwardAt + Pad - a;
+    double *__restrict rightward = rightwardAt + Pad - a;
+    double *__restrict forward = forwardAt + Pad - a, *__restrict backward = backwardAt + Pad - a;
+    const auto smoothness = [&](const double *__restrict v, double scale) {
+        // Of the three cells around m: their smoothness seen from m, from the cell before it and from the
+        // cell after it (Jiang and Shu), from the curvature k and the difference h across them.
+        for (int m = a - 2; m <= b + 1; ++m) {
+            const double k = v[m - 1] - 2 * v[m] + v[m + 1], h = v[m - 1] - v[m + 1];
+            const double curved = 13.0 / 12 * scale * k * k;
+            central[m] = curved + 0.25 * scale * h * h;
+            leftward[m] = curved + 0.25 * scale * square(2 * k + h);
+            rightward[m] = curved + 0.25 * scale * square(2 * k - h);
+        }
+        // Of the four cells from m on, seen from m, and of the four up to m, seen from m.
+        const auto four = [](double c, double d, double e, double f) {
+            const double a = -11 * c + 18 * d - 9 * e + 2 * f, b = 2 * c - 5 * d + 4 * e - f, g = -c + 3 * d - 3 * e + f;
+            return (1.0 / 36) * a * a + 13.0 / 12 * b * b + 781.0 / 720 * g * g;
+        };
+        for (int m = a - 1; m < b; ++m) forward[m] = scale * four(v[m], v[m + 1], v[m + 2], v[m + 3]);
+        for (int m = a; m <= b; ++m) backward[m] = scale * four(v[m], v[m - 1], v[m - 2], v[m - 3]);
+    };
+
+    // The inner faces of the block: face j lies between cells j - 1 and j.
+    const int ja = std::max(a, 1), jb = std::min(b, n - 1);
+    // Per face from a to b, indexed by face: the weights of the stencils chosen from either side.
+    constexpr int Faces = Block + 1;
+    alignas(64) double leftWeightAt[5][Faces], rightWeightAt[5][Faces];
+    double *__restrict a0 = leftWeightAt[0] - a, *__restrict a1 = leftWeightAt[1] - a, *__restrict a2 = leftWeightAt[2] - a;
+    double *__restrict a3 = leftWeightAt[3] - a, *__restrict a4 = leftWeightAt[4] - a;
+    double *__restrict c0 = rightWeightAt[0] - a, *__restrict c1 = rightWeightAt[1] - a, *__restrict c2 = rightWeightAt[2] - a;
+    double *__restrict c3 = rightWeightAt[3] - a, *__restrict c4 = rightWeightAt[4] - a;
+    // Chooses the stencils of every inner face, from both sides, from the smoothness gathered. Each side in a
+    // loop of its own: in one loop the compiler would carry the smoothness from one face to the next, which
+    // keeps it from doing several faces at once.
+    const auto chooseStencils = [&]() {
+        const double *__restrict l0 = m_fromLeft[0].data(), *__restrict l1 = m_fromLeft[1].data();
+        const double *__restrict l2 = m_fromLeft[2].data(), *__restrict l3 = m_fromLeft[3].data();
+        const double *__restrict r0 = m_fromRight[0].data(), *__restrict r1 = m_fromRight[1].data();
+        const double *__restrict r2 = m_fromRight[2].data(), *__restrict r3 = m_fromRight[3].data();
+        for (int j = ja; j <= jb; ++j) {
+            teno(central[j - 1], leftward[j], rightward[j - 2], forward[j - 1], l0[j], l1[j], l2[j], l3[j],
+                 a0[j], a1[j], a2[j], a3[j], a4[j]);
+        }
+        for (int j = ja; j <= jb; ++j) {
+            teno(central[j], rightward[j - 1], leftward[j + 1], backward[j], r0[j], r1[j], r2[j], r3[j],
+                 c0[j], c1[j], c2[j], c3[j], c4[j]);
+        }
+    };
+    // One quantity at both sides of every inner face, with the stencils chosen: `toLeft[j]` is its value at
+    // face j seen from the cell before it, `toRight[j]` seen from the cell after it.
+    const auto reconstruct = [&](const double *__restrict v, double *__restrict toLeft, double *__restrict toRight) {
+        for (int j = ja; j <= jb; ++j) {
+            const double a = v[j - 3], b = v[j - 2], c = v[j - 1], d = v[j], e = v[j + 1], f = v[j + 2];
+            toLeft[j] = a0[j] * (-b + 5 * c + 2 * d) + a1[j] * (2 * c + 5 * d - e) + a2[j] * (2 * a - 7 * b + 11 * c)
+                + a3[j] * (3 * c + 13 * d - 5 * e + f) + a4[j] * c;
+            toRight[j] = c0[j] * (-e + 5 * d + 2 * c) + c1[j] * (2 * d + 5 * c - b) + c2[j] * (2 * f - 7 * e + 11 * d)
+                + c3[j] * (3 * d + 13 * c - 5 * b + a) + c4[j] * d;
+        }
+    };
+
+    // The gas on both sides of each face.
+    alignas(64) double leftRhoAt[Faces], leftUAt[Faces], leftPAt[Faces], rightRhoAt[Faces], rightUAt[Faces], rightPAt[Faces];
+    double *__restrict rr = leftRhoAt - a, *__restrict ru = leftUAt - a, *__restrict rp = leftPAt - a;
+    double *__restrict lr = rightRhoAt - a, *__restrict lu = rightUAt - a, *__restrict lp = rightPAt - a;
+    // The density with stencils of its own, and the velocity and pressure with those of the pressure. A shock
+    // is steep in all three, so the pressure finds it; the edge of a slug of hot gas only in the density, so
+    // only the density's stencils keep off it. Were the pressure and velocity, smooth across it, to lose
+    // stencils there as well, the sound crossing it would meet stencils that lean against its way on one side,
+    // and grow there out of nothing: an edge between hot gas and the cold air drawn into a tailpipe hissed.
+    smoothness(rho, m_densityScale);
     chooseStencils();
     reconstruct(rho, rr, lr);
+    smoothness(p, m_pressureScale);
+    chooseStencils();
     reconstruct(u, ru, lu);
     reconstruct(p, rp, lp);
-    for (int j = 1; j < n; ++j) {
+    for (int j = ja; j <= jb; ++j) {
         // Never a negative density or pressure: then the cells' own values.
-        const bool bad = (rr[j - 1] <= 0) | (lr[j] <= 0) | (rp[j - 1] <= 0) | (lp[j] <= 0);
-        rr[j - 1] = bad ? rho[j - 1] : rr[j - 1];
-        ru[j - 1] = bad ? u[j - 1] : ru[j - 1];
-        rp[j - 1] = bad ? p[j - 1] : rp[j - 1];
+        const bool bad = (rr[j] <= 0) | (lr[j] <= 0) | (rp[j] <= 0) | (lp[j] <= 0);
+        rr[j] = bad ? rho[j - 1] : rr[j];
+        ru[j] = bad ? u[j - 1] : ru[j];
+        rp[j] = bad ? p[j - 1] : rp[j];
         lr[j] = bad ? rho[j] : lr[j];
         lu[j] = bad ? u[j] : lu[j];
         lp[j] = bad ? p[j] : lp[j];
     }
 
+    // The flux through each face (mass, momentum, energy) as the cell before it sees it (f), and as the cell
+    // after it does (g): they differ only where the pipe changes its width.
+    alignas(64) double fmAt[Faces], fpAt[Faces], feAt[Faces], gmAt[Faces], gpAt[Faces], geAt[Faces];
+    double *__restrict fm = fmAt - a, *__restrict fp = fpAt - a, *__restrict fe = feAt - a;
+    double *__restrict gm = gmAt - a, *__restrict gp = gpAt - a, *__restrict ge = geAt - a;
     // HLLC at every inner face (Toro), with the waves' speeds bounded by those of the cells beside it. Every
     // branch is worked out and the right one picked, which costs less than branching.
-    double *__restrict fm = m_fm.data(), *__restrict fp = m_fp.data(), *__restrict fe = m_fe.data();
-    for (int j = 1; j < n; ++j) {
-        const double ar = rr[j - 1], au = ru[j - 1], ap = rp[j - 1];
+    for (int j = ja; j <= jb; ++j) {
+        const double ar = rr[j], au = ru[j], ap = rp[j];
         const double br = lr[j], bu = lu[j], bp = lp[j];
         // The temperatures, and the two divisions further down, from one division each.
         const double perDensities = M / (R * ar * br);
@@ -692,98 +737,143 @@ void GasPipe::rates() {
         fp[j] = left ? fap : right ? fbp : starLeft ? sap : sbp;
         fe[j] = left ? fae : right ? fbe : starLeft ? sae : sbe;
     }
-    double *__restrict am = m_am.data(), *__restrict ap_ = m_ap.data(), *__restrict ae = m_ae.data();
-    for (int j = 1; j < n; ++j) {
-        am[j] = fm[j];
-        ap_[j] = fp[j];
-        ae[j] = fe[j];
+    for (int j = ja; j <= jb; ++j) {
+        gm[j] = fm[j];
+        gp[j] = fp[j];
+        ge[j] = fe[j];
     }
-    for (const int j : m_junctions) junction(j);
+    for (auto it = std::lower_bound(m_junctions.begin(), m_junctions.end(), ja); it != m_junctions.end() && *it <= jb; ++it) {
+        const int j = *it;
+        // A sudden change of width at a face: the gas on both sides meets the waves arriving from them, the
+        // same mass passes both, and the pressure follows Bernoulli, less Borda and Carnot's loss where the
+        // flow widens. The wall of the step takes the difference in momentum. For sound this gives the
+        // reflection of a change of area. The density at the step is the one upstream; the flows are slow
+        // beside the speed of sound.
+        const int il = j - 1, ir = j;
+        const double zl = rho[il] * cs[il], zr = rho[ir] * cs[ir];
+        const double ratio = m_area[il] / m_area[ir];
+        const double pl = p[il] + zl * u[il], pr = p[ir] - zr * u[ir];
+        const double z = zl + zr * ratio;
+        const double linear = (pl - pr) / z;
+        const bool forwards = linear >= 0;
+        const int up = forwards ? il : ir;
+        const double density = rho[up];
+        // Widening in the direction of the flow loses 1/2 rho (u1 - u2)^2.
+        const bool widens = forwards ? ratio < 1 : ratio > 1;
+        const double loss = widens ? (1 - ratio) * (1 - ratio) : 0.0;
+        const double quadratic = 0.5 * density * (1 - ratio * ratio - (forwards ? loss : -loss));
+        const double disc = z * z - 4 * quadratic * (pl - pr);
+        double speed = 2 * (pl - pr) / (z + std::sqrt(std::max(disc, 0.0)));
+        if ((speed >= 0) != forwards) speed = linear;
+        const double speed2 = ratio * speed;
+        const double p1 = pl - zl * speed, p2 = pr + zr * speed2;
+        // The energy each kilogram carries is the upstream cell's total enthalpy, on both sides.
+        const double enthalpy = (energyPerVolume(rho[up], u[up], p[up], 0.0) + p[up]) / rho[up];
+        fm[j] = density * speed;
+        fp[j] = density * speed * speed + p1;
+        fe[j] = density * speed * enthalpy;
+        gm[j] = density * speed2;
+        gp[j] = density * speed2 * speed2 + p2;
+        ge[j] = density * speed2 * enthalpy;
+    }
 
-    const Primitive first = { rho[0], u[0], p[0], 1 + 1 / (A + B * p[0] * M / (rho[0] * R)) };
-    const Primitive last = { rho[n - 1], u[n - 1], p[n - 1], 1 + 1 / (A + B * p[n - 1] * M / (rho[n - 1] * R)) };
-    m_startFlux = boundary(m_start, first, true);
-    m_endFlux = boundary(m_end, last, false);
-    am[0] = m_startFlux.mass;
-    ap_[0] = m_startFlux.momentum;
-    ae[0] = m_startFlux.energy;
-    fm[n] = m_endFlux.mass;
-    fp[n] = m_endFlux.momentum;
-    fe[n] = m_endFlux.energy;
+    if (a == 0) {
+        const Primitive first = { rho[0], u[0], p[0], 1 + 1 / (A + B * p[0] * M / (rho[0] * R)) };
+        m_startFlux = boundary(m_start, first, true);
+        gm[0] = m_startFlux.mass;
+        gp[0] = m_startFlux.momentum;
+        ge[0] = m_startFlux.energy;
+    }
+    if (b == n) {
+        const Primitive last = { rho[n - 1], u[n - 1], p[n - 1], 1 + 1 / (A + B * p[n - 1] * M / (rho[n - 1] * R)) };
+        m_endFlux = boundary(m_end, last, false);
+        fm[n] = m_endFlux.mass;
+        fp[n] = m_endFlux.momentum;
+        fe[n] = m_endFlux.energy;
+    }
 
-    // Each cell has one width, so its faces are as wide as it is.
+    // The rates of change of each cell (each cell has one width, so its faces are as wide as it is), added to
+    // the stages' weighted sum, and the next stage's gas.
+    const double dt = m_h;
+    const double w = weight[k], keep = k == 0 ? 0.0 : 1.0;
     const double *__restrict width = m_areaPerLength.data();
-    double *__restrict dm = m_dm.data(), *__restrict dp = m_dp.data(), *__restrict de = m_de.data();
-    for (int i = 0; i < n; ++i) {
-        dm[i] = width[i] * (am[i] - fm[i + 1]);
-        dp[i] = width[i] * (ap_[i] - fp[i + 1]);
-        de[i] = width[i] * (ae[i] - fe[i + 1]);
-    }
-}
-
-// The classic fourth-order Runge-Kutta, then the walls. For a sound wave it loses (w dt)^6 / 144 of its
-// energy a step, where the third-order strong-stability-preserving one lost (w dt)^4 / 24: at 6 kHz and
-// 12.5 us, a third of a decibel over a tailpipe instead of ten, in four stages instead of the six two steps
-// of that one took. TENO6 keeps the steep fronts from ringing.
-void GasPipe::substep(double dt) {
-    const int n = cellCount();
-    m_mass0 = m_mass;
-    m_momentum0 = m_momentum;
-    m_energy0 = m_energy;
-    constexpr double ahead[4] = { 0.5, 0.5, 1.0, 0.0 };  // where the next stage is taken, in steps
-    constexpr double weight[4] = { 1.0 / 6, 1.0 / 3, 1.0 / 3, 1.0 / 6 };
-    Flux first = { 0, 0, 0 }, last = { 0, 0, 0 };
-    double *__restrict mass = m_mass.data(), *__restrict mom = m_momentum.data(), *__restrict en = m_energy.data();
-    const double *__restrict mass0 = m_mass0.data(), *__restrict mom0 = m_momentum0.data(), *__restrict en0 = m_energy0.data();
     double *__restrict sm = m_sumMass.data(), *__restrict sp = m_sumMomentum.data(), *__restrict se = m_sumEnergy.data();
-    const double *__restrict dm = m_dm.data(), *__restrict dp = m_dp.data(), *__restrict de = m_de.data();
-    for (int k = 0; k < 4; ++k) {
-        rates();
-        const double w = weight[k], keep = k == 0 ? 0.0 : 1.0;
-        first = { first.mass + w * m_startFlux.mass, first.momentum + w * m_startFlux.momentum,
-                  first.energy + w * m_startFlux.energy };
-        last = { last.mass + w * m_endFlux.mass, last.momentum + w * m_endFlux.momentum,
-                 last.energy + w * m_endFlux.energy };
-        for (int i = 0; i < n; ++i) {
-            sm[i] = keep * sm[i] + w * dm[i];
-            sp[i] = keep * sp[i] + w * dp[i];
-            se[i] = keep * se[i] + w * de[i];
+    double *__restrict mass0 = m_mass.data(), *__restrict mom0 = m_momentum.data(), *__restrict en0 = m_energy.data();
+    if (k < 3) {
+        const double h = ahead[k] * dt;
+        double *__restrict nm = m_stageMass[k == 1].data(), *__restrict np = m_stageMomentum[k == 1].data();
+        double *__restrict ne = m_stageEnergy[k == 1].data();
+        for (int i = a; i < b; ++i) {
+            const double dm = width[i] * (gm[i] - fm[i + 1]);
+            const double dp = width[i] * (gp[i] - fp[i + 1]);
+            const double de = width[i] * (ge[i] - fe[i + 1]);
+            sm[i] = keep * sm[i] + w * dm;
+            sp[i] = keep * sp[i] + w * dp;
+            se[i] = keep * se[i] + w * de;
+            nm[i] = mass0[i] + h * dm;
+            np[i] = mom0[i] + h * dp;
+            ne[i] = en0[i] + h * de;
         }
-        if (k < 3) {
-            const double h = ahead[k] * dt;
-            for (int i = 0; i < n; ++i) {
-                mass[i] = mass0[i] + h * dm[i];
-                mom[i] = mom0[i] + h * dp[i];
-                en[i] = en0[i] + h * de[i];
-            }
-        }
-        else {
-            for (int i = 0; i < n; ++i) {
-                mass[i] = mass0[i] + dt * sm[i];
-                mom[i] = mom0[i] + dt * sp[i];
-                en[i] = en0[i] + dt * se[i];
-            }
+    }
+    else {
+        for (int i = a; i < b; ++i) {
+            const double dm = width[i] * (gm[i] - fm[i + 1]);
+            const double dp = width[i] * (gp[i] - fp[i + 1]);
+            const double de = width[i] * (ge[i] - fe[i + 1]);
+            sm[i] = keep * sm[i] + w * dm;
+            sp[i] = keep * sp[i] + w * dp;
+            se[i] = keep * se[i] + w * de;
+            mass0[i] = mass0[i] + dt * sm[i];
+            mom0[i] = mom0[i] + dt * sp[i];
+            en0[i] = en0[i] + dt * se[i];
         }
     }
 
-    // Out of the pipe is positive.
-    m_leftMass[0] -= first.mass * m_faceArea[0] * dt;
-    m_leftEnergy[0] -= first.energy * m_faceArea[0] * dt;
-    m_leftMass[1] += last.mass * m_faceArea[n] * dt;
-    m_leftEnergy[1] += last.energy * m_faceArea[n] * dt;
-    m_startMassFlow = -first.mass * m_faceArea[0];
-    m_endMassFlow = last.mass * m_faceArea[n];
-    m_startMass += m_startMassFlow * dt;
-    m_endMass += m_endMassFlow * dt;
-
-    m_wallTime += dt;
-    if (m_wallTime < WallInterval * (1 - 1e-9)) return;
-    walls(m_wallTime);
-    m_wallTime = 0;
+    // What crosses the ends, over the stages.
+    if (a == 0) {
+        const Flux before = k == 0 ? Flux{ 0, 0, 0 } : m_first;
+        m_first = { before.mass + w * m_startFlux.mass, before.momentum + w * m_startFlux.momentum,
+                    before.energy + w * m_startFlux.energy };
+    }
+    if (b == n) {
+        const Flux before = k == 0 ? Flux{ 0, 0, 0 } : m_last;
+        m_last = { before.mass + w * m_endFlux.mass, before.momentum + w * m_endFlux.momentum,
+                   before.energy + w * m_endFlux.energy };
+        // The volume leaving through the end, as the outside air it pushes away: the gas inside as it flows
+        // out, the outside air itself as it is drawn in.
+        const double ambientDensity = m_ambientPressure * molarMass() / (constants::R * m_ambientTemperature);
+        m_displaced = (k == 0 ? 0.0 : m_displaced)
+            + w * m_endFlux.mass * ambientDensity / (m_endFlux.mass > 0 ? rho[n - 1] : ambientDensity);
+    }
 }
 
-void GasPipe::walls(double dt) {
+double GasPipe::endSubstep(int s, int from, int to) {
     const int n = cellCount();
+    const double dt = m_h;
+    // Out of the pipe is positive.
+    if (from == 0) {
+        m_leftMass[0] -= m_first.mass * m_faceArea[0] * dt;
+        m_leftEnergy[0] -= m_first.energy * m_faceArea[0] * dt;
+        m_startMassFlow = -m_first.mass * m_faceArea[0];
+        m_startMass += m_startMassFlow * dt;
+    }
+    if (to == n) {
+        m_leftMass[1] += m_last.mass * m_faceArea[n] * dt;
+        m_leftEnergy[1] += m_last.energy * m_faceArea[n] * dt;
+        m_endMassFlow = m_last.mass * m_faceArea[n];
+        m_endMass += m_endMassFlow * dt;
+        m_endDisplaced += m_displaced * m_faceArea[n] * dt;
+    }
+
+    // The packing breathes with every step: its gas follows sound up to the highest frequencies.
+    packing(dt, from, to);
+    return m_wallStep[s] > 0 ? walls(m_wallStep[s], from, to) : -1.0;
+}
+
+// The walls and the honeycomb, in every cell at once: both are worked out and the right one taken. Friction
+// turns the flow's energy into heat, so it takes momentum but leaves the total energy. Gives the speed of the
+// fastest wave, for the next steps' length.
+double GasPipe::walls(double dt, int from, int to) {
     constexpr double R = constants::R;
     const double M = molarMass();
     constexpr double A = GasSystem::CvA, B = GasSystem::CvB;
@@ -794,13 +884,13 @@ void GasPipe::walls(double dt) {
     const double *__restrict inv = m_inverseArea.data(), *__restrict perimeter = m_perimeter.data();
     const double *__restrict outside = m_outsideHeat.data(), *__restrict channel = m_honeycomb.data();
     const double *__restrict diameter = m_diameter.data();
-    // The temperature, density and pressure of each cell before the walls act, for the packing after.
-    double *__restrict temperature = m_cs.data(), *__restrict density = m_rho.data(), *__restrict pressure = m_p.data();
-    double *__restrict speedOf = m_u.data();
+    double *__restrict speedOf = m_waveSpeed.data();
 
-    // The walls and the honeycomb, in every cell at once: both are worked out and the right one taken.
-    // Friction turns the flow's energy into heat, so it takes momentum but leaves the total energy.
-    for (int i = 0; i < n; ++i) {
+    // Four cells at a time, with libmvec's pow and exp, and the cells left over one by one, with libm's, which
+    // differ from them in the last bit. Always four, so that a range from a multiple of four (PipeThreads cuts
+    // the pipe there) gives the same as the whole pipe.
+#pragma clang loop vectorize_width(4) interleave_count(1)
+    for (int i = from; i < to; ++i) {
         const double perMass = 1 / mass[i];
         const double rho = mass[i] * inv[i];
         const double u = mom[i] * perMass;
@@ -809,7 +899,6 @@ void GasPipe::walls(double dt) {
         const double p = rho * R * T / M;
         const double gamma = 1 + 1 / (A + B * T);
         const double speed = std::abs(u);
-        // The fastest wave, for the next steps' length.
         speedOf[i] = speed + std::sqrt(gamma * p / rho);
 
         const double mu = 1.8e-5 * std::pow(std::max(T, 200.0) / 300.0, 0.7);
@@ -836,35 +925,95 @@ void GasPipe::walls(double dt) {
         en[i] += heats ? capacity * (wall - T) * (1 - std::exp(-inside / capacity * dt)) : 0.0;
         insideHeat[i] += heats ? follow * (inside - insideHeat[i]) : 0.0;
         insideHeatT[i] += heats ? follow * (inside * T - insideHeatT[i]) : 0.0;
-
-        temperature[i] = T;
-        density[i] = rho;
-        pressure[i] = p;
     }
 
     double maxSpeed = 0;
-    for (int i = 0; i < n; ++i) maxSpeed = std::max(maxSpeed, speedOf[i]);
-    // With room for it to grow before it is measured again.
-    m_maxSpeed = 1.1 * maxSpeed;
+    for (int i = from; i < to; ++i) maxSpeed = std::max(maxSpeed, speedOf[i]);
+    return maxSpeed;
+}
 
-    for (const int i : m_packed) {
-        // The packing's gas follows the core's temperature; its pressure is that of its mass.
-        const double T = temperature[i], p = pressure[i];
-        const double pk = m_packingMass[i] * R * T / (M * m_packingVolume[i]);
-        double flow = density[i] * m_packingConductance[i] * (p - pk) * dt;  // kg per metre, into the packing
-        // Never further than to equal pressures in one step.
-        const double equal = (p - pk) / (R * T / M) / (inv[i] + 1 / m_packingVolume[i]);
-        flow = (equal > 0) ? std::min(flow, equal) : std::max(flow, equal);
-        const double enthalpy = (GasSystem::internalEnergyPerMol(T) + R * T) / M;
+void GasPipe::packing(double dt, int from, int to) {
+    const double R = constants::R, M = molarMass();
+    for (auto it = std::lower_bound(m_packed.begin(), m_packed.end(), from); it != m_packed.end() && *it < to; ++it) {
+        const int i = *it;
+        const Primitive w = primitive(i);
+        const double T = w.p * M / (w.rho * R);
+        const double mu = 1.8e-5 * std::pow(std::max(T, 200.0) / 300.0, 0.7);
+        // The fibres hold the packing's gas at their own temperature, the gas's mean as the walls see it.
+        // Were it to follow the core's temperature as a sound wave swings it, the packing's pressure would
+        // swing with it without being worked on, and drive the flow past it to whistle.
+        const double fibre = packingTemperature(i, T);
+        const int at = i * PackingLayers;
+        const double flow = packingFlow(&m_packingMass[at], &m_packingFlow[at], &m_packingResistance[at],
+                                        &m_packingInertance[at], &m_packingVolume[at], w.p, R * T / M / m_area[i],
+                                        R * fibre / M, mu / (ColdViscosity * w.rho), dt);
         if (flow > 0) {
-            const double u = mom[i] / mass[i];
-            mom[i] -= flow * u;
-            en[i] -= flow * (enthalpy + 0.5 * u * u);
+            m_momentum[i] -= flow * w.u;
+            m_energy[i] -= flow * ((GasSystem::internalEnergyPerMol(T) + R * T) / M + 0.5 * w.u * w.u);
         }
         else {
-            en[i] -= flow * enthalpy;
+            // Back from the packing at the fibres' temperature, and with no speed along the pipe.
+            m_energy[i] -= flow * (GasSystem::internalEnergyPerMol(fibre) + R * fibre) / M;
         }
-        mass[i] -= flow;
-        m_packingMass[i] += flow;
+        m_mass[i] -= flow;
     }
+}
+
+double GasPipe::packingTemperature(int cell, double core) const {
+    return m_insideHeat[cell] > 0 ? std::max(m_insideHeatTemperature[cell] / m_insideHeat[cell], MinTemperature) : core;
+}
+
+// The gas flowing from the core into the packing and through its layers over dt, by the trapezoidal rule,
+// which is stable however thin the layers are and doesn't damp anything by itself. Node 0 is the core,
+// node k + 1 layer k, and link k joins nodes k and k + 1, carrying flows[k] kg/s per metre outwards. Along
+// a link, the drop in pressure is resistance[k] * scale (Darcy's law) times the flow, plus inertance[k]
+// times how fast the flow changes (the mass of the gas that moves). `layers` are the layers' masses per
+// metre; `perCoreMass` is how the core's pressure rises per kg/m, and `perMass` over a layer's volume how a
+// layer's does. Returns the mass per metre that left the core.
+double GasPipe::packingFlow(
+    double *layers, double *flows, const double *resistance, const double *inertance, const double *volume,
+    double pressure, double perCoreMass, double perMass, double scale, double dt)
+{
+    constexpr int N = PackingLayers + 1;
+    double p[N], slope[N], keep[N], gain[N], sum[N], lower[N], diagonal[N], upper[N], rhs[N];
+    p[0] = pressure;
+    slope[0] = perCoreMass;
+    for (int k = 0; k < PackingLayers; ++k) {
+        slope[k + 1] = perMass / volume[k];
+        p[k + 1] = layers[k] * slope[k + 1];
+    }
+    // A link's new flow is keep times its old one plus gain times the sum of its drops before and after;
+    // sum is its old flow plus the new one, as far as it is known before the masses change.
+    for (int k = 0; k < PackingLayers; ++k) {
+        const double c = 0.5 * dt * resistance[k] * scale / inertance[k];
+        keep[k] = (1 - c) / (1 + c);
+        gain[k] = 0.5 * dt / (inertance[k] * (1 + c));
+        sum[k] = (1 + keep[k]) * flows[k] + 2 * gain[k] * (p[k] - p[k + 1]);
+    }
+    keep[PackingLayers] = gain[PackingLayers] = sum[PackingLayers] = 0;
+    // The change of each node's mass is half a step of what flows in through link k - 1, less what flows
+    // out through link k, before and after.
+    const double h = 0.5 * dt;
+    for (int k = 0; k < N; ++k) {
+        const double in = k > 0 ? gain[k - 1] : 0.0, out = gain[k];
+        lower[k] = k > 0 ? -h * in * slope[k - 1] : 0.0;
+        upper[k] = k < N - 1 ? -h * out * slope[k + 1] : 0.0;
+        diagonal[k] = 1 + h * (in + out) * slope[k];
+        rhs[k] = h * ((k > 0 ? sum[k - 1] : 0.0) - sum[k]);
+    }
+    // Thomas's algorithm.
+    for (int k = 1; k < N; ++k) {
+        const double w = lower[k] / diagonal[k - 1];
+        diagonal[k] -= w * upper[k - 1];
+        rhs[k] -= w * rhs[k - 1];
+    }
+    double change[N];
+    change[N - 1] = rhs[N - 1] / diagonal[N - 1];
+    for (int k = N - 2; k >= 0; --k) change[k] = (rhs[k] - upper[k] * change[k + 1]) / diagonal[k];
+    for (int k = 0; k < PackingLayers; ++k) {
+        flows[k] = keep[k] * flows[k]
+            + gain[k] * (2 * (p[k] - p[k + 1]) + slope[k] * change[k] - slope[k + 1] * change[k + 1]);
+        layers[k] += change[k + 1];
+    }
+    return -change[0];
 }

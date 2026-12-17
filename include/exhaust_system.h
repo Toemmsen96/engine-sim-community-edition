@@ -82,7 +82,7 @@ class ExhaustSystem : public Part {
         inline bool isPiped() const { return m_piped; }
         inline const GasPipe &getPipe() const { return m_pipe; }
         inline GasPipe &getPipe() { return m_pipe; }
-        // The mass that has left the tailpipe since the last call (kg).
+        // The outside air pushed away by the tailpipe since the last call (kg; see GasPipe::endDisplaced).
         double takeRadiatedMass();
 
     protected:

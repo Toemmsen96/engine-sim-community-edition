@@ -34,15 +34,20 @@ namespace {
     constexpr float Prandtl = 0.7f;
     constexpr float ChannelFriction = 28.5f;
     constexpr float ChannelNusselt = 3.0f;
+    // Viscosity of cold air, at which the packing's resistance holds.
+    constexpr float ColdViscosity = 1.8e-5f;
     constexpr float WallInterval = 25e-6f;
     // TENO6's linear weights.
     constexpr float Teno0 = 0.45f, Teno1 = 0.30f, Teno2 = 0.05f, Teno3 = 0.20f;
 
     // A pipe's shape: per cell its area, the inverse of that, the area over the cell's length, perimeter,
     // hydraulic diameter, the heat the outside takes per metre and kelvin, a honeycomb's channel width, and
-    // a packing's conductance and volume; per face its area and which stencils it may use.
-    enum CellArray { Area, InverseArea, Width, Perimeter, Diameter, Outside, Channel, PackingConductance,
-                     PackingVolume, CellArrays };
+    // for each layer of a packing the resistance and inertance of the link into it and its volume; per face
+    // its area and which stencils it may use.
+    constexpr int Layers = GasPipe::PackingLayers;
+    enum CellArray { Area, InverseArea, Width, Perimeter, Diameter, Outside, Channel, PackingResistance,
+                     PackingInertance = PackingResistance + Layers, PackingVolume = PackingInertance + Layers,
+                     CellArrays = PackingVolume + Layers };
     // Per face, bits 0-3 for the four stencils seen from the cell before it, 4-7 from the cell after,
     // and 8 where the width changes.
     constexpr int Junction = 1 << 8;
@@ -57,9 +62,11 @@ namespace {
     };
 
     // The gas of one pipe, per cell: mass, momentum and energy per metre each as two floats whose sum is the
-    // value, the walls' two means and the packing's mass.
+    // value, the walls' two means, and for each layer of a packing its mass, as two floats too, and the flow
+    // into it.
     enum StateArray { MassHi, MassLo, MomentumHi, MomentumLo, EnergyHi, EnergyLo, InsideHeat, InsideHeatT,
-                      PackingMass, StateArrays };
+                      PackingMassHi, PackingMassLo = PackingMassHi + Layers, PackingFlow = PackingMassLo + Layers,
+                      StateArrays = PackingFlow + Layers };
 
     struct Instance {
         int shape;
@@ -69,6 +76,8 @@ namespace {
     // What a pipe keeps between steps besides its cells.
     struct Scalars {
         float maxSpeed, wallTime, guess0, guess1;
+        // The slope of each end's last solve (GasPipeBatch's own: the processor's solver has none).
+        float slope0, slope1;
     };
 
     struct EndIn {
@@ -84,6 +93,8 @@ namespace {
     struct Out {
         float leftMass[2], leftEnergy[2];
         float startMassFlow, endMassFlow;
+        // The outside air pushed away by what left through the end (GasPipe::endDisplaced).
+        float endDisplaced;
     };
 
     struct Prim {
@@ -183,61 +194,87 @@ namespace {
 
     // The nozzle's mass flow (kg/s) through a restriction of constant k from a reservoir at p0 = PA + d0,
     // T0, to PA + dT, with heat capacity ratio g (GasSystem::flowRate), from the relative drop.
-    __device__ float nozzle(float k, float d0, float T0, float dT, float g, float PA) {
+    // What a nozzle's flow needs of the gas upstream that stays the same while a solve tries one flow after
+    // another: worked out once, not at every try.
+    struct Upstream {
+        float g, RT, limit, choked, expansion;
+    };
+
+    __device__ Upstream upstream(float g, float T0) {
+        return { g, R * T0, powf(2 / (g + 1), g / (g - 1)),
+                 sqrtf(g) * powf(2 / (g + 1), (g + 1) / (2 * (g - 1))) * rsqrtf(R * T0), 2 * g / (g - 1) };
+    }
+
+    __device__ float nozzle(float k, float d0, const Upstream &up, float dT, float PA) {
         if (dT >= d0) return 0.0f;
         const float p0 = PA + d0;
         const float drop = (d0 - dT) / p0;
-        const float limit = powf(2 / (g + 1), g / (g - 1));
         float rate;
-        if (1 - drop <= limit) {
-            rate = sqrtf(g) * powf(2 / (g + 1), (g + 1) / (2 * (g - 1))) * rsqrtf(R * T0);
+        if (1 - drop <= up.limit) {
+            rate = up.choked;
         }
         else {
-            const float l = log1pf(-drop) / g;
+            const float l = log1pf(-drop) / up.g;
             const float s = expf(l);
-            rate = sqrtf(fmaxf(2 * g / (g - 1) * s * (expm1f(l) + drop), 0.0f) / (R * T0));
+            rate = sqrtf(fmaxf(up.expansion * s * (expm1f(l) + drop), 0.0f) / up.RT);
         }
         return Molar * k * p0 * rate;
     }
 
     // The root of f in [0, high], where f rises from f(0) <= 0: secant steps from the last step's answer,
     // then if needed bisection and secant steps within the interval.
+    // The speed in [0, high] at which f, which rises with it, is 0: secant steps from the last solve's speed and
+    // slope, kept inside the bracket that the tries so far make, and halving it when a step would leave it.
+    // At 0 or high when f doesn't cross 0 in between.
     template <typename F>
-    __device__ float solve(F f, float high, float &guess) {
+    __device__ float solve(F f, float high, float &guess, float &slope) {
         const float tol = 1e-6f * high;
+        float lo = 0, hi = high;
+        bool loTried = false, hiTried = false;
+        const auto bound = [&](float x, float fx) {
+            if (fx < 0) {
+                lo = x;
+                loTried = true;
+            }
+            else {
+                hi = x;
+                hiTried = true;
+            }
+        };
         float x0 = fminf(fmaxf(guess, 0.0f), high), f0 = f(x0);
-        float x1 = x0 + 1e-3f * high <= high ? x0 + 1e-3f * high : x0 - 1e-3f * high, f1 = f(x1);
-        for (int i = 0; i < 8 && f1 != f0; ++i) {
-            const float x2 = x1 - f1 * (x1 - x0) / (f1 - f0);
-            if (!(x2 > 0)) {
-                if (f(0.0f) >= 0) return guess = 0.0f;
-                break;
+        if (f0 == 0) return guess = x0;
+        bound(x0, f0);
+        float x1 = slope > 0 ? x0 - f0 / slope : x0 + 1e-3f * high <= high ? x0 + 1e-3f * high : x0 - 1e-3f * high;
+        for (int i = 0; i < 48; ++i) {
+            if (!(x1 > lo && x1 < hi)) {
+                // Beyond the bracket: at an end that wasn't tried, see whether the speed stops there.
+                if (!(x1 > lo) && !loTried) {
+                    const float fl = f(lo);
+                    if (fl >= 0) return guess = lo;
+                    bound(lo, fl);
+                }
+                else if (!(x1 < hi) && !hiTried) {
+                    const float fh = f(hi);
+                    if (fh <= 0) return guess = hi;
+                    bound(hi, fh);
+                }
+                x1 = 0.5f * (lo + hi);
             }
-            if (!(x2 < high)) {
-                if (f(high) <= 0) return guess = high;
-                break;
-            }
-            if (fabsf(x2 - x1) <= tol) return guess = x2;
+            const float f1 = f(x1);
+            if (f1 == 0) return guess = x1;
+            bound(x1, f1);
+            if (f1 != f0 && x1 != x0) slope = (f1 - f0) / (x1 - x0);
+            const float x2 = f1 != f0 ? x1 - f1 * (x1 - x0) / (f1 - f0) : 0.5f * (lo + hi);
+            if (fabsf(x2 - x1) <= tol || hi - lo <= tol) return guess = fminf(fmaxf(x2, lo), hi);
             x0 = x1;
             f0 = f1;
             x1 = x2;
-            f1 = f(x1);
         }
-        float a = 0, fa = f(0.0f), b = high, fb = f(high);
-        if (fa >= 0) return guess = 0.0f;
-        if (fb <= 0) return guess = high;
-        for (int i = 0; i < 40 && b - a > tol; ++i) {
-            float m = b - fb * (b - a) / (fb - fa);
-            if (!(m > a && m < b) || i % 3 == 2) m = 0.5f * (a + b);
-            const float fm = f(m);
-            if (fm == 0) return guess = m;
-            if (fm < 0) { a = m; fa = fm; } else { b = m; fb = fm; }
-        }
-        return guess = 0.5f * (a + b);
+        return guess = 0.5f * (lo + hi);
     }
 
     // The flux through an end into a volume or the air through a restriction (GasPipe::orifice).
-    __device__ Flux orifice(const EndIn &end, const Prim &w, float sign, float c, float faceArea, float PA, float &guess) {
+    __device__ Flux orifice(const EndIn &end, const Prim &w, float sign, float c, float faceArea, float PA, float &guess, float &slope) {
         const float k = fminf(end.flowK, faceArea * rsqrtf(Molar));
         const float z = w.rho * c;
         const float arriving = w.d + z * sign * w.u;
@@ -249,12 +286,13 @@ namespace {
                 d = fmaxf(arriving - z * u, 1 - PA);
                 rho = w.rho * expf(log1pf((d - w.d) / (PA + w.d)) / gamma);
             };
+            const Upstream up = upstream(gamma, Tw);
             const auto f = [&](float u) {
                 float rho, d;
                 state(u, rho, d);
-                return rho * u * faceArea - nozzle(k, d + 0.5f * rho * u * u, Tw, dv, gamma, PA);
+                return rho * u * faceArea - nozzle(k, d + 0.5f * rho * u * u, up, dv, PA);
             };
-            const float u = solve(f, c, guess);
+            const float u = solve(f, c, guess, slope);
             float rho, d;
             state(u, rho, d);
             return { sign * rho * u, rho * u * u + d, sign * u * energyPlusPressure(rho, u, PA + d) };
@@ -266,12 +304,13 @@ namespace {
             const float T = fmaxf(Tv - 0.5f * u * u / cp, MinTemperature);
             rho = (PA + d) * (Molar / R) / T;
         };
+        const Upstream up = upstream(gamma, Tv);
         const auto f = [&](float u) {
             float rho, d;
             state(u, rho, d);
-            return rho * u * faceArea - nozzle(k, dv, Tv, d, gamma, PA);
+            return rho * u * faceArea - nozzle(k, dv, up, d, PA);
         };
-        const float u = solve(f, c, guess);
+        const float u = solve(f, c, guess, slope);
         float rho, d;
         state(u, rho, d);
         const float enthalpy = end.enthalpyPerMol / Molar;
@@ -279,7 +318,7 @@ namespace {
     }
 
     // The flux through an end of the pipe, in the pipe's direction (GasPipe::boundary).
-    __device__ Flux boundary(const EndIn &end, const Prim &w, bool atStart, float faceArea, float PA, float TA, float &guess) {
+    __device__ Flux boundary(const EndIn &end, const Prim &w, bool atStart, float faceArea, float PA, float TA, float &guess, float &slope) {
         const float sign = atStart ? -1.0f : 1.0f;
         const float out = sign * w.u;
         const float c = soundSpeed(w, PA);
@@ -287,7 +326,7 @@ namespace {
             return atStart ? hllc(w.rho, -w.u, w.d, c, w.rho, w.u, w.d, c, PA)
                            : hllc(w.rho, w.u, w.d, c, w.rho, -w.u, w.d, c, PA);
         }
-        if (end.type == 3) return orifice(end, w, sign, c, faceArea, PA, guess);
+        if (end.type == 3) return orifice(end, w, sign, c, faceArea, PA, guess, slope);
 
         const float d0 = end.type == 1 ? 0.0f : end.dp;
         const float T0 = end.type == 1 ? TA : end.temperature;
@@ -320,6 +359,63 @@ namespace {
         hi = t;
     }
 
+    // GasPipe::packingFlow for cell i. The layers' pressures differ from each other by far less than a float
+    // of the whole pressure resolves, so each is taken as its excess over the outside air's, as the core's is
+    // (`d`): from the layer's mass in two floats, its high part times the pressure per kilogram less the
+    // outside's pressure in one rounding (fmaf). The rest works with changes and flows, which floats hold
+    // well. It was in double, which this GPU does at a sixty-fourth of the speed: half the time of a step.
+    __device__ __noinline__ float packingFlow(
+        float *st, const float *cellG, int n, int i, float d, float PA, float perCoreMass, float perMass,
+        float scale, float dt)
+    {
+        constexpr int N = Layers + 1;
+        float mHi[Layers], mLo[Layers], q[Layers], p[N], slope[N], keep[N], gain[N], sum[N];
+        float lower[N], diagonal[N], upper[N], rhs[N];
+        p[0] = d;
+        slope[0] = perCoreMass;
+        for (int k = 0; k < Layers; ++k) {
+            mHi[k] = st[(PackingMassHi + k) * n + i];
+            mLo[k] = st[(PackingMassLo + k) * n + i];
+            q[k] = st[(PackingFlow + k) * n + i];
+            slope[k + 1] = perMass / cellG[(PackingVolume + k) * n + i];
+            p[k + 1] = fmaf(mHi[k], slope[k + 1], -PA) + mLo[k] * slope[k + 1];
+        }
+        for (int k = 0; k < Layers; ++k) {
+            const float inertance = cellG[(PackingInertance + k) * n + i];
+            const float c = 0.5f * dt * cellG[(PackingResistance + k) * n + i] * scale / inertance;
+            keep[k] = (1 - c) / (1 + c);
+            gain[k] = 0.5f * dt / (inertance * (1 + c));
+            sum[k] = (1 + keep[k]) * q[k] + 2 * gain[k] * (p[k] - p[k + 1]);
+        }
+        keep[Layers] = gain[Layers] = sum[Layers] = 0;
+        const float h = 0.5f * dt;
+        for (int k = 0; k < N; ++k) {
+            const float in = k > 0 ? gain[k - 1] : 0.0f, out = gain[k];
+            lower[k] = k > 0 ? -h * in * slope[k - 1] : 0.0f;
+            upper[k] = k < N - 1 ? -h * out * slope[k + 1] : 0.0f;
+            diagonal[k] = 1 + h * (in + out) * slope[k];
+            rhs[k] = h * ((k > 0 ? sum[k - 1] : 0.0f) - sum[k]);
+        }
+        for (int k = 1; k < N; ++k) {
+            const float w = lower[k] / diagonal[k - 1];
+            diagonal[k] -= w * upper[k - 1];
+            rhs[k] -= w * rhs[k - 1];
+        }
+        float change[N];
+        change[N - 1] = rhs[N - 1] / diagonal[N - 1];
+        for (int k = N - 2; k >= 0; --k) change[k] = (rhs[k] - upper[k] * change[k + 1]) / diagonal[k];
+        for (int k = 0; k < Layers; ++k) {
+            q[k] = keep[k] * q[k] + gain[k] * (2 * (p[k] - p[k + 1]) + slope[k] * change[k] - slope[k + 1] * change[k + 1]);
+            addTo(mHi[k], mLo[k], change[k + 1]);
+            const float t = mHi[k] + mLo[k];
+            st[(PackingMassHi + k) * n + i] = t;
+            st[(PackingMassLo + k) * n + i] = mLo[k] - (t - mHi[k]);
+            st[(PackingFlow + k) * n + i] = q[k];
+        }
+        return -change[0];
+    }
+
+
     // The pipes a block steps: `count` of them from `first` in the list of segments.
     struct Block {
         int first, count;
@@ -341,6 +437,7 @@ namespace {
     {
         __shared__ float sRho[Threads], sU[Threads], sD[Threads], sC[Threads];
         __shared__ float sCen[Threads], sLw[Threads], sRw[Threads], sFw[Threads], sBw[Threads];
+        __shared__ float rCen[Threads], rLw[Threads], rRw[Threads], rFw[Threads], rBw[Threads];
         // The flux through the face before each cell, as the cell before it and the cell itself take it
         // (the two differ only where the width changes).
         __shared__ float sFm[Threads], sFp[Threads], sFe[Threads], sAm[Threads], sAp[Threads], sAe[Threads];
@@ -427,7 +524,9 @@ namespace {
         const int endSteps = ends ? segSteps[endSeg] : 0;
         const float endH = ends ? inputs[endPipe].dt / endSteps : 0.0f;
         float guess = atStart ? scalars[endPipe].guess0 : scalars[endPipe].guess1;
-        float leftMass = 0, leftEnergy = 0, endFlow = 0;
+        float slope = atStart ? scalars[endPipe].slope0 : scalars[endPipe].slope1;
+        float leftMass = 0, leftEnergy = 0, endFlow = 0, displaced = 0;
+        const float airDensity = endShape.ambientPressure * (Molar / R) / endShape.ambientTemperature;
 
         constexpr float ahead[4] = { 0.5f, 0.5f, 1.0f, 0.0f };
         constexpr float weight[4] = { 1.0f / 6, 1.0f / 3, 1.0f / 3, 1.0f / 6 };
@@ -437,7 +536,7 @@ namespace {
             const bool on = own && step < steps;
             const bool endOn = ends && step < endSteps;
             float km = 0, kp = 0, ke = 0, sm = 0, sp = 0, se = 0;
-            float fm = 0, fe = 0;
+            float fm = 0, fe = 0, fv = 0;
             for (int stage = 0; stage < 4; ++stage) {
                 const float a = stage == 0 ? 0.0f : ahead[stage - 1] * h;
                 if (on) {
@@ -454,35 +553,40 @@ namespace {
                     const float T = temperatureOf(endShape.ambientPressure + sD[cell], sRho[cell]);
                     const Prim w = { sRho[cell], sU[cell], sD[cell], 1 + 1 / (CvA + CvB * T) };
                     const Flux f = boundary(endIn, w, atStart, endArea, endShape.ambientPressure,
-                                            endShape.ambientTemperature, guess);
+                                            endShape.ambientTemperature, guess, slope);
                     float *b = segBound[endSeg] + (atStart ? 0 : 3);
                     b[0] = f.m;
                     b[1] = f.p;
                     b[2] = f.e;
                     fm += weight[stage] * f.m;
                     fe += weight[stage] * f.e;
+                    const bool leaves = atStart ? f.m < 0 : f.m > 0;
+                    fv += weight[stage] * f.m * airDensity / (leaves ? sRho[cell] : airDensity);
                 }
                 if (on) {
-                    // Smoothness of pressure and density together, each relative to the outside air's. At a
-                    // cell beyond the ends every value is the end cell's, so its smoothness is 0.
+                    // Smoothness of the pressure (for the stencils of velocity and pressure) and of the density
+                    // (for its own), each relative to the outside air's (GasPipe::rates). At a cell beyond the
+                    // ends every value is the end cell's, so its smoothness is 0.
                     const float sp_ = 1 / (PA * PA);
                     const float rhoA = PA * (Molar / R) / TA;
                     const float sr_ = 1 / (rhoA * rhoA);
-                    const float kp_ = at(sD, i - 1) - 2 * sD[tid] + at(sD, i + 1), hp = at(sD, i - 1) - at(sD, i + 1);
-                    const float kr = at(sRho, i - 1) - 2 * sRho[tid] + at(sRho, i + 1), hr = at(sRho, i - 1) - at(sRho, i + 1);
-                    const float curved = 13.0f / 12 * (sp_ * kp_ * kp_ + sr_ * kr * kr);
-                    sCen[tid] = curved + 0.25f * (sp_ * hp * hp + sr_ * hr * hr);
-                    sLw[tid] = curved + 0.25f * (sp_ * (2 * kp_ + hp) * (2 * kp_ + hp) + sr_ * (2 * kr + hr) * (2 * kr + hr));
-                    sRw[tid] = curved + 0.25f * (sp_ * (2 * kp_ - hp) * (2 * kp_ - hp) + sr_ * (2 * kr - hr) * (2 * kr - hr));
                     const auto four = [](float c, float d, float e, float f) {
                         const float a = -11 * c + 18 * d - 9 * e + 2 * f, b = 2 * c - 5 * d + 4 * e - f;
                         const float g = -c + 3 * d - 3 * e + f;
                         return (1.0f / 36) * a * a + 13.0f / 12 * b * b + 781.0f / 720 * g * g;
                     };
-                    sFw[tid] = sp_ * four(sD[tid], at(sD, i + 1), at(sD, i + 2), at(sD, i + 3))
-                        + sr_ * four(sRho[tid], at(sRho, i + 1), at(sRho, i + 2), at(sRho, i + 3));
-                    sBw[tid] = sp_ * four(sD[tid], at(sD, i - 1), at(sD, i - 2), at(sD, i - 3))
-                        + sr_ * four(sRho[tid], at(sRho, i - 1), at(sRho, i - 2), at(sRho, i - 3));
+                    const float kp_ = at(sD, i - 1) - 2 * sD[tid] + at(sD, i + 1), hp = at(sD, i - 1) - at(sD, i + 1);
+                    sCen[tid] = sp_ * (13.0f / 12 * kp_ * kp_ + 0.25f * hp * hp);
+                    sLw[tid] = sp_ * (13.0f / 12 * kp_ * kp_ + 0.25f * (2 * kp_ + hp) * (2 * kp_ + hp));
+                    sRw[tid] = sp_ * (13.0f / 12 * kp_ * kp_ + 0.25f * (2 * kp_ - hp) * (2 * kp_ - hp));
+                    sFw[tid] = sp_ * four(sD[tid], at(sD, i + 1), at(sD, i + 2), at(sD, i + 3));
+                    sBw[tid] = sp_ * four(sD[tid], at(sD, i - 1), at(sD, i - 2), at(sD, i - 3));
+                    const float kr = at(sRho, i - 1) - 2 * sRho[tid] + at(sRho, i + 1), hr = at(sRho, i - 1) - at(sRho, i + 1);
+                    rCen[tid] = sr_ * (13.0f / 12 * kr * kr + 0.25f * hr * hr);
+                    rLw[tid] = sr_ * (13.0f / 12 * kr * kr + 0.25f * (2 * kr + hr) * (2 * kr + hr));
+                    rRw[tid] = sr_ * (13.0f / 12 * kr * kr + 0.25f * (2 * kr - hr) * (2 * kr - hr));
+                    rFw[tid] = sr_ * four(sRho[tid], at(sRho, i + 1), at(sRho, i + 2), at(sRho, i + 3));
+                    rBw[tid] = sr_ * four(sRho[tid], at(sRho, i - 1), at(sRho, i - 2), at(sRho, i - 3));
                 }
                 __syncthreads();
 
@@ -517,18 +621,24 @@ namespace {
                         sAe[tid] = rho * u2 * enthalpy;
                     }
                     else {
-                        float wl[5], wr[5];
+                        // The velocity and pressure with the pressure's stencils (wl, wr), the density with its
+                        // own (vl, vr).
+                        float wl[5], wr[5], vl[5], vr[5];
                         const float lwAhead = j + 1 < n ? sLw[tid + 1] : 0.0f;
                         const float rwBehind = j >= 2 ? sRw[tid - 2] : 0.0f;
-                        const int keptLeft = teno(sCen[il], sLw[ir], rwBehind, sFw[il], mask & 15, wl);
-                        const int keptRight = teno(sCen[ir], sRw[il], lwAhead, sBw[ir], (mask >> 4) & 15, wr);
+                        const float lwAheadR = j + 1 < n ? rLw[tid + 1] : 0.0f;
+                        const float rwBehindR = j >= 2 ? rRw[tid - 2] : 0.0f;
+                        const int keptLeft = teno(sCen[il], sLw[ir], rwBehind, sFw[il], mask & 15, wl)
+                            & teno(rCen[il], rLw[ir], rwBehindR, rFw[il], mask & 15, vl);
+                        const int keptRight = teno(sCen[ir], sRw[il], lwAhead, sBw[ir], (mask >> 4) & 15, wr)
+                            & teno(rCen[ir], rRw[il], lwAheadR, rBw[ir], (mask >> 4) & 15, vr);
                         const float r0 = at(sRho, j - 3), r1 = at(sRho, j - 2), r2 = sRho[il], r3 = sRho[ir], r4 = at(sRho, j + 1), r5 = at(sRho, j + 2);
                         const float u0 = at(sU, j - 3), u1 = at(sU, j - 2), u2 = sU[il], u3 = sU[ir], u4 = at(sU, j + 1), u5 = at(sU, j + 2);
                         const float d0 = at(sD, j - 3), d1 = at(sD, j - 2), d2 = sD[il], d3 = sD[ir], d4 = at(sD, j + 1), d5 = at(sD, j + 2);
                         Flux f;
                         if (keptLeft == 15 && keptRight == 15) {
                             // Every stencil counts on both sides: the face has one state, and its flux is that state's.
-                            const float rho = fromLeft(wl, r0, r1, r2, r3, r4, r5);
+                            const float rho = fromLeft(vl, r0, r1, r2, r3, r4, r5);
                             const float u = fromLeft(wl, u0, u1, u2, u3, u4, u5);
                             const float d = fromLeft(wl, d0, d1, d2, d3, d4, d5);
                             if (rho > 0 && PA + d > 0) {
@@ -539,9 +649,9 @@ namespace {
                             }
                         }
                         else {
-                            float ar = fromLeft(wl, r0, r1, r2, r3, r4, r5), au = fromLeft(wl, u0, u1, u2, u3, u4, u5);
+                            float ar = fromLeft(vl, r0, r1, r2, r3, r4, r5), au = fromLeft(wl, u0, u1, u2, u3, u4, u5);
                             float ad = fromLeft(wl, d0, d1, d2, d3, d4, d5);
-                            float br = fromRight(wr, r0, r1, r2, r3, r4, r5), bu = fromRight(wr, u0, u1, u2, u3, u4, u5);
+                            float br = fromRight(vr, r0, r1, r2, r3, r4, r5), bu = fromRight(wr, u0, u1, u2, u3, u4, u5);
                             float bd = fromRight(wr, d0, d1, d2, d3, d4, d5);
                             if (ar <= 0 || br <= 0 || PA + ad <= 0 || PA + bd <= 0) {
                                 ar = r2; au = u2; ad = d2;
@@ -577,15 +687,36 @@ namespace {
                 addTo(eHi, eLo, h * se);
                 sc.wallTime += h;
             }
+            if (on && cellG[PackingInertance * n + i] > 0) {
+                // The packing breathes with every step (GasPipe::packing).
+                const float mass = mHi + mLo;
+                const Prim w = primitive(mass, pHi + pLo, eHi + eLo, inv, PA);
+                const float T = temperatureOf(PA + w.d, w.rho);
+                const float mu = 1.8e-5f * powf(fmaxf(T, 200.0f) / 300.0f, 0.7f);
+                // At the fibres' temperature (GasPipe::packingTemperature).
+                const float iH = st[InsideHeat * n + i];
+                const float fibre = iH > 0 ? fmaxf(st[InsideHeatT * n + i] / iH, MinTemperature) : T;
+                const float flow = packingFlow(st, cellG, n, i, w.d, PA, (R / Molar) * T * inv, (R / Molar) * fibre,
+                                               mu / (ColdViscosity * w.rho), h);
+                if (flow > 0) {
+                    addTo(pHi, pLo, -flow * w.u);
+                    addTo(eHi, eLo, -flow * (R * T * (CvA + 0.5f * CvB * T + 1) / Molar + 0.5f * w.u * w.u));
+                }
+                else {
+                    addTo(eHi, eLo, -flow * R * fibre * (CvA + 0.5f * CvB * fibre + 1) / Molar);
+                }
+                addTo(mHi, mLo, -flow);
+            }
             if (endOn) {
                 // Out of the pipe at its start is against its direction.
                 const float sign = atStart ? -1.0f : 1.0f;
                 leftMass += sign * fm * endArea * endH;
                 leftEnergy += sign * fe * endArea * endH;
                 endFlow = sign * fm * endArea;
+                displaced += sign * fv * endArea * endH;
             }
 
-            // The walls, the honeycomb and the packing (GasPipe::walls), each cell on its own.
+            // The walls and the honeycomb (GasPipe::walls), each cell on its own.
             const bool walls = on && sc.wallTime >= WallInterval * (1 - 1e-6f);
             if (on && i == 0) segMax[s] = 0;
             __syncthreads();
@@ -627,26 +758,6 @@ namespace {
                     iH += follow * (inside - iH);
                     iHT += follow * (inside * T - iHT);
                 }
-                const float conductance = cellG[PackingConductance * n + i];
-                if (conductance > 0) {
-                    float &pm = st[PackingMass * n + i];
-                    const float V = cellG[PackingVolume * n + i];
-                    const float pk = pm * (R / Molar) * T / V;
-                    float flow = w.rho * conductance * (p - pk) * wdt;
-                    const float equal = (p - pk) / ((R / Molar) * T) / (inv + 1 / V);
-                    flow = equal > 0 ? fminf(flow, equal) : fmaxf(flow, equal);
-                    const float enthalpy = R * T * (CvA + 0.5f * CvB * T + 1) / Molar;
-                    if (flow > 0) {
-                        const float u = (pHi + pLo) / mass;
-                        addTo(pHi, pLo, -flow * u);
-                        addTo(eHi, eLo, -flow * (enthalpy + 0.5f * u * u));
-                    }
-                    else {
-                        addTo(eHi, eLo, -flow * enthalpy);
-                    }
-                    addTo(mHi, mLo, -flow);
-                    pm += flow;
-                }
             }
             __syncthreads();
             if (walls) sc.maxSpeed = 1.1f * __int_as_float(segMax[s]);
@@ -676,10 +787,13 @@ namespace {
             if (atStart) {
                 out.startMassFlow = endFlow;
                 scalars[endPipe].guess0 = guess;
+                scalars[endPipe].slope0 = slope;
             }
             else {
                 out.endMassFlow = endFlow;
+                out.endDisplaced = displaced;
                 scalars[endPipe].guess1 = guess;
+                scalars[endPipe].slope1 = slope;
             }
         }
     }
@@ -833,8 +947,12 @@ int GasPipeBatch::add(const std::vector<GasPipe *> &pipes) {
             cells[Diameter * n + i] = static_cast<float>(pipe->m_diameter[i]);
             cells[Outside * n + i] = static_cast<float>(pipe->m_outsideHeat[i]);
             cells[Channel * n + i] = static_cast<float>(pipe->m_honeycomb[i]);
-            cells[PackingConductance * n + i] = static_cast<float>(pipe->m_packingConductance[i]);
-            cells[PackingVolume * n + i] = static_cast<float>(pipe->m_packingVolume[i]);
+            for (int k = 0; k < Layers; ++k) {
+                const int at = i * Layers + k;
+                cells[(PackingResistance + k) * n + i] = static_cast<float>(pipe->m_packingResistance[at]);
+                cells[(PackingInertance + k) * n + i] = static_cast<float>(pipe->m_packingInertance[at]);
+                cells[(PackingVolume + k) * n + i] = static_cast<float>(pipe->m_packingVolume[at]);
+            }
         }
         std::vector<float> faces(n + 1);
         std::vector<int> mask(n + 1, 0);
@@ -881,7 +999,7 @@ int GasPipeBatch::add(const std::vector<GasPipe *> &pipes) {
         dv.state.resize(dv.state.size() + StateArrays * n);
         dv.instances.push_back(inst);
         dv.scalars.push_back({ 0, static_cast<float>(pipe->m_wallTime), static_cast<float>(pipe->m_orificeGuess[0]),
-                               static_cast<float>(pipe->m_orificeGuess[1]) });
+                               static_cast<float>(pipe->m_orificeGuess[1]), 0, 0 });
         m_pipes.push_back(pipe);
 
         float *st = dv.state.data() + inst.state;
@@ -896,7 +1014,11 @@ int GasPipeBatch::add(const std::vector<GasPipe *> &pipes) {
             split(pipe->m_energy[i] - eRef * pipe->m_area[i], st[EnergyHi * n + i], st[EnergyLo * n + i]);
             st[InsideHeat * n + i] = static_cast<float>(pipe->m_insideHeat[i]);
             st[InsideHeatT * n + i] = static_cast<float>(pipe->m_insideHeatTemperature[i]);
-            st[PackingMass * n + i] = static_cast<float>(pipe->m_packingMass[i]);
+            for (int k = 0; k < Layers; ++k) {
+                const int at = i * Layers + k;
+                split(pipe->m_packingMass[at], st[(PackingMassHi + k) * n + i], st[(PackingMassLo + k) * n + i]);
+                st[(PackingFlow + k) * n + i] = static_cast<float>(pipe->m_packingFlow[at]);
+            }
         }
     }
 
@@ -916,16 +1038,27 @@ int GasPipeBatch::add(const std::vector<GasPipe *> &pipes) {
 }
 
 void GasPipeBatch::launch(const std::vector<char> *active) {
-    m_launched = false;
-    if (m_pipes.empty()) return;
+    bool any = false;
+    for (int i = 0; i < pipeCount(); ++i) {
+        const bool on = active == nullptr || (*active)[i];
+        setInputs(i, 1, on);
+        any |= on;
+    }
+    if (any) start();
+}
+
+void GasPipeBatch::wait() {
+    sync();
+    takeOutputs(0, pipeCount());
+}
+
+void GasPipeBatch::setInputs(int first, int count, bool active) {
     Device &dv = *m_device;
-    const int count = static_cast<int>(m_pipes.size());
-    for (int i = 0; i < count; ++i) {
+    for (int i = first; i < first + count; ++i) {
         const GasPipe *pipe = m_pipes[i];
         In &in = dv.hIn.data[i];
-        in.dt = active == nullptr || (*active)[i] ? static_cast<float>(pipe->m_dt) : 0.0f;
-        if (in.dt == 0) continue;
-        m_launched = true;
+        in.dt = active ? static_cast<float>(pipe->m_dt) : 0.0f;
+        if (!active) continue;
         in.follow = static_cast<float>(pipe->m_wallFollowTime);
         const GasPipe::End *ends[2] = { &pipe->m_start, &pipe->m_end };
         for (int e = 0; e < 2; ++e) {
@@ -939,7 +1072,12 @@ void GasPipeBatch::launch(const std::vector<char> *active) {
             x.enthalpyPerMol = static_cast<float>(end.enthalpyPerMol);
         }
     }
-    if (!m_launched) return;
+}
+
+void GasPipeBatch::start() {
+    if (m_pipes.empty()) return;
+    Device &dv = *m_device;
+    const int count = pipeCount();
     if (!dv.packed) dv.pack();
     check(cudaMemcpyAsync(dv.dIn.data, dv.hIn.data, count * sizeof(In), cudaMemcpyHostToDevice, dv.stream), "inputs");
     stepPipes<<<dv.blockCount, Threads, 0, dv.stream>>>(
@@ -947,15 +1085,19 @@ void GasPipeBatch::launch(const std::vector<char> *active) {
         dv.dIn.data, dv.dOut.data, dv.dBlocks.data, dv.dSegments.data);
     check(cudaGetLastError(), "launch");
     check(cudaMemcpyAsync(dv.hOut.data, dv.dOut.data, count * sizeof(Out), cudaMemcpyDeviceToHost, dv.stream), "outputs");
+    m_launched = true;
 }
 
-void GasPipeBatch::wait() {
+void GasPipeBatch::sync() {
     if (!m_launched) return;
     m_launched = false;
+    check(cudaStreamSynchronize(m_device->stream), "step");
+}
+
+void GasPipeBatch::takeOutputs(int first, int count) {
+    if (m_pipes.empty()) return;
     Device &dv = *m_device;
-    const int count = static_cast<int>(m_pipes.size());
-    check(cudaStreamSynchronize(dv.stream), "step");
-    for (int i = 0; i < count; ++i) {
+    for (int i = first; i < first + count; ++i) {
         if (dv.hIn.data[i].dt == 0) continue;
         GasPipe *pipe = m_pipes[i];
         const Out &o = dv.hOut.data[i];
@@ -965,6 +1107,7 @@ void GasPipeBatch::wait() {
         pipe->m_leftEnergy[1] = o.leftEnergy[1];
         pipe->m_startMass = o.leftMass[0];
         pipe->m_endMass = o.leftMass[1];
+        pipe->m_endDisplaced = o.endDisplaced;
         pipe->m_startMassFlow = o.startMassFlow;
         pipe->m_endMassFlow = o.endMassFlow;
     }
@@ -986,7 +1129,11 @@ void GasPipeBatch::download() {
             pipe->m_energy[i] = static_cast<double>(st[EnergyHi * n + i]) + st[EnergyLo * n + i] + eRef * pipe->m_area[i];
             pipe->m_insideHeat[i] = st[InsideHeat * n + i];
             pipe->m_insideHeatTemperature[i] = st[InsideHeatT * n + i];
-            pipe->m_packingMass[i] = st[PackingMass * n + i];
+            for (int k = 0; k < Layers; ++k) {
+                const int at = i * Layers + k;
+                pipe->m_packingMass[at] = static_cast<double>(st[(PackingMassHi + k) * n + i]) + st[(PackingMassLo + k) * n + i];
+                pipe->m_packingFlow[at] = st[(PackingFlow + k) * n + i];
+            }
         }
         pipe->m_maxSpeed = dv.scalars[p].maxSpeed;
         pipe->m_wallTime = dv.scalars[p].wallTime;
