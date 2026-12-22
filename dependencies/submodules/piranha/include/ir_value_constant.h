@@ -47,8 +47,8 @@ namespace piranha {
         template <typename _T>
         const _T validateData(const _T &data, bool recordErrors = false) { return data; }
 
-        template <>
-        const piranha::native_string validateData<piranha::native_string>(const piranha::native_string &data, bool recordErrors) {
+        // An overload, not a specialization: GCC doesn't take those inside a class.
+        const piranha::native_string validateData(const piranha::native_string &data, bool recordErrors = false) {
             piranha::native_string res;
             piranha::native_string::const_iterator it = data.begin();
             while (it != data.end()) {

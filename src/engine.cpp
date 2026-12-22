@@ -404,6 +404,8 @@ Simulator *Engine::createSimulator(Vehicle *vehicle, Transmission *transmission)
     simulatorParams.systemType = Simulator::SystemType::NsvOptimized;
     simulator->initialize(simulatorParams);
 
+    // Before loading, which sets up delays and the timing chain's whine for this frequency.
+    simulator->setSimulationFrequency(static_cast<int>(getSimulationFrequency()));
     simulator->loadSimulation(this, vehicle, transmission);
     // 80 kHz. The pipes take their own steps where the speed of sound needs them (GasPipe); 8 steps gave
     // the same torque and sound to within a few tenths of a dB, at nearly twice the cost.

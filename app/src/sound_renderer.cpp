@@ -1,0 +1,174 @@
+#include "../include/sound_renderer.h"
+
+#include "../include/wave_file.h"
+
+#include "units.h"
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+
+namespace fs = std::filesystem;
+
+std::vector<int16_t> Recording::mix(const SoundMix &mix) const {
+    std::vector<int16_t> result(exhaust.size());
+    for (size_t i = 0; i < result.size(); ++i) {
+        const float sample = mix.exhaust * exhaust[i] + mix.engineBay * engineBay[i];
+        // Peaks above 3/4 of full scale are rounded off, as the synthesizer does.
+        constexpr float knee = 24576.0f, headroom = 32767.0f - knee;
+        const float a = std::abs(sample);
+        const float y = (a <= knee) ? a : knee + headroom * std::tanh((a - knee) / headroom);
+        result[i] = (int16_t)std::lround(std::copysign(y, sample));
+    }
+
+    return result;
+}
+
+const char *SoundRenderer::getSceneName(Scene scene) {
+    static const char *names[] = { "start", "idle", "revs", "steady", "pull" };
+    return names[(int)scene];
+}
+
+SoundRenderer::~SoundRenderer() {
+    cancel();
+    wait();
+}
+
+void SoundRenderer::wait() {
+    if (m_thread.joinable()) m_thread.join();
+}
+
+void SoundRenderer::start(const Job &job) {
+    if (m_running) return;
+    wait();
+    m_error.clear();
+    m_files.clear();
+    m_progress = 0;
+    m_cancel = false;
+    m_running = true;
+    m_thread = std::thread(&SoundRenderer::run, this, job);
+}
+
+std::string SoundRenderer::getError() const {
+    std::lock_guard<std::mutex> lock(m_lock);
+    return m_error;
+}
+
+std::vector<std::string> SoundRenderer::getFiles() const {
+    std::lock_guard<std::mutex> lock(m_lock);
+    return m_files;
+}
+
+std::vector<std::string> SoundRenderer::write(
+    const Recording &recording, const SoundMix &mix, bool stems, const std::string &folder, const std::string &name)
+{
+    std::error_code error;
+    fs::create_directories(folder, error);
+    const std::string base = (fs::path(folder) / name).string();
+    std::string path = base;
+    for (int i = 2; fs::exists(path + ".wav", error); ++i) path = base + "-" + std::to_string(i);
+
+    std::vector<std::string> files = { path + ".wav" };
+    bool written = wave_file::write(files[0], recording.mix(mix), Recording::SampleRate);
+    if (stems) {
+        files.push_back(path + "-exhaust.wav");
+        files.push_back(path + "-engine-bay.wav");
+        written = written && wave_file::write(files[1], recording.exhaust, Recording::SampleRate)
+            && wave_file::write(files[2], recording.engineBay, Recording::SampleRate);
+    }
+
+    if (!written) files.clear();
+    return files;
+}
+
+void SoundRenderer::run(Job job) {
+    engine_loader::lowerPriority();
+    const auto finish = [this](const std::string &error, const std::vector<std::string> &files) {
+        std::lock_guard<std::mutex> lock(m_lock);
+        m_error = error;
+        m_files = files;
+        m_running = false;
+    };
+
+    const std::unique_ptr<LoadedEngine> loaded = engine_loader::load(job.script, job.scriptPath);
+    if (!loaded->errors.empty()) return finish(loaded->errors, {});
+
+    Engine *engine = loaded->engine;
+    Simulator *simulator = loaded->simulator;
+    Synthesizer::AudioParameters audio = job.useEngineAudio ? engine_loader::defaultAudio(*loaded) : job.audio;
+    engine_loader::applyMix(job.mix, &audio);
+    simulator->synthesizer().setAudioParameters(audio);
+
+    // The engine is warm and its sound under way before the recording starts, but for a cold start.
+    engine->getIgnitionModule()->m_enabled = true;
+    simulator->m_dyno.m_maxTorque = units::torque(10000.0, units::ft_lb);
+    if (job.scene == Scene::Steady || job.scene == Scene::Pull) {
+        engine_loader::warmUp(loaded.get(), job.rpm, job.throttle, 1.0, &m_cancel);
+        simulator->m_dyno.m_enabled = simulator->m_dyno.m_hold = true;
+    }
+    else if (job.scene != Scene::Start) {
+        engine_loader::warmUp(loaded.get(), units::toRpm(0.25 * engine->getRedline()), 0.05, 0.5, &m_cancel);
+    }
+
+    const double settle = (job.scene == Scene::Idle || job.scene == Scene::Revs) ? 3.0 : 0.0;
+    const double liftOff = (job.scene == Scene::Pull && job.liftOff) ? 0.4 * job.seconds : 0.0;
+    const double total = job.seconds + liftOff;
+
+    Recording recording;
+    std::vector<int16_t> rear(Recording::SampleRate), front(Recording::SampleRate);
+    IdleControl idle;
+    StarterControl starter;
+    double t = -settle;
+    while (t < total) {
+        if (m_cancel) return finish("Cancelled", {});
+
+        double throttle = 0;
+        if (job.scene == Scene::Start) {
+            // Half a second of silence, then the starter until it fires, with a little throttle.
+            if (starter.hasStarted()) simulator->m_starterMotor.m_enabled = false;
+            else if (t > 0.5) starter.update(simulator, 1 / 60.0);
+            throttle = starter.hasStarted() ? 0.0 : 0.05;
+        }
+        else if (job.scene == Scene::Revs) {
+            // A blip every two seconds, each held a little longer: 0.15 s, 0.3 s...
+            const double since = std::fmod(t - 1.0, 2.0);
+            const int blip = (int)((t - 1.0) / 2.0);
+            if (t >= 1.0 && since < 0.15 * (1 + blip % 4)) throttle = job.throttle;
+        }
+        else if (job.scene == Scene::Steady) {
+            throttle = job.throttle;
+        }
+        else if (job.scene == Scene::Pull) {
+            const double s = (t < job.seconds) ? t / job.seconds : 1 - (t - job.seconds) / liftOff;
+            simulator->m_dyno.m_rotationSpeed = units::rpm(job.rpm + (job.endRpm - job.rpm) * std::clamp(s, 0.0, 1.0));
+            throttle = (t < job.seconds) ? job.throttle : 0.0;
+        }
+        if (job.idleControl) throttle = idle.update(engine, throttle, 1 / 60.0);
+        engine->setSpeedControl(throttle);
+
+        t += engine_loader::runFrame(simulator);
+        const int n = simulator->synthesizer().readAudioOutput((int)rear.size(), rear.data(), front.data());
+        if (t > 0) {
+            recording.exhaust.insert(recording.exhaust.end(), rear.begin(), rear.begin() + n);
+            recording.engineBay.insert(recording.engineBay.end(), front.begin(), front.begin() + n);
+        }
+        m_progress = (float)std::clamp((t + settle) / (total + settle), 0.0, 1.0);
+    }
+
+    if (!std::isfinite(engine->getSpeed())) return finish("The simulation became unstable", {});
+
+    // The ends are faded, so that they don't click.
+    const size_t fade = std::min<size_t>(Recording::SampleRate / 100, recording.exhaust.size() / 2);
+    for (std::vector<int16_t> *samples : { &recording.exhaust, &recording.engineBay }) {
+        for (size_t i = 0; i < fade; ++i) {
+            const float s = i / (float)fade;
+            (*samples)[i] = (int16_t)((*samples)[i] * s);
+            int16_t &last = (*samples)[samples->size() - 1 - i];
+            last = (int16_t)(last * s);
+        }
+    }
+
+    const std::vector<std::string> files =
+        write(recording, job.mix, job.stems, job.folder, job.name + "-" + getSceneName(job.scene));
+    finish(files.empty() ? "Can't write to " + job.folder : "", files);
+}

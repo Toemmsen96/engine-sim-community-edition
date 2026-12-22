@@ -279,6 +279,8 @@ void WankelEngineSimulator::destroy() {
     m_vehicle = nullptr;
     m_transmission = nullptr;
     m_engine = nullptr;
+
+    Simulator::destroy();
 }
 
 // A rotary has no valves or pistons to knock: its mechanical noise is the combustion knocking the

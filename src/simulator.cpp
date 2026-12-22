@@ -212,6 +212,8 @@ void Simulator::destroy() {
     m_pipeBatch = nullptr;
     delete m_pipeThreads;
     m_pipeThreads = nullptr;
+    delete[] m_dynoTorqueSamples;
+    m_dynoTorqueSamples = nullptr;
 }
 
 void Simulator::startAudioRenderingThread() {
