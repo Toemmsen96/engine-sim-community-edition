@@ -119,6 +119,38 @@ TEST(WaveguidePipeTests, FlowBetweenVolumesKeepsTheMass) {
     EXPECT_NEAR((from.mass() + to.mass() + p.totalMass()) / mass, 1.0, 1e-4);
 }
 
+// A small volume (5 cc, as a cylinder near the top) at 3 bar behind a wide pipe that is open at its far end, in
+// steps of 25 us: in one step the pipe could take more than would bring the volume down to its face. The
+// volume must empty smoothly, not fall below nothing, nor swing about from one step to the next.
+TEST(WaveguidePipeTests, ASmallVolumeEmptiesSmoothlyIntoAWidePipe) {
+    constexpr double Coarse = 25e-6;
+    WaveguidePipe p;
+    initialize(p, { plain(0.3, 0.05) });
+    GasSystem small;
+    small.initialize(3 * Atmosphere, 5e-6, Room);
+    WaveguidePipe::End start;
+    start.type = WaveguidePipe::End::Type::Volume;
+    start.volume = &small;
+    WaveguidePipe::End open;
+    open.type = WaveguidePipe::End::Type::Open;
+    std::vector<double> pressure;
+    for (int k = 0; k < 400; ++k) {
+        p.step(Coarse, start, open);
+        pressure.push_back(small.pressure());
+    }
+    int swings = 0;
+    for (size_t k = 0; k < pressure.size(); ++k) {
+        ASSERT_TRUE(std::isfinite(pressure[k]));
+        EXPECT_GT(pressure[k], 0.5 * Atmosphere);
+        if (k >= 2 && (pressure[k] - pressure[k - 1]) * (pressure[k - 1] - pressure[k - 2]) < 0
+            && std::abs(pressure[k] - pressure[k - 1]) > 1000) {
+            ++swings;
+        }
+    }
+    EXPECT_LE(swings, 2);
+    EXPECT_LT(pressure.back(), 1.3 * Atmosphere);
+}
+
 // An intake runner with a silencer, under the plenum's vacuum, between the plenum and a cylinder that breathes
 // through its valve, for ten seconds: the vacuum must not leak away through the losses, which would make air
 // from nothing. What changes the mass a little is the gas warming, as the piston's work is lost in the valve.

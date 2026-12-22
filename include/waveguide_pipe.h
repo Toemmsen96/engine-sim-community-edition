@@ -176,6 +176,8 @@ class WaveguidePipe {
             // How much the volume's pressure changes for each kg that flows in or out (Pa/kg), as it is
             // squeezed or let expand: 0 for the open air.
             double stiffness = 0;
+            // The volume's place in the bank's m_taken, or -1 for none.
+            int group = -1;
             // Open: the reflection's low-pass.
             float lowPass = 0, lowPassCoefficient = 1;
         };
@@ -183,6 +185,10 @@ class WaveguidePipe {
         // The wave leaving into the pipe from an end, from the wave arriving there; and the mass flow into
         // the pipe (kg/s) and the pressure at the end (Pa, about the outside air's).
         float endWave(EndState &e, const SectionState &s, float arriving, double *flowIn, double *face) const;
+        // The pressure of an end's volume after what the ends worked out before it in this step took from it.
+        double volumePressure(const EndState &e) const;
+        // Counts what an end took from its volume in this step (kg).
+        void take(const EndState &e, double mass);
         // The face's pressure at a restriction into a volume, solved with the wave arriving.
         double orifice(EndState &e, const SectionState &s, double k, float arriving) const;
         // One step's scattering of the waves arriving at every junction and end into those leaving.
@@ -268,6 +274,10 @@ class WaveguideBank {
         // settling would buzz at its rate); and the arriving wave's slow mean, which the moving part is taken
         // about.
         std::vector<float> m_delay, m_targetDelay, m_samplesPerPascal, m_targetSamplesPerPascal, m_steepGlide;
+        // What the pipes have taken from each volume in this step so far (kg): the ends worked out later see
+        // its pressure after that. Its volumes, in the same order.
+        std::vector<double> m_taken;
+        std::vector<const GasSystem *> m_volumes;
         std::vector<float> m_mean;
         // Per line: the loss, its low-passes' coefficient, the share of the highs that passes them and how many
         // there are; their states, MaxLossOrder to a line.

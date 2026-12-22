@@ -44,10 +44,6 @@ namespace {
     // A square channel's laminar friction, as GasPipe has it: the drop in pressure per metre is this times
     // mu u / d^2.
     constexpr double ChannelFriction = 28.5;
-    // The share of what would bring a volume to a pipe's face that may flow between them in one step. With
-    // half, the Audi i5's exhaust runners (50 cc) and their primaries overshot each other at two gas steps
-    // (25 us) and whistled at 2.3 kHz, 24 dB above Euler; a quarter costs at most 1.5% of the torque there.
-    constexpr double VolumeShare = 0.25;
     // The least pressure at a pipe's face (Pa).
     constexpr double MinPressure = 1000;
     // The Fanning friction factor of the walls, as for turbulent flow at a Reynolds number of about 60000.
@@ -272,6 +268,15 @@ void WaveguidePipe::runAlone() {
     m_ownBank->run();
 }
 
+double WaveguidePipe::volumePressure(const EndState &e) const {
+    if (e.group < 0 || m_bank == nullptr) return e.end.pressure;
+    return std::max(e.end.pressure - e.stiffness * m_bank->m_taken[e.group], MinPressure);
+}
+
+void WaveguidePipe::take(const EndState &e, double mass) {
+    if (e.group >= 0 && m_bank != nullptr) m_bank->m_taken[e.group] += mass;
+}
+
 void WaveguidePipe::prepare(double dt, const End &start, const End &end) {
     m_dt = dt;
     m_ends[0].end = start;
@@ -312,14 +317,19 @@ void WaveguidePipe::finish() {
 
 // The face's pressure p where the pipe meets a volume through a restriction of flow constant k: the wave
 // arriving, w, and the one it sends back make p = pa + 2 w + (c / A) m', with m' the mass flow into the pipe,
-// and the nozzle passes m'(p) between the volume and the face. The flow falls as p rises, so there is one
-// root, between the pressure with the restriction shut (pa + 2 w) and the volume's: bracketed there, and found
-// by regula falsi (the Illinois kind) from both ends and the last step's face. Out of the pipe, the gas leaves
-// at the face's pressure and the pipe's temperature; into it, from the volume at rest.
+// and the nozzle passes m'(p) between the volume and the face. The volume's pressure is the one it has at the
+// end of the step, after m' dt has left it, and what the ends worked out before this one took (in the order of
+// the bank's pipes): worked out from the start of the step, a small volume behind a wide pipe overshot the
+// face within the step and back in the next, and whistled (the Audi i5's 50 cc exhaust runners at 25 us, at
+// 2.3 kHz), or emptied below nothing (the LFA's). The flow falls as p rises, so
+// there is one root, between the pressure with the restriction shut (pa + 2 w) and where the volume would
+// meet the face: bracketed there, and found by regula falsi (the Illinois kind) from both ends and the last
+// step's face. Out of the pipe, the gas leaves at the face's pressure and the pipe's temperature; into it,
+// from the volume at rest.
 double WaveguidePipe::orifice(EndState &e, const SectionState &s, double k, float arriving) const {
     const NozzleTable &table = nozzleTable();
     const double M = molarMass();
-    const double pv = e.end.pressure, Tv = e.end.temperature, gv = e.end.gamma;
+    const double pv = volumePressure(e), Tv = e.end.temperature, gv = e.end.gamma;
     const double Tp = s.stepTemperature, gp = GasSystem::heatCapacityRatioAt(Tp);
     const double fromVolume = M * k * pv / std::sqrt(R * Tv), perPipe = M * k / std::sqrt(R * Tp);
     // Gas can't be drawn below nothing: a wave of less than that is reflected from what pressure there is,
@@ -327,19 +337,19 @@ double WaveguidePipe::orifice(EndState &e, const SectionState &s, double k, floa
     // runners at 25 us), and from below it the flow became no number.
     const double shut = std::max(m_ambientPressure + 2.0 * arriving, MinPressure);
     const double Y = s.stepAdmittance;
-    // A small volume behind a wide pipe would empty or fill past the face's pressure within one step, worked
-    // out from its pressure as it was at the start (the LFA's 50 cc exhaust runners behind 1 cm primaries, at
-    // 25 us: its pressure fell to nothing). No more passes in a step than half of what would bring the volume
-    // to the face's pressure, so that several pipes into one volume don't take it past either.
-    const double limit = (e.stiffness > 0) ? VolumeShare / (e.stiffness * m_dt) : 1e30;
+    // How far the volume's pressure falls in the step for each Pa of the face (through m' = Y (p - shut)).
+    const double drop = std::min(e.stiffness * m_dt * Y, 1e12);
     const auto g = [&](double p) {
-        const double nozzle = (pv >= p)
-            ? std::min(fromVolume * table.psi(p / pv, gv), limit * (pv - p))
-            : std::max(-perPipe * p * table.psi(pv / p, gp), limit * (pv - p));
+        const double after = std::max(pv - drop * (p - shut), 0.0);
+        const double nozzle = (after >= p)
+            ? fromVolume * (after / pv) * table.psi(p / after, gv)
+            : -perPipe * p * table.psi(after / p, gp);
         return Y * (p - shut) - nozzle;
     };
 
-    double a = shut, fa = g(shut), b = pv, fb = Y * (pv - shut);
+    // Where the volume, losing or gaining what flows, meets the face.
+    const double meet = (pv + drop * shut) / (1 + drop);
+    double a = shut, fa = g(shut), b = meet, fb = Y * (meet - shut);
     if (fa == 0 || a == b) return shut;
     const double tolerance = 1e-3;
     // The last step's face is close: if it lies between, the bracket closes in from it.
@@ -406,12 +416,16 @@ float WaveguidePipe::endWave(EndState &e, const SectionState &s, float arriving,
     // Straight into a volume, the gas leaving the pipe meets the volume's pressure and loses its speed
     // there (as at GasPipe's end), as fast as the sound in it at most.
     if (end.type == End::Type::Volume) {
-        const double outflow = -s.stepAdmittance * (end.pressure - m_ambientPressure - 2.0 * arriving);
+        // The volume's pressure as at the end of the step, having taken in what flows (see orifice).
+        const double drop = std::min(e.stiffness * m_dt * s.stepAdmittance, 1e12);
+        const double pv = volumePressure(e);
+        const double outflow = -s.stepAdmittance * (pv - m_ambientPressure - 2.0 * arriving) / (1 + drop);
         if (outflow > 0) {
-            const double density = end.pressure * molarMass() / (R * s.stepTemperature);
+            const double after = pv + drop * outflow / s.stepAdmittance;
+            const double density = after * molarMass() / (R * s.stepTemperature);
             const double choked = density * s.c * s.area;
             const double p = (outflow <= choked)
-                ? end.pressure
+                ? after
                 : m_ambientPressure + 2.0 * arriving - choked / s.stepAdmittance;
             *flowIn = -std::min(outflow, choked);
             *face = p - m_ambientPressure;
@@ -447,6 +461,7 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
     double flowIn[2], face[2];
     SectionState &first = m_sections[0], &last = m_sections[n - 1];
     leaving[first.forward] = endWave(m_ends[0], first, arriving[first.backward], &flowIn[0], &face[0]);
+    take(m_ends[0], flowIn[0] * dt);
     for (int i = 0; i + 1 < n; ++i) {
         // Where the width changes, the pressure is the same on both sides and the mass flow passes on:
         // p = 2 (Y1 a + Y2 b) / (Y1 + Y2), with the admittances Y = A / c. (A / (rho c) would keep the volume
@@ -495,6 +510,7 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
         }
     }
     leaving[last.backward] = endWave(m_ends[1], last, arriving[last.forward], &flowIn[1], &face[1]);
+    take(m_ends[1], flowIn[1] * dt);
     if (!std::isfinite(flowIn[0] + flowIn[1]) && !m_reportedFailure) {
         // Once, so that what went wrong can be found: the ends and what the waves brought to them.
         m_reportedFailure = true;
@@ -821,6 +837,18 @@ void WaveguideBank::add(WaveguidePipe *pipe) {
 void WaveguideBank::build(double dt) {
     m_dt = dt;
     const double fs = 1 / dt;
+    // The volumes that the pipes meet: they are known from the step before the first.
+    m_volumes.clear();
+    for (WaveguidePipe *pipe : m_pipes) {
+        for (WaveguidePipe::EndState &e : pipe->m_ends) {
+            e.group = -1;
+            if (e.end.volume == nullptr || e.end.type == WaveguidePipe::End::Type::Open) continue;
+            const auto found = std::find(m_volumes.begin(), m_volumes.end(), e.end.volume);
+            e.group = static_cast<int>(found - m_volumes.begin());
+            if (found == m_volumes.end()) m_volumes.push_back(e.end.volume);
+        }
+    }
+    m_taken.assign(m_volumes.size(), 0.0);
     int lines = 0;
     for (WaveguidePipe *pipe : m_pipes) lines += 2 * pipe->pieceCount();
     for (auto *v : { &m_start, &m_mask, &m_write, &m_lossOrder }) v->assign(lines, 0);
@@ -975,6 +1003,7 @@ void WaveguideBank::run() {
         m_arriving[l] = low + m_lossShelf[l] * (x - low);
     }
 
+    std::fill(m_taken.begin(), m_taken.end(), 0.0);
     for (WaveguidePipe *pipe : m_pipes) pipe->scatter(m_arriving.data(), m_leaving.data());
 
     // Each leaving sample, with its travel time: sooner the more it presses above the line's mean, but by
