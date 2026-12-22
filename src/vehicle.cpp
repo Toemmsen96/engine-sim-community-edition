@@ -44,6 +44,11 @@ double Vehicle::getSpeed() const {
     // E_k = 0.5 * m * v^2
 }
 
+void Vehicle::setSpeed(double speed, bool spinningCw) {
+    const double v_theta = speed * std::sqrt(m_mass / m_rotatingMass->I);
+    m_rotatingMass->v_theta = spinningCw ? -v_theta : v_theta;
+}
+
 double Vehicle::linearForceToVirtualTorque(double force) const {
     const double rotationToKineticRatio =
         std::sqrt(m_rotatingMass->I / m_mass);

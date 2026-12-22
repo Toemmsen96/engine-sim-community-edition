@@ -1,0 +1,324 @@
+#include "../include/engine_loader.h"
+
+#include "../include/engine_document.h"
+#include "../include/wave_file.h"
+
+#include "exhaust_system.h"
+#include "impulse_response.h"
+#include "scripting/include/compiler.h"
+#include "units.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <mutex>
+#include <sys/resource.h>
+#include <unistd.h>
+
+namespace fs = std::filesystem;
+
+namespace {
+    std::string s_dataPath;
+
+    // The compiler keeps its output in a static.
+    std::mutex s_compiler;
+
+    std::string read(const fs::path &path) {
+        std::ifstream file(path, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    }
+
+    // The quoted path in the line of assets/main.mr that imports an engine.
+    bool findEngineImport(const std::string &main, size_t *begin, size_t *end) {
+        *begin = main.find("\"engines/");
+        if (*begin == std::string::npos) return false;
+        *end = main.find('"', *begin + 1);
+        if (*end == std::string::npos) return false;
+        ++*end;
+        return true;
+    }
+
+    // assets/main.mr, but running this engine instead.
+    std::string wrapper(const std::string &enginePath, const std::string &entry) {
+        std::string main = read(fs::path(s_dataPath) / "assets/main.mr");
+        size_t begin, end;
+        if (findEngineImport(main, &begin, &end)) {
+            main.replace(begin, end - begin, "\"" + enginePath + "\"");
+            const size_t call = main.rfind("main()");
+            if (call != std::string::npos) return main.replace(call, 6, entry);
+        }
+
+        return "import \"engine_sim.mr\"\nimport \"themes/default.mr\"\nimport \"" + enginePath
+            + "\"\n\nuse_default_theme()\n" + entry + "\n";
+    }
+
+    // A folder for one compilation's scripts, gone afterwards.
+    struct TemporaryFolder {
+        TemporaryFolder() {
+            static std::atomic<int> count = 0;
+            std::error_code error;
+            path = fs::temp_directory_path(error)
+                / ("engine-sim-" + std::to_string(getpid()) + "-" + std::to_string(count++));
+            fs::create_directories(path, error);
+        }
+        ~TemporaryFolder() {
+            std::error_code error;
+            fs::remove_all(path, error);
+        }
+        fs::path path;
+    };
+
+    Vehicle *defaultVehicle() {
+        Vehicle::Parameters params;
+        params.mass = units::mass(1597, units::kg);
+        params.diffRatio = 3.42;
+        params.tireRadius = units::distance(10, units::inch);
+        params.dragCoefficient = 0.25;
+        params.crossSectionArea = units::distance(6.0, units::foot) * units::distance(6.0, units::foot);
+        params.rollingResistance = 2000.0;
+        Vehicle *vehicle = new Vehicle;
+        vehicle->initialize(params);
+        return vehicle;
+    }
+
+    Transmission *defaultTransmission() {
+        const double gearRatios[] = { 2.97, 2.07, 1.43, 1.00, 0.84, 0.56 };
+        Transmission::Parameters params;
+        params.GearCount = 6;
+        params.GearRatios = gearRatios;
+        params.MaxClutchTorque = units::torque(1000.0, units::ft_lb);
+        Transmission *transmission = new Transmission;
+        transmission->initialize(params);
+        return transmission;
+    }
+}
+
+double IdleControl::update(Engine *engine, double throttle, double dt) {
+    // Below a quarter of that speed it is being started, or it has stopped.
+    const double idle = 0.1 * engine->getRedline();
+    const double speed = engine->getSpeed();
+    if (!engine->getIgnitionModule()->m_enabled || speed < 0.25 * idle || !std::isfinite(speed)) {
+        m_sum = 0;
+        m_lastSpeed = speed;
+        return throttle;
+    }
+
+    // By where its speed is heading, as a light engine drops from idle to a stall in a few tenths of a second.
+    const double ahead = speed + 0.15 * (speed - m_lastSpeed) / dt;
+    m_lastSpeed = speed;
+    const double error = std::min(1.0, 1 - ahead / idle);
+    m_sum = std::clamp(m_sum + 0.3 * error * dt, 0.0, 0.2);
+    return std::max(throttle, std::clamp(m_sum + 0.3 * error, 0.0, 0.4));
+}
+
+void StarterControl::update(Simulator *simulator, double dt) {
+    Engine *engine = simulator->getEngine();
+    const double speed = engine->getSpeed();
+    const double starterSpeed = std::abs(engine->getStarterSpeed());
+    m_stuckTime = (speed < 0.2 * starterSpeed) ? m_stuckTime + dt : 0;
+    if (m_stuckTime > 0.5) simulator->m_starterMotor.m_maxTorque *= 1 + 2 * dt;
+
+    const bool running = speed > std::max(0.07 * engine->getRedline(), 1.3 * starterSpeed);
+    m_runningTime = running ? m_runningTime + dt : 0;
+    simulator->m_starterMotor.m_enabled = !running;
+}
+
+LoadedEngine::~LoadedEngine() {
+    if (simulator != nullptr) {
+        simulator->releaseSimulation();
+        delete simulator;
+    }
+
+    delete vehicle;
+    delete transmission;
+    if (engine != nullptr) {
+        engine->destroy();
+        delete engine;
+    }
+}
+
+bool LoadedEngine::hasPipes() const {
+    for (int i = 0; engine != nullptr && i < engine->getExhaustSystemCount(); ++i) {
+        if (!engine->getExhaustSystem(i)->getMufflerSections().empty()) return true;
+    }
+
+    return false;
+}
+
+const std::string &engine_loader::dataPath() {
+    return s_dataPath;
+}
+
+bool engine_loader::findDataPath(const char *executable) {
+    std::error_code error;
+    std::vector<fs::path> candidates;
+    if (const char *set = getenv("ENGINE_SIM_DATA")) candidates.push_back(set);
+    fs::path folder = fs::read_symlink("/proc/self/exe", error).parent_path();
+    if (error) folder = fs::absolute(executable, error).parent_path();
+    for (int i = 0; i < 4 && !folder.empty(); ++i, folder = folder.parent_path()) candidates.push_back(folder);
+    candidates.push_back(fs::current_path(error));
+#ifdef ENGINE_SIM_SOURCE_DIR
+    candidates.push_back(ENGINE_SIM_SOURCE_DIR);
+#endif
+    for (const fs::path &path : candidates) {
+        if (fs::exists(path / "es/engine_sim.mr", error) && fs::exists(path / "assets/assets.ysce", error)) {
+            s_dataPath = fs::absolute(path, error).lexically_normal().string();
+            return true;
+        }
+    }
+
+    return false;
+}
+
+std::string engine_loader::defaultEngine() {
+    const fs::path assets = fs::path(s_dataPath) / "assets";
+    const std::string main = read(assets / "main.mr");
+    size_t begin, end;
+    if (findEngineImport(main, &begin, &end)) {
+        const fs::path path = assets / main.substr(begin + 1, end - begin - 2);
+        std::error_code error;
+        if (fs::exists(path, error)) return path.string();
+    }
+
+    return (assets / "engines/atg-video-2/01_subaru_ej25_eh.mr").string();
+}
+
+std::unique_ptr<LoadedEngine> engine_loader::load(const std::string &text, const std::string &path) {
+    auto loaded = std::make_unique<LoadedEngine>();
+    const std::string entry = EngineDocument::findEntry(text);
+    if (entry.empty()) {
+        loaded->errors = "There is no engine to run in this script: it needs a \"node main\" that sets one, or a "
+            "node with \"alias output __out: engine\".";
+        return loaded;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(s_compiler);
+        TemporaryFolder folder;
+        // Under its own name, which is how the compiler's errors call it.
+        const fs::path script = folder.path / "engine" / fs::path(path).filename().replace_extension(".mr");
+        const fs::path main = folder.path / "run_engine.mr";
+        std::error_code error;
+        fs::create_directories(script.parent_path(), error);
+        std::ofstream(script, std::ios::binary) << text;
+        std::ofstream(main, std::ios::binary) << wrapper(script.string(), entry);
+
+        es_script::Compiler compiler;
+        compiler.setLogPath("");
+        compiler.initialize();
+        const std::string assets = s_dataPath + "/assets/";
+        compiler.addSearchPath(s_dataPath + "/es/");
+        compiler.addSearchPath(assets);
+        compiler.addSearchPath(fs::absolute(path, error).parent_path().string() + "/");
+
+        es_script::Compiler::Output *output = es_script::Compiler::output();
+        *output = es_script::Compiler::Output();
+        if (compiler.compile(main.string())) {
+            compiler.execute();
+            loaded->engine = output->engine;
+            loaded->vehicle = output->vehicle;
+            loaded->transmission = output->transmission;
+            loaded->settings = output->applicationSettings;
+            *output = es_script::Compiler::Output();
+            if (loaded->engine == nullptr) loaded->errors = "The script ran, but set no engine.";
+        }
+        else {
+            loaded->errors = compiler.getErrors();
+            if (loaded->errors.empty()) loaded->errors = "The script can't be compiled.";
+        }
+        compiler.destroy();
+    }
+
+    if (!loaded->errors.empty()) return loaded;
+    if (loaded->vehicle == nullptr) loaded->vehicle = defaultVehicle();
+    if (loaded->transmission == nullptr) loaded->transmission = defaultTransmission();
+
+    Engine *engine = loaded->engine;
+    if (engine->getCrankshaftCount() == 0 || engine->getExhaustSystemCount() == 0 || engine->getIntakeCount() == 0) {
+        loaded->errors = "The engine needs a crankshaft, an exhaust system and an intake.";
+        return loaded;
+    }
+
+    engine->calculateDisplacement();
+    loaded->simulator = engine->createSimulator(loaded->vehicle, loaded->transmission);
+    loaded->simulator->synthesizer().setAudioParameters(defaultAudio(*loaded));
+
+    for (int i = 0; i < engine->getExhaustSystemCount(); ++i) {
+        const ExhaustSystem *exhaust = engine->getExhaustSystem(i);
+        const ImpulseResponse *response = exhaust->getImpulseResponse();
+        if (!exhaust->getMufflerSections().empty()) continue;   // simulated pipes take its place
+        const std::vector<int16_t> samples = (response != nullptr)
+            ? wave_file::read(response->getFilename())
+            : std::vector<int16_t>();
+        if (!samples.empty()) {
+            loaded->simulator->synthesizer().initializeImpulseResponse(
+                samples.data(), (unsigned int)samples.size(), (float)response->getVolume(), i);
+        }
+        else {
+            loaded->warnings += "Can't read the impulse response "
+                + (response != nullptr ? response->getFilename() : std::string("(none set)")) + "\n";
+        }
+    }
+
+    return loaded;
+}
+
+Synthesizer::AudioParameters engine_loader::defaultAudio(const LoadedEngine &loaded) {
+    Synthesizer::AudioParameters parameters;
+    parameters.inputSampleNoise = static_cast<float>(loaded.engine->getInitialJitter());
+    parameters.airNoise = static_cast<float>(loaded.engine->getInitialNoise());
+    parameters.dF_F_mix = static_cast<float>(loaded.engine->getInitialHighFrequencyGain());
+    // Simulated pipes shape the treble themselves, so all of it that the simulation gets right is let in.
+    if (loaded.hasPipes()) {
+        parameters.inputLowPassCutoff =
+            static_cast<float>(std::clamp(0.4 * loaded.engine->getSimulationFrequency(), 1900.0, 8000.0));
+    }
+
+    return parameters;
+}
+
+void engine_loader::applyMix(const SoundMix &mix, Synthesizer::AudioParameters *parameters) {
+    const Synthesizer::AudioParameters defaults;
+    parameters->levelerMinGain = mix.automaticLevel ? defaults.levelerMinGain : mix.gain;
+    parameters->levelerMaxGain = mix.automaticLevel ? mix.maxGain : mix.gain;
+}
+
+double engine_loader::runFrame(Simulator *simulator) {
+    simulator->startFrame(1 / 60.0);
+    while (simulator->simulateStep()) { /* void */ }
+    simulator->endFrame();
+    if (simulator->simulationSteps() > 0) simulator->synthesizer().renderAudio();
+    return simulator->simulationSteps() * simulator->getTimestep();
+}
+
+void engine_loader::warmUp(
+    LoadedEngine *loaded, double rpm, double throttle, double seconds, const std::atomic<bool> *cancel,
+    double keptSeconds)
+{
+    Engine *engine = loaded->engine;
+    Simulator *simulator = loaded->simulator;
+    // The way the starter would turn it.
+    const double direction = (engine->getStarterSpeed() < 0) ? 1 : -1;
+    for (int i = 0; i < engine->getCrankshaftCount(); ++i) {
+        engine->getCrankshaft(i)->m_body.v_theta = direction * units::rpm(rpm);
+    }
+
+    engine->setSpeedControl(throttle);
+    simulator->m_dyno.m_enabled = simulator->m_dyno.m_hold = true;
+    simulator->m_dyno.m_rotationSpeed = units::rpm(rpm);
+    std::vector<int16_t> heard(44100), front(44100);
+    for (double t = 0; t < seconds && (cancel == nullptr || !*cancel);) {
+        t += runFrame(simulator);
+        if (t > seconds - keptSeconds) continue;
+        simulator->synthesizer().readAudioOutput((int)heard.size(), heard.data(), front.data());
+    }
+    simulator->m_dyno.m_enabled = simulator->m_dyno.m_hold = false;
+}
+
+void engine_loader::lowerPriority() {
+    // On Linux this is the thread's alone, for all that it says process.
+    setpriority(PRIO_PROCESS, 0, 10);
+}

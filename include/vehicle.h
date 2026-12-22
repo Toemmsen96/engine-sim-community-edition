@@ -28,6 +28,8 @@ class Vehicle {
         inline double getDiffRatio() const { return m_diffRatio; }
         inline double getTireRadius() const { return m_tireRadius; }
         double getSpeed() const;
+        // Sets it moving, with the engine turning the way it does.
+        void setSpeed(double speed, bool spinningCw);
         inline double getTravelledDistance() const { return m_travelledDistance; }
         inline void resetTravelledDistance() { m_travelledDistance = 0; }
         double linearForceToVirtualTorque(double force) const;

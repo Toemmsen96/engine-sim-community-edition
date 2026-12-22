@@ -1,9 +1,9 @@
-# Engine Simulator, headless: the engine simulation, its sound synthesis and the script language engine
-# scripts are written in, as one library for a host program to drive. No user interface.
+# Engine Simulator: the engine simulation, its sound synthesis and the script language engine scripts are
+# written in, as one library for a host program to drive, and engine-sim-app, the simulator with its window.
 #
 #   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
 #
-# Needs a C++17 compiler (clang is tested; GCC rejects some of the upstream code), flex and bison. A host adds
+# Needs a C++17 compiler (clang or GCC), flex and bison, and SDL2 and OpenGL for the app. A host adds
 # this folder with add_subdirectory() and links the engine-sim target; engine scripts import the es/ folder.
 cmake_minimum_required(VERSION 3.16)
 project(engine-sim CXX)
@@ -55,6 +55,32 @@ target_compile_definitions(engine-sim PUBLIC ATG_ENGINE_SIM_PIRANHA_ENABLED
 target_compile_options(engine-sim PRIVATE $<$<CXX_COMPILER_ID:Clang,AppleClang,GNU>:-fno-math-errno>)
 find_package(Threads REQUIRED)
 target_link_libraries(engine-sim PUBLIC Threads::Threads)
+
+# The simulator with its window: dashboard, editor and sound renderer. Only when this folder is what is being
+# built, and SDL2 and OpenGL are installed.
+if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    set(ENGINE_SIM_TOP_LEVEL ON)
+else ()
+    set(ENGINE_SIM_TOP_LEVEL OFF)
+endif ()
+option(ENGINE_SIM_BUILD_APP "Build engine-sim-app, the simulator with its window" ${ENGINE_SIM_TOP_LEVEL})
+if (ENGINE_SIM_BUILD_APP)
+    enable_language(C)  # which FindOpenGL needs
+    find_package(SDL2 QUIET)
+    set(OpenGL_GL_PREFERENCE GLVND)
+    find_package(OpenGL QUIET)
+    if (TARGET SDL2::SDL2 AND TARGET OpenGL::GL)
+        file(GLOB APP_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/app/src/*.cpp")
+        file(GLOB IMGUI_SOURCES "${DEPENDENCIES}/imgui/*.cpp" "${DEPENDENCIES}/imgui/backends/*.cpp"
+            "${DEPENDENCIES}/imgui/misc/cpp/*.cpp")
+        add_executable(engine-sim-app ${APP_SOURCES} ${IMGUI_SOURCES})
+        target_include_directories(engine-sim-app PRIVATE "${DEPENDENCIES}/imgui")
+        target_compile_definitions(engine-sim-app PRIVATE ENGINE_SIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+        target_link_libraries(engine-sim-app PRIVATE engine-sim SDL2::SDL2 OpenGL::GL ${CMAKE_DL_LIBS})
+    else ()
+        message(STATUS "SDL2 or OpenGL not found: building without engine-sim-app (install libsdl2-dev and libgl-dev)")
+    endif ()
+endif ()
 
 # Unit tests, when GoogleTest is installed.
 find_package(GTest QUIET)

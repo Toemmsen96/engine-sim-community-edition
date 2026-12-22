@@ -280,6 +280,8 @@ void WankelEngineSimulator::destroy() {
     m_vehicle = nullptr;
     m_transmission = nullptr;
     m_engine = nullptr;
+
+    Simulator::destroy();
 }
 
 namespace {
