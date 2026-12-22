@@ -794,7 +794,10 @@ void WaveguideBank::run() {
         const float *__restrict times = travel + base;
         int k = static_cast<int>(m_readAge[l]) + 1;
         float late0 = k + 1 - times[(write - k) & mask];
-        while (late0 > 0 && k > 0) late0 = k + 1 - times[(write - --k) & mask];
+        while (late0 > 0 && k > 0) {
+            --k;
+            late0 = k + 1 - times[(write - k) & mask];
+        }
         float late1 = k + 2 - times[(write - k - 1) & mask];
         while (late1 <= 0) {
             late0 = late1;
