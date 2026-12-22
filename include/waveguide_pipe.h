@@ -11,8 +11,9 @@ class WaveguideBank;
 // A pipe as two pressure waves in each of its sections, one travelling each way along a delay line (a digital
 // waveguide), one step of the simulation to a sample: the PipeModel::Waveguide in place of GasPipe, at a small
 // part of its cost. Where the width changes, the waves part as the gas's mass flow and pressure must stay
-// continuous. Strong waves outrun weak ones and steepen. A silencer's packing and a catalyst's honeycomb take
-// the highs out of the moving part of each wave, never its steady pressure. At the ends the gas flows through
+// continuous. Strong waves outrun weak ones and steepen. A silencer is cut into short pieces, and at the
+// junctions between them the gas flows into its packing and back, through GasPipe's own layers of fibre. A
+// catalyst's honeycomb takes the highs out of the moving part of each wave, never its steady pressure. At the ends the gas flows through
 // valves, the throttle and the junctions into volumes as nozzles, solved together with the wave arriving there,
 // and the open end reflects the low frequencies and radiates the rest.
 //
@@ -31,6 +32,17 @@ class WaveguidePipe {
         using Kind = GasPipe::Kind;
         using End = GasPipe::End;
 
+        // What a pass along a section takes from the moving part of its waves: `order` one-pole low-passes at
+        // `cutoff` (Hz), of which a share `pass` of the highs gets past all the same. The steady part passes
+        // whole. Between whole orders, the outputs of the poles either side are mixed.
+        struct Loss {
+            double cutoff = 0, pass = 1, order = 0;
+        };
+        // The loss of a section of this kind, as fitted against GasPipe's: only a honeycomb's. A silencer's
+        // packing takes its sound by itself.
+        static Loss lossOf(const Section &section);
+        static constexpr int MaxLossOrder = 6;
+
         struct Parameters {
             std::vector<Section> sections;
             // The gas in it at the start, at rest.
@@ -42,6 +54,10 @@ class WaveguidePipe {
             double outsideHeat = 30.0;
             double ambientPressure = 101325.0;
             double ambientTemperature = 298.15;
+            // For fitting: each section's loss instead of its kind's.
+            std::vector<Loss> losses;
+            // For tests: a silencer's packing left out.
+            bool packing = true;
         };
 
     public:
@@ -59,6 +75,8 @@ class WaveguidePipe {
         // bank's run() moves the waves, and finish() hands what crossed the ends to the volumes.
         void prepare(double dt, const End &start, const End &end);
         void finish();
+        // The step between them for a pipe that no bank steps: on a bank of its own.
+        void runAlone();
 
         // Over the last step, as GasPipe's: the mass that left through each end (kg, out of the pipe is
         // positive), and the outside air pushed away through the end.
@@ -68,13 +86,14 @@ class WaveguidePipe {
         double startMassFlow() const { return m_startMassFlow; }
         double endMassFlow() const { return m_endMassFlow; }
 
-        int sectionCount() const { return static_cast<int>(m_sections.size()); }
+        // The sections as given, not the pieces a silencer is cut into.
+        int sectionCount() const { return static_cast<int>(m_firstPiece.size()); }
         // The pressure (Pa) and the mass flow towards the end (kg/s) at the start of a section, and the
         // pressure where the last one ends, as the waves stand.
         double pressureAt(int section) const;
         double flowAt(int section) const;
         double endPressure() const;
-        double temperature(int section) const { return m_sections[section].temperature; }
+        double temperature(int section) const { return m_sections[m_firstPiece[section]].temperature; }
         // The gas in the pipe (kg), from the waves in it: for tests.
         double totalMass() const;
 
@@ -85,12 +104,17 @@ class WaveguidePipe {
             double length = 0, area = 0;
             Kind kind = Kind::Plain;
             double packing = 0, packingArea = 0;
+            Loss loss;
             double perimeter = 0, diameter = 0;
             // The gas's temperature, the wall's, and the mean of the mass flow through it (kg/s, towards the
             // end), which carries the sound with it and the heat to the walls.
             double temperature = 298.15, wall = 298.15, meanFlow = 0;
             // The speed of sound the delays follow, and the admittance A / c.
             double c = 345, admittance = 0;
+            // The temperature and the admittance as each step uses them, gliding to those set as the gas
+            // settles over the steps until the next time: a jump every few samples would buzz at their rate.
+            double stepTemperature = 298.15, stepAdmittance = 0;
+            double temperatureGlide = 0, admittanceGlide = 0;
             // The mean pressure of its waves (absolute), and (gamma - 1) / gamma, by which its gas warms as
             // they compress it: (p / mean)^kappa, or near enough 1 + kappa (p - mean) / mean.
             double pressure = 101325.0, kappa = 0.2857;
@@ -100,7 +124,34 @@ class WaveguidePipe {
             double flowIn = 0, flowOut = 0, massIn = 0, heatIn = 0;
             // The lines of its forward and its backward wave in the bank.
             int forward = -1, backward = -1;
+            // The packing at the junction after it, in m_liners, or -1.
+            int liner = -1;
         };
+
+        // The packing of a silencer around a junction between two of its pieces: GasPipe's layers, for this
+        // length of pipe, and its links between them by the same trapezoidal rule. The junction itself holds
+        // no gas: its pressure is what the waves bring less what flows into the packing, p = P - Z f.
+        struct LinerState {
+            static constexpr int Layers = GasPipe::PackingLayers;
+            double length = 0;
+            double resistance[Layers] = {}, inertance[Layers] = {}, volume[Layers] = {};
+            // The gas in each layer and flowing into it, per metre of pipe, and the junction's pressure
+            // (absolute) in the last step.
+            double layers[Layers] = {}, flows[Layers] = {};
+            double pressure = 0;
+            // Set as the gas settles: Z (Pa per kg/s per metre), how each layer's pressure rises per kg/m,
+            // each link's keep and gain (see GasPipe::packingFlow), and the system for the new flows,
+            // already eliminated: what each row takes of the one before, its upper entry and 1 / diagonal.
+            double impedance = 0;
+            double slope[Layers] = {}, keep[Layers] = {}, gain[Layers] = {};
+            // The slopes the layers' pressures are read with in each step, gliding to those as the gas warms
+            // (the system for the flows keeps the settled ones: they move it by little).
+            double stepSlope[Layers] = {}, slopeGlide[Layers] = {};
+            double eliminate[Layers] = {}, upper[Layers] = {}, inverse[Layers] = {};
+        };
+        // Steps a liner, P the junction's pressure (absolute) as the waves alone would make it; returns the
+        // mass flow into the packing, per metre.
+        static double linerFlow(LinerState &liner, double P, double dt);
 
         struct EndState {
             End end;
@@ -121,8 +172,21 @@ class WaveguidePipe {
         // The temperatures, the walls and the delays, every few steps.
         void settle(double dt, int steps);
         void reset();
+        // Whether a bank has laid out its lines, at its first step.
+        // The gas its waves and its packing hold, as the samples in flight show it.
+        double waveMass() const;
+        bool isLaidOut() const { return m_bank != nullptr && !m_sections.empty() && m_sections[0].forward >= 0; }
 
+        // Sets each liner's numbers from the gas of the pieces around it.
+        void settleLiners(double dt);
+
+        int pieceCount() const { return static_cast<int>(m_sections.size()); }
+
+        // The pieces, and where each section's first is among them.
         std::vector<SectionState> m_sections;
+        std::vector<int> m_firstPiece;
+        std::vector<LinerState> m_liners;
+        bool m_linersSettled = false;
         EndState m_ends[2];
         double m_ambientPressure = 101325.0, m_ambientTemperature = 298.15;
         double m_initialPressure = 101325.0;
@@ -135,6 +199,10 @@ class WaveguidePipe {
         double m_startMassFlow = 0, m_endMassFlow = 0;
 
         WaveguideBank *m_bank = nullptr;
+        // The gas in the pipe, from what has crossed its ends since it was laid out: the waves are led to
+        // it, so that over time a pipe gives what it took and no more.
+        double m_gas = 0;
+        bool m_gasCounted = false;
         // The bank of step(), of this pipe alone.
         std::unique_ptr<WaveguideBank> m_ownBank;
 };
@@ -158,7 +226,8 @@ class WaveguideBank {
         friend class WaveguidePipe;
 
         void build(double dt);
-        // Adds to every sample of a line, and to what its filters hold.
+        // Raises every sample of a line, and what its filters hold, gliding there over the steps until the
+        // next settle: a step every few samples would buzz at their rate.
         void raise(int line, float by);
 
         std::vector<WaveguidePipe *> m_pipes;
@@ -169,19 +238,33 @@ class WaveguideBank {
         // where it wrote last.
         std::vector<int> m_start, m_mask, m_write;
         std::vector<float> m_buffer;
-        // Per line: its delay in steps now and the one it glides to, the steepening's shift, and how many
-        // steps a pascal of the wave's moving part brings it sooner; and what sets that: the arriving wave
-        // smoothed, and its slow mean.
-        std::vector<float> m_delay, m_targetDelay, m_shift, m_samplesPerPascal, m_maxShift;
-        std::vector<float> m_smoothed, m_mean;
-        // Per line: the loss, two poles of low-pass and the share of the highs that passes them; their state.
-        std::vector<float> m_lossCoefficient, m_lossShelf, m_low1, m_low2;
+        // Beside each sample, in steps, the age at which it arrives at the line's far end: its own travel
+        // time, so that a wave steepens by its own pressure. As a time warp of each sample by its own
+        // pressure, it brings every pulse's gas whole, however its front steepens.
+        std::vector<float> m_travel;
+        // Per line: its delay in steps now and the one it glides to, how many steps a pascal of the wave's
+        // moving part brings it sooner and at most how many; and the arriving wave's slow mean, which the
+        // moving part is taken about.
+        std::vector<float> m_delay, m_targetDelay, m_samplesPerPascal, m_maxShift;
+        std::vector<float> m_mean;
+        // Per line: the loss, its low-passes' coefficient, the share of the highs that passes them and how many
+        // there are; their states, MaxLossOrder to a line.
+        std::vector<float> m_lossCoefficient, m_lossShelf, m_low, m_lossBlend;
+        std::vector<int> m_lossOrder;
         // Per line: the wave arriving at its far end in this step, and the one leaving its near end.
         std::vector<float> m_arriving, m_leaving;
-        // Per line: where it read in the last step, and the gas the read passed over and didn't give (or gave
-        // twice), in steps' worth of pressure, still to give back.
-        std::vector<float> m_lastPosition, m_debt;
-        float m_smoothing = 1, m_meanCoefficient = 1, m_debtRate = 1;
+        // Per line: the age it read at in the last step, the travel time it gave the last sample, and the
+        // gas the read passed over and didn't give (or gave twice), in steps' worth of pressure: the little
+        // that reading between samples misses over a wave, given back slowly.
+        std::vector<float> m_readAge, m_lastTravel, m_debt;
+        // Per line: its steady part, added to every sample as it is read (and taken off as it is written),
+        // and how much it rises each step. The samples hold only the moving part about it, so that as the
+        // delay changes, what enters or leaves the line carries none of the steady pressure: under a
+        // runner's vacuum, it would move gas that never moved.
+        std::vector<float> m_level, m_glide;
+        float m_meanCoefficient = 1, m_debtRate = 1;
+        // How much of the way to its gas's pressure a section's waves are led each time the gas settles.
+        double m_levelRate = 1;
         // How far the smoothed values move towards their target each step, or each time the temperatures are
         // worked out: the open ends' Mach number, the mean flow and the speed of sound.
         double m_machRate = 1, m_flowRate = 1, m_speedRate = 1;

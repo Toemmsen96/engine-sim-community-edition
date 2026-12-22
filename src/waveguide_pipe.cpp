@@ -14,29 +14,37 @@ namespace {
     // change: half a step each step, so that the parts of a wave never overtake each other and a front grows
     // steep without becoming a true shock, which sampled would alias into hiss (as in DuctFilter).
     constexpr float MaxShift = 24.0f, MaxShiftRate = 0.5f;
+    // A silencer is cut into pieces about this long (m), at least 2 and at most MaxPieces.
+    constexpr double LinerSpacing = 0.06;
+    constexpr int MaxPieces = 16;
+    // The longest piece of any other section (m).
+    constexpr double MaxPieceLength = 0.25;
     // The moving part of the wave that sets the shift: smoothed above this, so that the shift follows the pulse
     // and not its hiss, and less its mean below the other. A steady pressure doesn't speed sound up: gas at the
     // same temperature carries it as fast at any pressure, so a runner's vacuum must not slow its waves.
-    constexpr double ShiftCutoffHz = 3000.0, MeanCutoffHz = 10.0;
+    constexpr double MeanCutoffHz = 10.0;
     // How fast a delay glides to where the temperature and the flow put it, in steps per step: the 0.2 % it
     // bends the pitch while it moves is below hearing, and a cold exhaust warms in about half a second.
     constexpr float DelayGlide = 0.002f;
+    // How long the gas a read misses takes to be given back (s).
+    constexpr double DebtTime = 0.05;
     // Where the read moves, it passes over part of a line's gas, or reads part of it twice: kept, and given
     // back over this time (s). What a front passes over its back mostly reads twice; given back this slowly,
     // the two cancel before they could reshape the pulse, and only what they don't, a little, comes back.
-    constexpr double DebtTime = 0.05;
     // The temperatures, walls and delays are worked out again every this many steps.
+    // A section holds A L (Gamma pa + p) / c^2 of gas, p the mean pressure of its waves about the outside
+    // air's pa: the gas law with p / c^2 for what sound compresses. One ratio of heat capacities for all, so
+    // that this is the mass the waves keep, from which a section's pressure follows when its gas warms.
+    constexpr double Gamma = 1.4;
     constexpr int SettleSteps = 16;
+    // How long it takes a pipe's waves to come to the gas it holds, when they stray (s).
+    constexpr double LevelTime = 0.03;
     // The speed of sound and the mean flow the delays follow are smoothed over these times (s): the sound
     // would otherwise be bent by every pulse of hot gas that passes.
     constexpr double SpeedSmoothing = 0.005, FlowSmoothing = 0.02, MachSmoothing = 0.02;
     // The lowest speed of sound a line has room for (m/s), against the mean flow.
     constexpr double SlowestWave = 200.0;
     constexpr double MinTemperature = 200.0, MaxTemperature = 1500.0;
-    // A section holds A L (Gamma pa + p) / c^2 of gas, p the mean pressure of its waves about the outside
-    // air's pa: the gas law with p / c^2 for what sound compresses. One ratio of heat capacities for all, so
-    // that this is the mass the waves keep, from which a section's pressure follows when its gas warms.
-    constexpr double Gamma = 1.4;
     // As GasPipe's walls: the time the walls take to follow the gas, and Colburn's factor, Pr^(-2/3) for air's
     // Prandtl number of 0.7.
     constexpr double WallFollowTime = GasPipe::WallFollowTime;
@@ -87,31 +95,28 @@ namespace {
         return table;
     }
 
-    // The loss of a pass along a section: two poles of low-pass, of which a share of the highs gets past all
-    // the same (where the waves beam past the packing), with a gain of 1 for the steady part. Rough values for
-    // now: they are to be fitted per kind of section against GasPipe.
-    struct Loss {
-        double cutoff, shelf;
-    };
-
-    Loss lossOf(const WaveguidePipe::Section &s) {
-        switch (s.kind) {
-            case GasPipe::Kind::Packed: {
-                const double a = std::clamp(s.packing, 0.0, 1.0);
-                return { 60.0 + 1900.0 * (1 - a) * (1 - a), 0.2 * (1 - a) };
-            }
-            case GasPipe::Kind::Honeycomb:
-                return { 1433.0, 0.17 };
-            default:
-                return { 0.0, 1.0 };
-        }
-    }
-
     int ringSize(double samples) {
         int n = 16;
         while (n < samples) n *= 2;
         return n;
     }
+}
+
+// Fitted against GasPipe's by tools/waveguide_fit.cpp, which sends a pulse through one section between long
+// plain pipes and compares what passes, in third octaves from 100 Hz to 4 kHz: a catalyst of 4.5 inches and
+// 0.3 m at 600 K. A plain pipe needs no loss: its waves match GasPipe's within 0.3 dB to 4 kHz.
+WaveguidePipe::Loss WaveguidePipe::lossOf(const Section &s) {
+    // A longer section takes as much more in decibels: the low-passes' cutoff moves away from 1 kHz, where
+    // that holds, and the share that passes them shrinks.
+    const auto scaled = [&](Loss loss, double fittedLength) {
+        const double times = s.length / fittedLength;
+        loss.cutoff = 1000.0 * std::pow(loss.cutoff / 1000.0, times);
+        loss.pass = std::pow(loss.pass, times);
+        return loss;
+    };
+
+    if (s.kind == Kind::Honeycomb) return scaled({ 339.0, 0.6, 1 }, 0.3);
+    return {};
 }
 
 WaveguidePipe::WaveguidePipe() {
@@ -130,8 +135,16 @@ void WaveguidePipe::initialize(const Parameters &params) {
     m_heatTransfer = params.heatTransfer;
     m_outsideHeat = params.outsideHeat;
     m_sections.clear();
-    for (const Section &s : params.sections) {
+    m_firstPiece.clear();
+    m_liners.clear();
+    m_linersSettled = false;
+    // Each piece's packing, per metre, by the section it was cut from.
+    std::vector<int> cutFrom;
+    for (size_t index = 0; index < params.sections.size(); ++index) {
+        const Section &s = params.sections[index];
         SectionState state;
+        state.loss = (index < params.losses.size()) ? params.losses[index] : lossOf(s);
+        state.loss.order = std::clamp(state.loss.order, 0.0, static_cast<double>(MaxLossOrder));
         state.length = std::max(s.length, 0.01);
         // A honeycomb's channels take only part of its face.
         state.area = (s.kind == Kind::Honeycomb) ? s.area * ChannelOpenShare : s.area;
@@ -147,7 +160,51 @@ void WaveguidePipe::initialize(const Parameters &params) {
         state.c = speedOfSound(params.temperature);
         state.pressure = params.pressure;
         state.admittance = state.area / state.c;
-        m_sections.push_back(state);
+        state.stepTemperature = state.temperature;
+        // A silencer in short pieces, its packing at the junctions between them: short enough that the
+        // sound it takes most of (to 2 kHz) sees it as spread along the pipe. Other sections in pieces no
+        // longer than a strong wave can steepen along, at no more than MaxShiftRate a step.
+        const bool packed = params.packing && s.kind == Kind::Packed && s.packingArea > 0;
+        const double longest = packed ? LinerSpacing : MaxPieceLength;
+        const int pieces = std::clamp(static_cast<int>(std::ceil(state.length / longest)), packed ? 2 : 1, MaxPieces);
+        state.length /= pieces;
+        if (index >= params.losses.size()) {
+            Section piece = s;
+            piece.length = state.length;
+            state.loss = lossOf(piece);
+        }
+        state.stepAdmittance = state.admittance = state.area / state.c;
+        m_firstPiece.push_back(pieceCount());
+        for (int k = 0; k < pieces; ++k) {
+            m_sections.push_back(state);
+            cutFrom.push_back(packed ? static_cast<int>(index) : -1);
+        }
+    }
+
+    // Each piece's packing goes half to the junction before it and half to the one after; at an end of the
+    // pipe, all to the one junction it has.
+    const int n = pieceCount();
+    std::vector<double> linerLength(std::max(n - 1, 0), 0.0);
+    std::vector<int> linerFrom(std::max(n - 1, 0), -1);
+    for (int i = 0; i < n && n > 1; ++i) {
+        if (cutFrom[i] < 0) continue;
+        const int before = (i > 0) ? i - 1 : i, after = (i < n - 1) ? i : i - 1;
+        for (const int junction : { before, after }) {
+            linerLength[junction] += 0.5 * m_sections[i].length;
+            if (linerFrom[junction] < 0) linerFrom[junction] = cutFrom[i];
+        }
+    }
+    for (int j = 0; j + 1 < n; ++j) {
+        if (linerFrom[j] < 0) continue;
+        LinerState liner;
+        liner.length = linerLength[j];
+        GasPipe::packingLayers(params.sections[linerFrom[j]], liner.resistance, liner.inertance, liner.volume);
+        // The packing at the pressure of the gas, and at its temperature.
+        for (int k = 0; k < GasPipe::PackingLayers; ++k) {
+            liner.layers[k] = params.pressure * molarMass() / (R * params.temperature) * liner.volume[k];
+        }
+        m_sections[j].liner = static_cast<int>(m_liners.size());
+        m_liners.push_back(liner);
     }
     m_ends[0] = m_ends[1] = EndState();
     reset();
@@ -161,13 +218,17 @@ void WaveguidePipe::reset() {
 }
 
 void WaveguidePipe::step(double dt, const End &start, const End &end) {
+    prepare(dt, start, end);
+    runAlone();
+    finish();
+}
+
+void WaveguidePipe::runAlone() {
     if (m_ownBank == nullptr) {
         m_ownBank = std::make_unique<WaveguideBank>();
         m_ownBank->add(this);
     }
-    prepare(dt, start, end);
     m_ownBank->run();
-    finish();
 }
 
 void WaveguidePipe::prepare(double dt, const End &start, const End &end) {
@@ -215,10 +276,10 @@ double WaveguidePipe::orifice(EndState &e, const SectionState &s, double k, floa
     const NozzleTable &table = nozzleTable();
     const double M = molarMass();
     const double pv = e.end.pressure, Tv = e.end.temperature, gv = e.end.gamma;
-    const double Tp = s.temperature, gp = GasSystem::heatCapacityRatioAt(Tp);
+    const double Tp = s.stepTemperature, gp = GasSystem::heatCapacityRatioAt(Tp);
     const double fromVolume = M * k * pv / std::sqrt(R * Tv), perPipe = M * k / std::sqrt(R * Tp);
     const double shut = m_ambientPressure + 2.0 * arriving;
-    const double Y = s.admittance;
+    const double Y = s.stepAdmittance;
     const auto g = [&](double p) {
         const double nozzle = (pv >= p) ? fromVolume * table.psi(p / pv, gv) : -perPipe * p * table.psi(pv / p, gp);
         return Y * (p - shut) - nozzle;
@@ -271,23 +332,50 @@ float WaveguidePipe::endWave(EndState &e, const SectionState &s, float arriving,
         e.lowPass += (arriving - e.lowPass) * e.lowPassCoefficient;
         const float mach = static_cast<float>(std::min(e.mach, 0.5));
         const float reflected = -((1 - mach) / (1 + mach)) * e.lowPass;
-        *flowIn = -s.admittance * (arriving - reflected);
+        *flowIn = -s.stepAdmittance * (arriving - reflected);
         *face = arriving + reflected;
         return reflected;
     }
 
-    // Through a restriction into a volume: a valve or the throttle; or into a volume as wide as the pipe.
+    // Straight into a volume, the gas leaving the pipe meets the volume's pressure and loses its speed
+    // there (as at GasPipe's end), as fast as the sound in it at most.
+    if (end.type == End::Type::Volume) {
+        const double outflow = -s.stepAdmittance * (end.pressure - m_ambientPressure - 2.0 * arriving);
+        if (outflow > 0) {
+            const double density = end.pressure * molarMass() / (R * s.stepTemperature);
+            const double choked = density * s.c * s.area;
+            const double p = (outflow <= choked)
+                ? end.pressure
+                : m_ambientPressure + 2.0 * arriving - choked / s.stepAdmittance;
+            *flowIn = -std::min(outflow, choked);
+            *face = p - m_ambientPressure;
+            e.guess = p;
+            return static_cast<float>(p - m_ambientPressure - arriving);
+        }
+    }
+
+    // Through a restriction into a volume: a valve or the throttle; or drawn from a volume as wide as the
+    // pipe, from rest.
     const double wide = s.area / std::sqrt(molarMass());
     const double k = (end.type == End::Type::Volume) ? wide : std::min(end.flowK, wide);
     const double p = orifice(e, s, k, arriving);
-    *flowIn = s.admittance * (p - m_ambientPressure - 2.0 * arriving);
+    *flowIn = s.stepAdmittance * (p - m_ambientPressure - 2.0 * arriving);
     *face = p - m_ambientPressure;
     return static_cast<float>(p - m_ambientPressure - arriving);
 }
 
 void WaveguidePipe::scatter(const float *arriving, float *leaving) {
-    const int n = sectionCount();
+    const int n = pieceCount();
     const double dt = m_dt;
+    if (!m_linersSettled) settleLiners(dt);
+    if (!m_gasCounted) {
+        m_gas = waveMass();
+        m_gasCounted = true;
+    }
+    for (SectionState &s : m_sections) {
+        s.stepTemperature += s.temperatureGlide;
+        s.stepAdmittance += s.admittanceGlide;
+    }
     const double M = molarMass();
 
     double flowIn[2], face[2];
@@ -299,19 +387,32 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
         // flow, which isn't kept where the gas is hotter on one side than on the other.)
         SectionState &l = m_sections[i], &r = m_sections[i + 1];
         const float a = arriving[l.forward], b = arriving[r.backward];
-        const double Yl = l.admittance, Yr = r.admittance;
-        const float p = static_cast<float>(2 * (Yl * a + Yr * b) / (Yl + Yr));
-        leaving[r.forward] = p - b;
-        leaving[l.backward] = p - a;
-        const double flow = Yl * (2.0f * a - p);
-        l.flowOut += flow;
-        r.flowIn += flow;
-        // The gas that crosses, brought from the mean pressure of the one section to that of the other.
-        SectionState &into = (flow > 0) ? r : l;
-        const SectionState &from = (flow > 0) ? l : r;
-        const double moved = std::abs(flow) * dt;
-        into.massIn += moved;
-        into.heatIn += moved * from.temperature * (1 + from.kappa * (into.pressure - from.pressure) / from.pressure);
+        const double Yl = l.stepAdmittance, Yr = r.stepAdmittance;
+        double p = 2 * (Yl * a + Yr * b) / (Yl + Yr);
+        if (l.liner >= 0) {
+            // What flows into the packing in this step lowers the junction's pressure, as much as the
+            // waves can't bring it: solved together with the layers.
+            LinerState &liner = m_liners[l.liner];
+            p -= liner.impedance * linerFlow(liner, m_ambientPressure + p, dt);
+        }
+        const float pf = static_cast<float>(p);
+        leaving[r.forward] = pf - b;
+        leaving[l.backward] = pf - a;
+        // Through the end of the one and the start of the other, towards the pipe's end: the same but for
+        // what went into the packing.
+        const double out = Yl * (2.0f * a - pf), in = -Yr * (2.0f * b - pf);
+        l.flowOut += out;
+        r.flowIn += in;
+        // The gas that crosses, brought from the mean pressure of the one section to that of the other. Gas
+        // back from the packing comes at about the temperature of the pieces around it.
+        if (in > 0) {
+            r.massIn += in * dt;
+            r.heatIn += in * dt * l.temperature * (1 + l.kappa * (r.pressure - l.pressure) / l.pressure);
+        }
+        if (out < 0) {
+            l.massIn -= out * dt;
+            l.heatIn -= out * dt * r.temperature * (1 + r.kappa * (l.pressure - r.pressure) / r.pressure);
+        }
     }
     leaving[last.backward] = endWave(m_ends[1], last, arriving[last.forward], &flowIn[1], &face[1]);
     first.flowIn += flowIn[0];
@@ -330,23 +431,24 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
             m_leftEnergy[i] -= in * m_ends[i].end.enthalpyPerMol / M;
         }
         else {
-            const double T = s.temperature * (1 + s.kappa * (p - s.pressure) / s.pressure);
+            const double T = s.stepTemperature * (1 + s.kappa * (p - s.pressure) / s.pressure);
             m_leftEnergy[i] -= in * (GasSystem::internalEnergyPerMol(T) + R * T) / M;
         }
         m_leftMass[i] -= in;
+        m_gas += in;
     }
     m_startMass -= flowIn[0] * dt;
     m_endMass -= flowIn[1] * dt;
     m_startMassFlow = -flowIn[0];
     m_endMassFlow = -flowIn[1];
     // The outside air pushed away: the gas's volume flow, taken as the outside air's.
-    const double density = m_ambientPressure * M / (R * last.temperature);
+    const double density = m_ambientPressure * M / (R * last.stepTemperature);
     m_endDisplaced = -flowIn[1] * dt * m_ambientDensity / density;
     for (int i = 0; i < 2; ++i) {
         EndState &e = m_ends[i];
         if (e.end.type != End::Type::Open) continue;
         const SectionState &s = (i == 0) ? first : last;
-        const double speed = std::abs(flowIn[i]) / (s.area * m_ambientPressure * M / (R * s.temperature));
+        const double speed = std::abs(flowIn[i]) / (s.area * m_ambientPressure * M / (R * s.stepTemperature));
         e.mach += m_bank->m_machRate * (speed / s.c - e.mach);
     }
 }
@@ -358,7 +460,7 @@ void WaveguidePipe::settle(double dt, int steps) {
     const double interval = dt * steps;
     const double fs = 1 / dt;
     const double M = molarMass();
-    const int n = sectionCount();
+    const int n = pieceCount();
     const double flowAlpha = bank.m_flowRate, speedAlpha = bank.m_speedRate;
     const double follow = std::min(interval / WallFollowTime, 1.0);
 
@@ -405,6 +507,8 @@ void WaveguidePipe::settle(double dt, int steps) {
         if (rise != 0) bank.raise(s.forward, rise), bank.raise(s.backward, rise);
         s.c = c;
         s.admittance = s.area / s.c;
+        s.temperatureGlide = (s.temperature - s.stepTemperature) / steps;
+        s.admittanceGlide = (s.admittance - s.stepAdmittance) / steps;
         // The waves ride on the mean flow: downstream faster, upstream slower.
         const double u = std::clamp(s.meanFlow / (density * s.area), -0.5 * s.c, 0.5 * s.c);
         const double gamma = GasSystem::heatCapacityRatioAt(s.temperature);
@@ -418,45 +522,164 @@ void WaveguidePipe::settle(double dt, int steps) {
             bank.m_samplesPerPascal[line] = static_cast<float>(perPascal);
         }
     }
+    settleLiners(dt);
+
+    // What the pipe holds, by its waves, led to what crossed its ends: all its waves by the same pressure,
+    // slowly, so that no wave's own swing is pushed. Reading between samples, the waves riding on the mean
+    // flow, and their admittance changing as the gas warms each lose or make a little gas; this gives it back.
+    double perPascal = 0;
+    for (const SectionState &s : m_sections) perPascal += s.area * s.length / (s.c * s.c);
+    const float lead = static_cast<float>(0.5 * bank.m_levelRate * (m_gas - waveMass()) / perPascal);
+    for (const SectionState &s : m_sections) bank.raise(s.forward, lead), bank.raise(s.backward, lead);
+}
+
+void WaveguidePipe::settleLiners(double dt) {
+    const double M = molarMass();
+    for (int i = 0; i + 1 < pieceCount(); ++i) {
+        const SectionState &l = m_sections[i], &r = m_sections[i + 1];
+        if (l.liner < 0) continue;
+        LinerState &liner = m_liners[l.liner];
+        // The fibres hold the packing's gas at the gas's mean temperature, as GasPipe's do.
+        const double T = 0.5 * (l.temperature + r.temperature);
+        const double pressure = 0.5 * (l.pressure + r.pressure);
+        const double scale = GasPipe::packingScale(T, pressure * M / (R * T));
+        // p = 2 sum(Y a) / sum(Y) - q / sum(Y), with q the mass flow into the packing, f its length.
+        liner.impedance = liner.length / (l.admittance + r.admittance);
+        if (liner.pressure == 0) liner.pressure = pressure;
+
+        // Node 0 is the junction, node k + 1 layer k; link k joins nodes k and k + 1. A link's new flow is
+        // keep f + gain (its drop before and after the step), and a layer's mass changes by half a step of
+        // what flows in and out, before and after: rows of the new flows, from the drops at the step's end.
+        constexpr int N = LinerState::Layers;
+        const double half = 0.5 * dt;
+        double lower[N], diagonal[N];
+        for (int k = 0; k < N; ++k) {
+            liner.slope[k] = R * T / M / liner.volume[k];
+            if (liner.stepSlope[k] == 0) liner.stepSlope[k] = liner.slope[k];
+            liner.slopeGlide[k] = (liner.slope[k] - liner.stepSlope[k]) * (1.0 / SettleSteps);
+            const double damping = 0.5 * dt * liner.resistance[k] * scale / liner.inertance[k];
+            liner.keep[k] = (1 - damping) / (1 + damping);
+            liner.gain[k] = 0.5 * dt / (liner.inertance[k] * (1 + damping));
+        }
+        for (int k = 0; k < N; ++k) {
+            const double A = liner.gain[k];
+            const double into = liner.slope[k] * half;   // this link's own layer, past it
+            const double before = (k > 0) ? liner.slope[k - 1] * half : 0.0;
+            lower[k] = (k > 0) ? -A * before : 0.0;
+            diagonal[k] = 1 + A * into + ((k > 0) ? A * before : A * liner.impedance);
+            liner.upper[k] = (k < N - 1) ? -A * into : 0.0;
+        }
+        for (int k = 0; k < N; ++k) {
+            liner.eliminate[k] = (k > 0) ? lower[k] * liner.inverse[k - 1] : 0.0;
+            const double d = diagonal[k] - ((k > 0) ? liner.eliminate[k] * liner.upper[k - 1] : 0.0);
+            liner.inverse[k] = 1 / d;
+        }
+    }
+    m_linersSettled = true;
+}
+
+double WaveguidePipe::linerFlow(LinerState &liner, double P, double dt) {
+    constexpr int N = LinerState::Layers;
+    const double half = 0.5 * dt;
+    // The pressures now, and where each layer's would be at the step's end with no new flow (Q).
+    double p[N + 1], Q[N + 1], rhs[N];
+    p[0] = liner.pressure;
+    for (int k = 0; k < N; ++k) {
+        p[k + 1] = liner.stepSlope[k] * liner.layers[k];
+        liner.stepSlope[k] += liner.slopeGlide[k];
+        const double out = (k < N - 1) ? liner.flows[k + 1] : 0.0;
+        Q[k + 1] = liner.stepSlope[k] * (liner.layers[k] + half * (liner.flows[k] - out));
+    }
+    for (int k = 0; k < N; ++k) {
+        const double A = liner.gain[k];
+        const double start = (k == 0) ? P : Q[k];
+        rhs[k] = liner.keep[k] * liner.flows[k] + A * (p[k] - p[k + 1]) + A * (start - Q[k + 1]);
+        if (k > 0) rhs[k] -= liner.eliminate[k] * rhs[k - 1];
+    }
+    double next[N];
+    for (int k = N - 1; k >= 0; --k) {
+        next[k] = (rhs[k] - ((k < N - 1) ? liner.upper[k] * next[k + 1] : 0.0)) * liner.inverse[k];
+    }
+    for (int k = 0; k < N; ++k) {
+        const double out = (k < N - 1) ? liner.flows[k + 1] + next[k + 1] : 0.0;
+        liner.layers[k] += half * (liner.flows[k] + next[k] - out);
+    }
+    for (int k = 0; k < N; ++k) liner.flows[k] = next[k];
+    liner.pressure = P - liner.impedance * next[0];
+    return next[0];
 }
 
 double WaveguidePipe::pressureAt(int section) const {
-    const SectionState &s = m_sections[section];
+    if (!isLaidOut()) return m_initialPressure;
+    const SectionState &s = m_sections[m_firstPiece[section]];
     const WaveguideBank &bank = *m_bank;
-    const auto newest = [&](int line) { return bank.m_buffer[bank.m_start[line] + bank.m_write[line]]; };
+    const auto newest = [&](int line) { return bank.m_buffer[bank.m_start[line] + bank.m_write[line]] + bank.m_level[line]; };
     return m_ambientPressure + bank.m_arriving[s.backward] + newest(s.forward);
 }
 
 double WaveguidePipe::endPressure() const {
+    if (!isLaidOut()) return m_initialPressure;
     const SectionState &s = m_sections.back();
     const WaveguideBank &bank = *m_bank;
-    return m_ambientPressure + bank.m_arriving[s.forward] + bank.m_buffer[bank.m_start[s.backward] + bank.m_write[s.backward]];
+    return m_ambientPressure + bank.m_arriving[s.forward] + bank.m_buffer[bank.m_start[s.backward] + bank.m_write[s.backward]]
+        + bank.m_level[s.backward];
 }
 
 double WaveguidePipe::flowAt(int section) const {
-    const SectionState &s = m_sections[section];
+    if (!isLaidOut()) return 0;
+    const SectionState &s = m_sections[m_firstPiece[section]];
     const WaveguideBank &bank = *m_bank;
-    const auto newest = [&](int line) { return bank.m_buffer[bank.m_start[line] + bank.m_write[line]]; };
+    const auto newest = [&](int line) { return bank.m_buffer[bank.m_start[line] + bank.m_write[line]] + bank.m_level[line]; };
     return s.admittance * (newest(s.forward) - bank.m_arriving[s.backward]);
 }
 
 double WaveguidePipe::totalMass() const {
+    return m_gasCounted ? m_gas : waveMass();
+}
+
+double WaveguidePipe::waveMass() const {
     // The gas at the outside air's pressure in each section (Gamma above), and what the waves in flight along
     // its lines carry: a step's worth of a wave is A / c dt of it, as it crosses an end.
-    const WaveguideBank &bank = *m_bank;
     double mass = 0;
+    if (!isLaidOut()) {
+        // Before the first step: the gas at rest.
+        for (const SectionState &s : m_sections) {
+            mass += s.area * s.length * (Gamma * m_ambientPressure + m_initialPressure - m_ambientPressure) / (s.c * s.c);
+        }
+        for (const LinerState &liner : m_liners) {
+            for (int k = 0; k < GasPipe::PackingLayers; ++k) mass += liner.layers[k] * liner.length;
+        }
+        return mass;
+    }
+    const WaveguideBank &bank = *m_bank;
     for (const SectionState &s : m_sections) {
         mass += s.area * s.length * Gamma * m_ambientPressure / (s.c * s.c);
         for (const int line : { s.forward, s.backward }) {
             const int mask = bank.m_mask[line];
-            const double age = bank.m_delay[line] - bank.m_shift[line];
+            const double age = bank.m_readAge[line] + 1;
             const int whole = static_cast<int>(age);
             // The newest sample is a step old; the read takes part of the one at its age.
             double sum = 0;
             for (int k = 0; k < whole - 1; ++k) sum += bank.m_buffer[bank.m_start[line] + ((bank.m_write[line] - k) & mask)];
             sum += (age - whole + 0.5) * bank.m_buffer[bank.m_start[line] + ((bank.m_write[line] - whole + 1) & mask)];
+            sum += bank.m_level[line] * (age - 0.5);
+            // A low-pass holds (1 - a) / a steps' worth of its level, a its coefficient: what it gives out lags
+            // that far behind what came in. Only the share of the waves that goes through them.
+            const int order = bank.m_lossOrder[line];
+            if (order > 0) {
+                const float a = bank.m_lossCoefficient[line];
+                const float *poles = bank.m_low.data() + line * MaxLossOrder;
+                double held = 0;
+                for (int j = 0; j < order; ++j) held += poles[j] * ((j == order - 1) ? bank.m_lossBlend[line] : 1.0f);
+                sum += (1 - bank.m_lossShelf[line]) * (1 - a) / a * held;
+            }
             mass += s.admittance * m_dt * (sum + bank.m_debt[line]);
         }
+    }
+    for (const LinerState &liner : m_liners) {
+        // The waves give a step's flow into the packing at once; its first layer takes it half a step later.
+        mass += liner.length * 0.5 * m_dt * liner.flows[0];
+        for (int k = 0; k < LinerState::Layers; ++k) mass += liner.layers[k] * liner.length;
     }
     return mass;
 }
@@ -483,11 +706,12 @@ void WaveguideBank::build(double dt) {
     m_dt = dt;
     const double fs = 1 / dt;
     int lines = 0;
-    for (WaveguidePipe *pipe : m_pipes) lines += 2 * pipe->sectionCount();
-    for (auto *v : { &m_start, &m_mask, &m_write }) v->assign(lines, 0);
-    for (auto *v : { &m_delay, &m_targetDelay, &m_shift, &m_samplesPerPascal, &m_maxShift, &m_smoothed, &m_mean,
-                     &m_lossCoefficient, &m_lossShelf, &m_low1, &m_low2, &m_arriving, &m_leaving,
-                     &m_lastPosition, &m_debt }) {
+    for (WaveguidePipe *pipe : m_pipes) lines += 2 * pipe->pieceCount();
+    for (auto *v : { &m_start, &m_mask, &m_write, &m_lossOrder }) v->assign(lines, 0);
+    m_low.assign(static_cast<size_t>(lines) * WaveguidePipe::MaxLossOrder, 0.0f);
+    for (auto *v : { &m_delay, &m_targetDelay, &m_samplesPerPascal, &m_maxShift, &m_mean,
+                     &m_lossCoefficient, &m_lossShelf, &m_lossBlend, &m_arriving, &m_leaving,
+                     &m_readAge, &m_lastTravel, &m_debt, &m_level, &m_glide }) {
         v->assign(lines, 0.0f);
     }
 
@@ -499,27 +723,29 @@ void WaveguideBank::build(double dt) {
             s.flowIn = s.flowOut = 0;
             const double delay = std::max(s.length * fs / s.c, 3.0);
             const int size = ringSize(s.length * fs / SlowestWave + MaxShift + 8);
-            WaveguidePipe::Section section;
-            section.kind = s.kind;
-            section.packing = s.packing;
-            const Loss loss = lossOf(section);
+            const WaveguidePipe::Loss &loss = s.loss;
             const double gamma = GasSystem::heatCapacityRatioAt(s.temperature);
             // Gas at rest: half its pressure in each wave.
             const float rest = static_cast<float>(0.5 * (pipe->m_initialPressure - pipe->m_ambientPressure));
             for (int k = 0; k < 2; ++k, ++line) {
-                m_smoothed[line] = m_mean[line] = m_low1[line] = m_low2[line] = m_arriving[line] = rest;
+                m_mean[line] = m_arriving[line] = rest;
+                for (int j = 0; j < WaveguidePipe::MaxLossOrder; ++j) m_low[line * WaveguidePipe::MaxLossOrder + j] = rest;
                 m_leaving[line] = rest;
                 m_start[line] = total;
                 m_mask[line] = size - 1;
                 total += size;
                 m_delay[line] = m_targetDelay[line] = static_cast<float>(std::min(delay, size - MaxShift - 4.0));
-                m_lastPosition[line] = m_delay[line];
+                m_readAge[line] = m_delay[line] - 1;
+                m_lastTravel[line] = m_delay[line];
                 m_samplesPerPascal[line] = static_cast<float>(
                     s.length * (gamma + 1) / (2 * gamma) * fs / (s.c * pipe->m_ambientPressure));
                 // Never so much sooner that it would arrive before the interpolation has its points.
                 m_maxShift[line] = std::max(std::min(MaxShift, m_delay[line] - 3.0f), 0.0f);
-                m_lossCoefficient[line] = loss.cutoff > 0 ? lowPassCoefficient(loss.cutoff, fs) : 1.0f;
-                m_lossShelf[line] = loss.cutoff > 0 ? static_cast<float>(loss.shelf) : 1.0f;
+                // The poles up to the order rounded up; the last counts for the fraction.
+                m_lossOrder[line] = (loss.cutoff > 0) ? static_cast<int>(std::ceil(loss.order)) : 0;
+                m_lossBlend[line] = static_cast<float>(1 - (std::ceil(loss.order) - loss.order));
+                m_lossCoefficient[line] = (loss.cutoff > 0) ? lowPassCoefficient(loss.cutoff, fs) : 1.0f;
+                m_lossShelf[line] = static_cast<float>(loss.pass);
             }
         }
         for (int i = 0; i < 2; ++i) {
@@ -532,12 +758,14 @@ void WaveguideBank::build(double dt) {
         }
     }
     m_buffer.assign(total, 0.0f);
+    m_travel.assign(total, 0.0f);
     for (int l = 0; l < lines; ++l) {
         std::fill(m_buffer.begin() + m_start[l], m_buffer.begin() + m_start[l] + m_mask[l] + 1, m_leaving[l]);
+        std::fill(m_travel.begin() + m_start[l], m_travel.begin() + m_start[l] + m_mask[l] + 1, m_delay[l]);
     }
-    m_smoothing = lowPassCoefficient(ShiftCutoffHz, fs);
     m_meanCoefficient = lowPassCoefficient(MeanCutoffHz, fs);
     m_debtRate = static_cast<float>(1 - std::exp(-dt / DebtTime));
+    m_levelRate = 1 - std::exp(-dt * SettleSteps / LevelTime);
     m_machRate = 1 - std::exp(-dt / MachSmoothing);
     m_flowRate = 1 - std::exp(-dt * SettleSteps / FlowSmoothing);
     m_speedRate = 1 - std::exp(-dt * SettleSteps / SpeedSmoothing);
@@ -545,13 +773,7 @@ void WaveguideBank::build(double dt) {
 }
 
 void WaveguideBank::raise(int line, float by) {
-    float *__restrict samples = m_buffer.data() + m_start[line];
-    for (int k = 0; k <= m_mask[line]; ++k) samples[k] += by;
-    m_smoothed[line] += by;
-    m_mean[line] += by;
-    m_low1[line] += by;
-    m_low2[line] += by;
-    m_arriving[line] += by;
+    m_glide[line] += by * (1.0f / SettleSteps);
 }
 
 void WaveguideBank::run() {
@@ -560,14 +782,41 @@ void WaveguideBank::run() {
     if (dt != m_dt) build(dt);
     const int lines = static_cast<int>(m_start.size());
 
-    // The wave arriving at the far end of every line: read between its samples (four points of Lagrange's
-    // interpolation), as much sooner as its moving part steepens it, and less what the section takes.
+    // The wave arriving at the far end of every line: the samples whose travel time their age reaches now,
+    // read between them (four points of Lagrange's interpolation), less what the section takes.
     float *__restrict buffer = m_buffer.data();
+    float *__restrict travel = m_travel.data();
     for (int l = 0; l < lines; ++l) {
-        const float position = m_delay[l] - m_shift[l];
+        const int base = m_start[l], mask = m_mask[l], write = m_write[l];
+        // How long ago the sample of that age arrived, in steps: rising with age by half a step to one and a
+        // half, so the one arriving now is found from where the last step read, a step older. (The newest
+        // sample is one step old: age 0.)
+        const float *__restrict times = travel + base;
+        int k = static_cast<int>(m_readAge[l]) + 1;
+        float late0 = k + 1 - times[(write - k) & mask];
+        while (late0 > 0 && k > 0) late0 = k + 1 - times[(write - --k) & mask];
+        float late1 = k + 2 - times[(write - k - 1) & mask];
+        while (late1 <= 0) {
+            late0 = late1;
+            ++k;
+            late1 = k + 2 - times[(write - k - 1) & mask];
+        }
+        const float age = k + late0 / (late0 - late1);
+        // What it passed since the last step: each sample a step wide about its age, from half a step
+        // newer than where it reads now to half a step newer than where it read then.
+        float passed = 0, a = age - 0.5f;
+        const float b = m_readAge[l] + 0.5f;
+        while (a < b) {
+            const int m = static_cast<int>(a + 0.5f);
+            const float edge = std::min(m + 0.5f, b);
+            passed += buffer[base + ((write - m) & mask)] * (edge - a);
+            a = edge;
+        }
+        m_readAge[l] = age;
+
+        const float position = age + 1;
         const int whole = static_cast<int>(position);
         const float t = position - whole;
-        const int base = m_start[l], mask = m_mask[l], write = m_write[l];
         // The newest sample is one step old.
         const float y0 = buffer[base + ((write - whole + 2) & mask)];
         const float y1 = buffer[base + ((write - whole + 1) & mask)];
@@ -575,47 +824,48 @@ void WaveguideBank::run() {
         const float y3 = buffer[base + ((write - whole - 1) & mask)];
         const float c0 = -t * (t - 1) * (t - 2) * (1.0f / 6), c1 = (t + 1) * (t - 1) * (t - 2) * 0.5f;
         const float c2 = -(t + 1) * t * (t - 2) * 0.5f, c3 = (t + 1) * t * (t - 1) * (1.0f / 6);
+        // Every sample in flight rises with the line's level, and what its filters hold with it.
+        const float glide = m_glide[l];
+        const float level = (m_level[l] += glide);
+        m_mean[l] += glide;
+        for (int j = 0; j < m_lossOrder[l]; ++j) m_low[l * WaveguidePipe::MaxLossOrder + j] += glide;
         const float raw = c0 * y0 + c1 * y1 + c2 * y2 + c3 * y3;
-
-        // The gas the read passed since the last step, each sample a step wide about its own time, over the
-        // step either side of where it reads: a sample's worth while it keeps its pace, more or less where it
-        // moves. What it gave instead is owed. (The newest sample is at 0, the read at 1 - position.)
-        float from = 0.5f - m_lastPosition[l], passed = 0;
-        const float to = 1.5f - position;
-        const float sign = (to >= from) ? 1.0f : -1.0f;
-        float a = std::min(from, to);
-        const float b = std::max(from, to);
-        while (a < b) {
-            const int m = static_cast<int>(std::floor(a + 0.5f));
-            const float edge = std::min(m + 0.5f, b);
-            passed += buffer[base + ((write + m) & mask)] * (edge - a);
-            a = edge;
-        }
-        m_debt[l] += sign * passed - raw;
-        m_lastPosition[l] = position;
-        const float x = raw + m_debtRate * m_debt[l];
+        m_debt[l] += passed - raw;
+        const float x = raw + level + m_debtRate * m_debt[l];
         m_debt[l] -= m_debtRate * m_debt[l];
-
-        m_smoothed[l] += (x - m_smoothed[l]) * m_smoothing;
         m_mean[l] += (x - m_mean[l]) * m_meanCoefficient;
-        const float target = std::clamp(m_samplesPerPascal[l] * (m_smoothed[l] - m_mean[l]), -MaxShift, m_maxShift[l]);
-        m_shift[l] += std::clamp(target - m_shift[l], -MaxShiftRate, MaxShiftRate);
         m_delay[l] += std::clamp(m_targetDelay[l] - m_delay[l], -DelayGlide, DelayGlide);
 
-        m_low1[l] += (x - m_low1[l]) * m_lossCoefficient[l];
-        m_low2[l] += (m_low1[l] - m_low2[l]) * m_lossCoefficient[l];
-        m_arriving[l] = m_low2[l] + m_lossShelf[l] * (x - m_low2[l]);
+        float low = x, before = x;
+        float *__restrict poles = m_low.data() + l * WaveguidePipe::MaxLossOrder;
+        for (int j = 0; j < m_lossOrder[l]; ++j) {
+            before = low;
+            poles[j] += (low - poles[j]) * m_lossCoefficient[l];
+            low = poles[j];
+        }
+        low = before + (low - before) * m_lossBlend[l];
+        m_arriving[l] = low + m_lossShelf[l] * (x - low);
     }
 
     for (WaveguidePipe *pipe : m_pipes) pipe->scatter(m_arriving.data(), m_leaving.data());
 
+    // Each leaving sample, with its travel time: sooner the more it presses above the line's mean, but by
+    // no more than half a step from the last one's, so that no front overtakes another.
     for (int l = 0; l < lines; ++l) {
+        const float leaving = m_leaving[l];
+        const float shift = std::clamp(m_samplesPerPascal[l] * (leaving - m_mean[l]), -MaxShift, m_maxShift[l]);
+        const float last = m_lastTravel[l];
+        const float time = std::clamp(m_delay[l] - shift, std::max(last - MaxShiftRate, 3.0f),
+            std::min(last + MaxShiftRate, static_cast<float>(m_mask[l] - 4)));
+        m_lastTravel[l] = time;
         m_write[l] = (m_write[l] + 1) & m_mask[l];
-        buffer[m_start[l] + m_write[l]] = m_leaving[l];
+        buffer[m_start[l] + m_write[l]] = leaving - m_level[l];
+        travel[m_start[l] + m_write[l]] = time;
     }
 
     if (++m_settleCount == SettleSteps) {
         m_settleCount = 0;
+        std::fill(m_glide.begin(), m_glide.end(), 0.0f);
         for (WaveguidePipe *pipe : m_pipes) pipe->settle(dt, SettleSteps);
         for (int l = 0; l < lines; ++l) {
             m_maxShift[l] = std::max(std::min(MaxShift, m_delay[l] - 3.0f), 0.0f);

@@ -158,39 +158,40 @@ TEST(WaveguidePipeTests, ARunnerUnderVacuumKeepsTheMass) {
 }
 
 // A pulse between two closed ends, in a plain pipe, loses nothing but what the reading between samples takes;
-// a silencer's packing takes its moving part but not the steady pressure.
+// a silencer's packing takes its moving part but not the gas it brought, which stays in the pipe.
 TEST(WaveguidePipeTests, APulseLosesOnlyWhatTheSectionsTake) {
     for (const bool packed : { false, true }) {
         WaveguidePipe p;
-        WaveguidePipe::Section middle = plain(0.5, packed ? 0.12 : 0.05);
+        WaveguidePipe::Section middle = plain(0.5, 0.05);
         if (packed) {
+            // A silencer of 5.5 inches around a 2 inch core.
             middle.kind = WaveguidePipe::Kind::Packed;
             middle.packing = 0.5;
-            middle.packingArea = middle.area;
+            middle.packingArea = plain(0.5, 5.5 * 0.0254).area - middle.area;
         }
         initialize(p, { plain(0.5, 0.05), middle, plain(0.5, 0.05) });
-        Pulser pulser{ {}, 300.0, 0.0004 };
-        double first = 0, last = 0;
+        Pulser pulser{ {}, 300.0, 0.0002 };
+        const double before = p.totalMass();
+        double first = 0, last = 0, after = 0;
         const int roundTrip = static_cast<int>(2 * 1.5 / soundSpeed(Room) / Step);
         for (int k = 0; k < 21 * roundTrip; ++k) {
             p.step(Step, pulser.next(), {});
             const double at = std::abs(p.endPressure() - Atmosphere);
             if (k < roundTrip) first = std::max(first, at);
+            if (k == roundTrip) after = p.totalMass();
             if (k >= 20 * roundTrip) last = std::max(last, at);
             ASSERT_TRUE(std::isfinite(at));
         }
         if (!packed) {
-            // Its front steepens a little on the way, which sharpens its peak.
+            // Its front steepens on the way, which sharpens its peak: with nothing to lose at a shock, a little
+            // higher than it started.
             EXPECT_GT(last / first, 0.9);
-            EXPECT_LT(last / first, 1.02);
+            EXPECT_LT(last / first, 1.08);
         }
         else {
             EXPECT_LT(last / first, 0.5);
         }
-        // The steady pressure the pulse left behind (it raised the pipe's mass) is still there: the mean of the
-        // pressure along the pipe, not drained by the losses.
-        double mean = 0;
-        for (int i = 0; i < p.sectionCount(); ++i) mean += p.pressureAt(i) - Atmosphere;
-        EXPECT_GT(mean / p.sectionCount(), 0.0);
+        EXPECT_GT(after - before, 0.0);
+        EXPECT_NEAR((p.totalMass() - before) / (after - before), 1.0, 0.05);
     }
 }
