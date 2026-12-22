@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace {
     constexpr double R = constants::R;
@@ -89,6 +90,9 @@ namespace {
         }
 
         double psi(double r, double g) const {
+            // A ratio that is no number (a pipe gone wrong) passes nothing, rather than reading outside the table.
+            // One below zero, as the search for an end's pressure may try, is choked.
+            if (std::isnan(r)) return 0;
             const double x = std::clamp(r, 0.0, 1.0) * RatioSteps;
             const double y = (std::clamp(g, GammaMin, GammaMax) - GammaMin) * (GammaSteps / (GammaMax - GammaMin));
             const int i = std::min(static_cast<int>(x), RatioSteps - 1), j = std::min(static_cast<int>(y), GammaSteps - 1);
@@ -447,6 +451,16 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
         }
     }
     leaving[last.backward] = endWave(m_ends[1], last, arriving[last.forward], &flowIn[1], &face[1]);
+    if (!std::isfinite(flowIn[0] + flowIn[1]) && !m_reportedFailure) {
+        // Once, so that what went wrong can be found: the ends and what the waves brought to them.
+        m_reportedFailure = true;
+        std::fprintf(stderr,
+            "WaveguidePipe: no number at its ends: flow %g / %g kg/s, waves %g / %g Pa, volumes %g Pa %g K / %g Pa %g K, "
+            "gas %g K / %g K\n",
+            flowIn[0], flowIn[1], arriving[first.backward], arriving[last.forward], m_ends[0].end.pressure,
+            m_ends[0].end.temperature, m_ends[1].end.pressure, m_ends[1].end.temperature, first.temperature,
+            last.temperature);
+    }
     first.flowIn += flowIn[0];
     last.flowOut -= flowIn[1];
 

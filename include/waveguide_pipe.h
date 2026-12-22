@@ -201,6 +201,8 @@ class WaveguidePipe {
         double m_ambientPressure = 101325.0, m_ambientTemperature = 298.15;
         double m_initialPressure = 101325.0;
         double m_ambientDensity = 1.18;
+        // Whether it has written that its ends gave no number (once).
+        bool m_reportedFailure = false;
         double m_heatTransfer = 1.0, m_outsideHeat = 30.0;
         double m_dt = 0;
         // Over the step, the mass and energy that left through each end.
