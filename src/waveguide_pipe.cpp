@@ -295,8 +295,10 @@ void WaveguidePipe::prepare(double dt, const End &start, const End &end) {
         x.temperature = x.volume->temperature();
         x.gamma = x.volume->heatCapacityRatio();
         x.enthalpyPerMol = x.volume->enthalpyPerMol();
-        const double mass = x.volume->mass();
-        e.stiffness = (mass > 0) ? x.gamma * x.pressure / mass : 1e30;
+        // gamma p / m, but from the temperature and the size, which an empty volume has too: from its pressure
+        // and mass, a volume all but emptied had no end of it, and a little gas pushed in made it explode.
+        const double size = x.volume->volume();
+        e.stiffness = (size > 0) ? x.gamma * R * std::max(x.temperature, MinTemperature) / (molarMass() * size) : 0.0;
     }
     reset();
 }
@@ -439,7 +441,10 @@ float WaveguidePipe::endWave(EndState &e, const SectionState &s, float arriving,
     const double wide = s.area / std::sqrt(molarMass());
     const double k = (end.type == End::Type::Volume) ? wide : std::min(end.flowK, wide);
     const double p = orifice(e, s, k, arriving);
-    *flowIn = s.stepAdmittance * (p - m_ambientPressure - 2.0 * arriving);
+    // A rarefaction deeper than nothing (which pressure waves carry, and gas can't) leaves the face at the
+    // least pressure: the flow is what the nozzle passes there, not what the wave would draw. Drawn by the
+    // wave, a 2JZ's cylinder was emptied through its exhaust valve at 3900 rpm, and its gas ran away.
+    *flowIn = s.stepAdmittance * (p - std::max(m_ambientPressure + 2.0 * arriving, MinPressure));
     *face = p - m_ambientPressure;
     return static_cast<float>(p - m_ambientPressure - arriving);
 }
