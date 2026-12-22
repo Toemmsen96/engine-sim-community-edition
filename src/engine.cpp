@@ -423,7 +423,7 @@ Simulator *Engine::createSimulator(Vehicle *vehicle, Transmission *transmission)
     simulator->loadSimulation(this, vehicle, transmission);
     // 80 kHz. The pipes take their own steps where the speed of sound needs them (GasPipe); 8 steps gave
     // the same torque and sound to within a few tenths of a dB, at nearly twice the cost.
-    simulator->setFluidSimulationSteps(4);
+    simulator->setFluidSimulationSteps(m_fluidSteps > 0 ? m_fluidSteps : 4);
 
     return static_cast<Simulator *>(simulator);
 }

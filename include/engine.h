@@ -145,6 +145,12 @@ class Engine : public Part {
         // createSimulator().
         void setPipeModel(PipeModel model);
 
+        // In place of the script's simulation_frequency, and the gas's steps within each step (0: the
+        // simulator's own). Only before createSimulator(): the pipes step at their product.
+        void setSimulationFrequency(double frequency) { m_initialSimulationFrequency = frequency; }
+        void setFluidSteps(int steps) { m_fluidSteps = steps; }
+        int getFluidSteps() const { return m_fluidSteps; }
+
         virtual Simulator *createSimulator(Vehicle *vehicle, Transmission *transmission);
 
     protected:
@@ -182,6 +188,7 @@ class Engine : public Part {
         double m_timingChainTeeth = 0.0;
         double m_accessoryVolume = 1.0;
         PipeModel m_pipeModel = PipeModel::Euler;
+        int m_fluidSteps = 0;
         std::string m_unknownPipeModel;
 
         ExhaustSystem *m_exhaustSystems;
