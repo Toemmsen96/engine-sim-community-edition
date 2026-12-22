@@ -73,6 +73,26 @@ namespace {
         return std::sqrt(GasSystem::heatCapacityRatioAt(T) * R * T / GasPipe::molarMass());
     }
 
+    // The waves are Riemann's invariants, in pascals: x = w+ + w- is 2 rho0 a0 (a - a0) / (gamma - 1) about the
+    // outside air's pressure pa, which is the pressure p - pa where they are small. Gas can't go below nothing,
+    // and waves of either sign carry it by y = a / a0 = 1 + x / (7 pa) (2 gamma / (gamma - 1) = 7, for air's
+    // gamma of 1.4): p = pa y^7, its density against that at pa y^5. The least y is that of MinPressure.
+    constexpr double WaveExponent = 7.0;
+    double ratioOf(double x, double pa) {
+        return std::max(1 + x / (WaveExponent * pa), 0.5172);
+    }
+    double pressureOf(double x, double pa) {
+        const double y = ratioOf(x, pa), y2 = y * y;
+        return pa * y2 * y2 * y2 * y;
+    }
+    double densityRatio(double x, double pa) {
+        const double y = ratioOf(x, pa), y2 = y * y;
+        return y2 * y2 * y;
+    }
+    double invariantOf(double p, double pa) {
+        return WaveExponent * pa * (std::pow(std::max(p, 1000.0) / pa, 1 / WaveExponent) - 1);
+    }
+
     // The nozzle's flow function: a nozzle of flow constant k passes M k p0 psi(r) / sqrt(R T0) kg/s from p0
     // and T0 to r p0 (GasSystem::flowRate), psi^2 = 2 g / (g - 1) (r^(2/g) - r^((g + 1)/g)), the same below the
     // ratio where it chokes. Tabled over r and g, as psi^2, which near r = 1 is close to 2 (1 - r) and so
@@ -185,7 +205,9 @@ void WaveguidePipe::initialize(const Parameters &params) {
         state.fibre = params.wallTemperature;
         state.c = speedOfSound(params.temperature);
         state.pressure = params.pressure;
-        state.admittance = state.area / state.c;
+        state.meanInvariant = invariantOf(params.pressure, params.ambientPressure);
+        state.ratio = ratioOf(state.meanInvariant, params.ambientPressure);
+        state.admittance = state.area * state.ratio / state.c;
         state.stepTemperature = state.temperature;
         // A silencer in short pieces, its packing at the junctions between them: short enough that the
         // sound it takes most of (to 2 kHz) sees it as spread along the pipe. Other sections in pieces no
@@ -204,7 +226,7 @@ void WaveguidePipe::initialize(const Parameters &params) {
             state.loss.order /= pieces;
             state.loss.pass = std::pow(state.loss.pass, 1.0 / pieces);
         }
-        state.stepAdmittance = state.admittance = state.area / state.c;
+        state.stepAdmittance = state.admittance = state.area * state.ratio / state.c;
         m_firstPiece.push_back(pieceCount());
         // A silencer's pieces are of unequal lengths, up to a third longer or shorter than the mean: packing
         // at equal steps would ring where half a wavelength fits between them (about 5.5 kHz in hot gas).
@@ -317,15 +339,15 @@ void WaveguidePipe::finish() {
     }
 }
 
-// The face's pressure p where the pipe meets a volume through a restriction of flow constant k: the wave
-// arriving, w, and the one it sends back make p = pa + 2 w + (c / A) m', with m' the mass flow into the pipe,
-// and the nozzle passes m'(p) between the volume and the face. The volume's pressure is the one it has at the
-// end of the step, after m' dt has left it, and what the ends worked out before this one took (in the order of
-// the bank's pipes): worked out from the start of the step, a small volume behind a wide pipe overshot the
-// face within the step and back in the next, and whistled (the Audi i5's 50 cc exhaust runners at 25 us, at
-// 2.3 kHz), or emptied below nothing (the LFA's). The flow falls as p rises, so
-// there is one root, between the pressure with the restriction shut (pa + 2 w) and where the volume would
-// meet the face: bracketed there, and found by regula falsi (the Illinois kind) from both ends and the last
+// The face where the pipe meets a volume through a restriction of flow constant k, as x (see invariantOf):
+// the wave arriving, w, and the one it sends back, x - w, make the mass flow into the pipe Y r (x - 2 w), r
+// the density at the face against the reference's, and the nozzle passes m'(p(x)) between the volume and the
+// face. The volume's pressure is the one it has at the end of the step, after m' dt has left it, and what the
+// ends worked out before this one took (in the order of the bank's pipes): worked out from the start of the
+// step, a small volume behind a wide pipe overshot the face within the step and back in the next, and
+// whistled (the Audi i5's 50 cc exhaust runners at 25 us, at 2.3 kHz), or emptied below nothing (the LFA's).
+// The flow falls as x rises, so there is one root, between x with the restriction shut (2 w) and the
+// volume's own: bracketed there, and found by regula falsi (the Illinois kind) from both ends and the last
 // step's face. Out of the pipe, the gas leaves at the face's pressure and the pipe's temperature; into it,
 // from the volume at rest.
 double WaveguidePipe::orifice(EndState &e, const SectionState &s, double k, float arriving) const {
@@ -333,26 +355,31 @@ double WaveguidePipe::orifice(EndState &e, const SectionState &s, double k, floa
     const double M = molarMass();
     const double pv = volumePressure(e), Tv = e.end.temperature, gv = e.end.gamma;
     const double Tp = s.stepTemperature, gp = GasSystem::heatCapacityRatioAt(Tp);
-    const double fromVolume = M * k * pv / std::sqrt(R * Tv), perPipe = M * k / std::sqrt(R * Tp);
-    // Gas can't be drawn below nothing: a wave of less than that is reflected from what pressure there is,
-    // as from a wall. Only a step too coarse for a small volume behind a valve gets there (the LFA's intake
-    // runners at 25 us), and from below it the flow became no number.
-    const double shut = std::max(m_ambientPressure + 2.0 * arriving, MinPressure);
-    const double Y = s.stepAdmittance;
-    // How far the volume's pressure falls in the step for each Pa of the face (through m' = Y (p - shut)).
-    const double drop = std::min(e.stiffness * m_dt * Y, 1e12);
-    const auto g = [&](double p) {
-        const double after = std::max(pv - drop * (p - shut), 0.0);
-        const double nozzle = (after >= p)
-            ? fromVolume * (after / pv) * table.psi(p / after, gv)
-            : -perPipe * p * table.psi(after / p, gp);
-        return Y * (p - shut) - nozzle;
+    const double fromVolume = M * k / std::sqrt(R * Tv), perPipe = M * k / std::sqrt(R * Tp);
+    const double shut = 2.0 * arriving;
+    const double Y = s.stepAdmittance, pa = m_ambientPressure;
+    const double soften = e.stiffness * m_dt;
+    const auto flowOf = [&](double x) { return Y * densityRatio(x, pa) * (x - shut); };
+    // Out of the pipe, the gas comes to the restriction with its speed: from p + rho u^2 / 2 at the face. From
+    // p alone, an intake runner's charge lost its speed at the valve, and the engines breathed less than with
+    // the Euler pipes, more so the faster they ran (the F20C at 8100 rpm 15% less torque, 9% with it).
+    const double perDensity = M / (R * Tp);
+    const auto g = [&](double x) {
+        const double flow = flowOf(x);
+        const double p = pressureOf(x, pa);
+        const double after = std::max(pv - soften * flow, 0.0);
+        if (after >= p) return flow - fromVolume * after * table.psi(p / after, gv);
+        const double density = p * perDensity;
+        const double u = flow / (density * s.area);
+        const double total = p + 0.5 * density * u * u;
+        return flow + perPipe * total * table.psi(std::min(after / total, 1.0), gp);
     };
 
-    // Where the volume, losing or gaining what flows, meets the face.
-    const double meet = (pv + drop * shut) / (1 + drop);
-    double a = shut, fa = g(shut), b = meet, fb = Y * (meet - shut);
+    const double volume = invariantOf(pv, pa);
+    double a = shut, fa = g(shut), b = volume, fb = g(volume);
     if (fa == 0 || a == b) return shut;
+    if (fb == 0) return volume;
+    if ((fa < 0) == (fb < 0)) return (std::abs(fa) < std::abs(fb)) ? a : b;
     const double tolerance = 1e-3;
     // The last step's face is close: if it lies between, the bracket closes in from it.
     if ((e.guess - a) * (e.guess - b) < 0) {
@@ -362,34 +389,35 @@ double WaveguidePipe::orifice(EndState &e, const SectionState &s, double k, floa
         else { b = e.guess; fb = fg; }
     }
     int side = 0;
-    double p = 0.5 * (a + b);
+    double x = 0.5 * (a + b);
     for (int i = 0; i < 40 && std::abs(b - a) > tolerance; ++i) {
-        p = (a * fb - b * fa) / (fb - fa);
-        const double fp = g(p);
-        if (fp == 0) break;
-        if ((fp < 0) == (fa < 0)) {
-            a = p;
-            fa = fp;
+        x = (a * fb - b * fa) / (fb - fa);
+        const double fx = g(x);
+        if (fx == 0) break;
+        if ((fx < 0) == (fa < 0)) {
+            a = x;
+            fa = fx;
             if (side == -1) fb *= 0.5;
             side = -1;
         }
         else {
-            b = p;
-            fb = fp;
+            b = x;
+            fb = fx;
             if (side == 1) fa *= 0.5;
             side = 1;
         }
     }
-    e.guess = p;
-    return p;
+    e.guess = x;
+    return x;
 }
 
 float WaveguidePipe::endWave(EndState &e, const SectionState &s, float arriving, double *flowIn, double *face) const {
     const End &end = e.end;
+    const double pa = m_ambientPressure;
     if (end.type == End::Type::Closed || (end.type == End::Type::Orifice && end.flowK <= 0)) {
         *flowIn = 0;
-        *face = 2.0 * arriving;
-        e.guess = m_ambientPressure + 2.0 * arriving;
+        *face = pressureOf(2.0 * arriving, pa) - pa;
+        e.guess = 2.0 * arriving;
         return arriving;
     }
 
@@ -402,37 +430,43 @@ float WaveguidePipe::endWave(EndState &e, const SectionState &s, float arriving,
         const double w = e.lowPass;
         double x = 2 * w;
         if (w < 0) {
-            const double impedance = m_ambientPressure * molarMass() / (R * s.stepTemperature) * s.c;
+            const double impedance = pa * molarMass() / (R * s.stepTemperature) * s.c;
             const double scale = impedance * impedance / m_ambientDensity;
             // Drawn in from rest, the air reaches the speed of sound at the mouth at most: the root of
             // 2 cp T0 (gamma - 1) / (gamma + 1), as at GasPipe's end, with air's gamma of 1.4.
-            const double choked = impedance * std::sqrt(Gamma * 2 / (Gamma + 1) * m_ambientPressure / m_ambientDensity);
+            const double choked = impedance * std::sqrt(Gamma * 2 / (Gamma + 1) * pa / m_ambientDensity);
             x = std::max(scale * (1 - std::sqrt(1 - 4 * w / scale)), -choked);
         }
         const float reflected = static_cast<float>(2 * w - x - w);
-        *flowIn = -s.stepAdmittance * (arriving - reflected);
-        *face = arriving + reflected;
+        const double at = static_cast<double>(arriving) + reflected;
+        *flowIn = -s.stepAdmittance * densityRatio(at, pa) * (arriving - reflected);
+        *face = pressureOf(at, pa) - pa;
         return reflected;
     }
 
     // Straight into a volume, the gas leaving the pipe meets the volume's pressure and loses its speed
     // there (as at GasPipe's end), as fast as the sound in it at most.
     if (end.type == End::Type::Volume) {
-        // The volume's pressure as at the end of the step, having taken in what flows (see orifice).
-        const double drop = std::min(e.stiffness * m_dt * s.stepAdmittance, 1e12);
         const double pv = volumePressure(e);
-        const double outflow = -s.stepAdmittance * (pv - m_ambientPressure - 2.0 * arriving) / (1 + drop);
-        if (outflow > 0) {
-            const double after = pv + drop * outflow / s.stepAdmittance;
-            const double density = after * molarMass() / (R * s.stepTemperature);
+        const double volume = invariantOf(pv, pa);
+        if (2.0 * arriving > volume) {
+            // The volume's pressure as at the end of the step, having taken in what flows (see orifice): it
+            // rises by the stiffness times the mass, and its x by that over dp/dx = y^6.
+            const double r = densityRatio(volume, pa);
+            const double y = ratioOf(volume, pa);
+            const double soften = e.stiffness * m_dt * s.stepAdmittance * r / (y * y * y * y * y * y);
+            double outflow = s.stepAdmittance * r * (2.0 * arriving - volume) / (1 + soften);
+            double x = volume + soften * outflow / (s.stepAdmittance * r);
+            const double density = pressureOf(x, pa) * molarMass() / (R * s.stepTemperature);
             const double choked = density * s.c * s.area;
-            const double p = (outflow <= choked)
-                ? after
-                : m_ambientPressure + 2.0 * arriving - choked / s.stepAdmittance;
-            *flowIn = -std::min(outflow, choked);
-            *face = p - m_ambientPressure;
-            e.guess = p;
-            return static_cast<float>(p - m_ambientPressure - arriving);
+            if (outflow > choked) {
+                outflow = choked;
+                x = 2.0 * arriving - choked / (s.stepAdmittance * r);
+            }
+            *flowIn = -outflow;
+            *face = pressureOf(x, pa) - pa;
+            e.guess = x;
+            return static_cast<float>(x - arriving);
         }
     }
 
@@ -440,13 +474,10 @@ float WaveguidePipe::endWave(EndState &e, const SectionState &s, float arriving,
     // pipe, from rest.
     const double wide = s.area / std::sqrt(molarMass());
     const double k = (end.type == End::Type::Volume) ? wide : std::min(end.flowK, wide);
-    const double p = orifice(e, s, k, arriving);
-    // A rarefaction deeper than nothing (which pressure waves carry, and gas can't) leaves the face at the
-    // least pressure: the flow is what the nozzle passes there, not what the wave would draw. Drawn by the
-    // wave, a 2JZ's cylinder was emptied through its exhaust valve at 3900 rpm, and its gas ran away.
-    *flowIn = s.stepAdmittance * (p - std::max(m_ambientPressure + 2.0 * arriving, MinPressure));
-    *face = p - m_ambientPressure;
-    return static_cast<float>(p - m_ambientPressure - arriving);
+    const double x = orifice(e, s, k, arriving);
+    *flowIn = s.stepAdmittance * densityRatio(x, pa) * (x - 2.0 * arriving);
+    *face = pressureOf(x, pa) - pa;
+    return static_cast<float>(x - arriving);
 }
 
 void WaveguidePipe::scatter(const float *arriving, float *leaving) {
@@ -480,14 +511,15 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
             // What flows into the packing in this step lowers the junction's pressure, as much as the
             // waves can't bring it: solved together with the layers.
             LinerState &liner = m_liners[l.liner];
-            p -= liner.impedance * linerFlow(liner, m_ambientPressure + p, dt);
+            p -= liner.impedance * linerFlow(liner, pressureOf(p, m_ambientPressure), dt);
             const float pf = static_cast<float>(p);
             leaving[r.forward] = pf - b;
             leaving[l.backward] = pf - a;
             // Through the end of the one and the start of the other, towards the pipe's end: the same but for
             // what went into the packing.
-            out = Yl * (2.0f * a - pf);
-            in = -Yr * (2.0f * b - pf);
+            const double density = densityRatio(p, m_ambientPressure);
+            out = density * Yl * (2.0f * a - pf);
+            in = -density * Yr * (2.0f * b - pf);
         }
         else {
             // The mass flow q through it makes the faces' pressures 2 a - q / Yl and 2 b + q / Yr, which differ
@@ -499,7 +531,8 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
             const double q = 2 * d / (sum + std::sqrt(sum * sum + 4 * k * std::abs(d)));
             leaving[l.backward] = static_cast<float>(a - q / Yl);
             leaving[r.forward] = static_cast<float>(b + q / Yr);
-            out = in = q;
+            // The invariants pass on as small waves do; the mass with the gas as dense as at the face.
+            out = in = q * densityRatio(2 * a - q / Yl, m_ambientPressure);
         }
         l.flowOut += out;
         r.flowIn += in;
@@ -607,19 +640,25 @@ void WaveguidePipe::settle(double dt, int steps) {
         // Gas that warms in its section presses harder, and keeps its mass: the waves rise with c^2 (which
         // makes it the pressure the enthalpy that flowed in brings, (Gamma - 1) h dm / V).
         const double c = s.c + speedAlpha * (speedOfSound(s.temperature) - s.c);
+        s.meanInvariant = bank.m_mean[s.forward] + bank.m_mean[s.backward];
+        s.ratio = ratioOf(s.meanInvariant, m_ambientPressure);
+        const double y6 = s.ratio * s.ratio * s.ratio * s.ratio * s.ratio * s.ratio;
+        // The rise in pressure, in x: over dp/dx = y^6.
         const float rise = static_cast<float>(
-            0.5 * (Gamma * m_ambientPressure + bank.m_mean[s.forward] + bank.m_mean[s.backward]) * ((c * c) / (s.c * s.c) - 1));
+            0.5 * (Gamma * m_ambientPressure + pressureOf(s.meanInvariant, m_ambientPressure) - m_ambientPressure)
+            * ((c * c) / (s.c * s.c) - 1) / y6);
         if (rise != 0) bank.raise(s.forward, rise), bank.raise(s.backward, rise);
         s.c = c;
-        s.admittance = s.area / s.c;
+        s.admittance = s.area * s.ratio / s.c;
         s.temperatureGlide = (s.temperature - s.stepTemperature) / steps;
         s.admittanceGlide = (s.admittance - s.stepAdmittance) / steps;
         // The waves ride on the mean flow: downstream faster, upstream slower.
         const double u = std::clamp(s.meanFlow / (density * s.area), -0.5 * s.c, 0.5 * s.c);
         const double gamma = GasSystem::heatCapacityRatioAt(s.temperature);
-        s.pressure = std::max(m_ambientPressure + bank.m_mean[s.forward] + bank.m_mean[s.backward], 1000.0);
+        s.pressure = std::max(pressureOf(s.meanInvariant, m_ambientPressure), 1000.0);
         s.kappa = (gamma - 1) / gamma;
-        const double perPascal = s.length * (gamma + 1) / (2 * gamma) * fs / (s.c * m_ambientPressure);
+        // A wave of x travels (gamma + 1) / (2 gamma) x / pa faster than the gas's sound at pa, a0 = c / y.
+        const double perPascal = s.length * (gamma + 1) / (2 * gamma) * fs / (s.c * s.ratio * m_ambientPressure);
         for (const int line : { s.forward, s.backward }) {
             const double speed = (line == s.forward) ? s.c + u : s.c - u;
             const double room = bank.m_mask[line] + 1 - MaxShift - 4;
@@ -664,7 +703,10 @@ void WaveguidePipe::settle(double dt, int steps) {
     // slowly, so that no wave's own swing is pushed. Reading between samples, the waves riding on the mean
     // flow, and their admittance changing as the gas warms each lose or make a little gas; this gives it back.
     double perPascal = 0;
-    for (const SectionState &s : m_sections) perPascal += s.area * s.length / (s.c * s.c);
+    for (const SectionState &s : m_sections) {
+        const double y2 = s.ratio * s.ratio;
+        perPascal += s.area * s.length * y2 * y2 * y2 / (s.c * s.c);
+    }
     const float lead = static_cast<float>(0.5 * bank.m_levelRate * (m_gas - waveMass()) / perPascal);
     for (const SectionState &s : m_sections) bank.raise(s.forward, lead), bank.raise(s.backward, lead);
 }
@@ -750,15 +792,15 @@ double WaveguidePipe::pressureAt(int section) const {
     const SectionState &s = m_sections[m_firstPiece[section]];
     const WaveguideBank &bank = *m_bank;
     const auto newest = [&](int line) { return bank.m_buffer[bank.m_start[line] + bank.m_write[line]] + bank.m_level[line]; };
-    return m_ambientPressure + bank.m_arriving[s.backward] + newest(s.forward);
+    return pressureOf(bank.m_arriving[s.backward] + newest(s.forward), m_ambientPressure);
 }
 
 double WaveguidePipe::endPressure() const {
     if (!isLaidOut()) return m_initialPressure;
     const SectionState &s = m_sections.back();
     const WaveguideBank &bank = *m_bank;
-    return m_ambientPressure + bank.m_arriving[s.forward] + bank.m_buffer[bank.m_start[s.backward] + bank.m_write[s.backward]]
-        + bank.m_level[s.backward];
+    return pressureOf(bank.m_arriving[s.forward] + bank.m_buffer[bank.m_start[s.backward] + bank.m_write[s.backward]]
+        + bank.m_level[s.backward], m_ambientPressure);
 }
 
 double WaveguidePipe::flowAt(int section) const {
@@ -766,7 +808,8 @@ double WaveguidePipe::flowAt(int section) const {
     const SectionState &s = m_sections[m_firstPiece[section]];
     const WaveguideBank &bank = *m_bank;
     const auto newest = [&](int line) { return bank.m_buffer[bank.m_start[line] + bank.m_write[line]] + bank.m_level[line]; };
-    return s.admittance * (newest(s.forward) - bank.m_arriving[s.backward]);
+    const double x = newest(s.forward) + bank.m_arriving[s.backward];
+    return s.admittance * densityRatio(x, m_ambientPressure) * (newest(s.forward) - bank.m_arriving[s.backward]);
 }
 
 double WaveguidePipe::totalMass() const {
@@ -779,9 +822,7 @@ double WaveguidePipe::waveMass() const {
     double mass = 0;
     if (!isLaidOut()) {
         // Before the first step: the gas at rest.
-        for (const SectionState &s : m_sections) {
-            mass += s.area * s.length * (Gamma * m_ambientPressure + m_initialPressure - m_ambientPressure) / (s.c * s.c);
-        }
+        for (const SectionState &s : m_sections) mass += s.area * s.length * Gamma * m_initialPressure / (s.c * s.c);
         for (const LinerState &liner : m_liners) {
             for (int k = 0; k < GasPipe::PackingLayers; ++k) mass += liner.layers[k] * liner.length;
         }
@@ -789,7 +830,11 @@ double WaveguidePipe::waveMass() const {
     }
     const WaveguideBank &bank = *m_bank;
     for (const SectionState &s : m_sections) {
-        mass += s.area * s.length * Gamma * m_ambientPressure / (s.c * s.c);
+        // The gas at the mean of the invariants, A L Gamma p / c^2, and what they carry about that: A L / c^2
+        // dp/dx their sum along it, dp/dx = y^6 (the gas law, linear about the mean).
+        const double y = s.ratio, y2 = y * y, y5 = y2 * y2 * y;
+        mass += s.area * s.length * (Gamma * pressureOf(s.meanInvariant, m_ambientPressure) - y5 * y * s.meanInvariant)
+            / (s.c * s.c);
         for (const int line : { s.forward, s.backward }) {
             const int mask = bank.m_mask[line];
             const double age = bank.m_readAge[line] + 1;
@@ -810,7 +855,7 @@ double WaveguidePipe::waveMass() const {
                 for (int j = 0; j < order; ++j) held += poles[j] * ((j == order - 1) ? bank.m_lossBlend[line] : 1.0f);
                 sum += (1 - bank.m_lossShelf[line]) * (1 - a) / a * held;
             }
-            mass += s.admittance * m_dt * (sum + bank.m_debt[line]);
+            mass += y5 * s.admittance * m_dt * (sum + bank.m_debt[line]);
         }
     }
     for (const LinerState &liner : m_liners) {
@@ -884,7 +929,7 @@ void WaveguideBank::build(double dt) {
                     : WaveguidePipe::jumpLoss(s.area, pipe->m_sections[i - 1].area, s.c) };
             const double gamma = GasSystem::heatCapacityRatioAt(s.temperature);
             // Gas at rest: half its pressure in each wave.
-            const float rest = static_cast<float>(0.5 * (pipe->m_initialPressure - pipe->m_ambientPressure));
+            const float rest = static_cast<float>(0.5 * invariantOf(pipe->m_initialPressure, pipe->m_ambientPressure));
             for (int k = 0; k < 2; ++k, ++line) {
                 const WaveguidePipe::Loss &loss = losses[k];
                 m_mean[line] = m_arriving[line] = rest;
@@ -897,7 +942,7 @@ void WaveguideBank::build(double dt) {
                 m_readAge[line] = m_delay[line] - 1;
                 m_lastTravel[line] = m_delay[line];
                 m_samplesPerPascal[line] = m_targetSamplesPerPascal[line] = static_cast<float>(
-                    s.length * (gamma + 1) / (2 * gamma) * fs / (s.c * pipe->m_ambientPressure));
+                    s.length * (gamma + 1) / (2 * gamma) * fs / (s.c * s.ratio * pipe->m_ambientPressure));
                 // The poles up to the order rounded up; the last counts for the fraction.
                 m_lossOrder[line] = (loss.cutoff > 0) ? static_cast<int>(std::ceil(loss.order)) : 0;
                 m_lossBlend[line] = static_cast<float>(1 - (std::ceil(loss.order) - loss.order));
@@ -906,7 +951,7 @@ void WaveguideBank::build(double dt) {
             }
         }
         for (int i = 0; i < 2; ++i) {
-            pipe->m_ends[i].guess = pipe->m_initialPressure;
+            pipe->m_ends[i].guess = invariantOf(pipe->m_initialPressure, pipe->m_ambientPressure);
             // An open end reflects wavelengths much longer than its radius and radiates shorter ones.
             const WaveguidePipe::SectionState &s = (i == 0) ? pipe->m_sections.front() : pipe->m_sections.back();
             const double radius = std::sqrt(s.area / constants::pi);
