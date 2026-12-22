@@ -90,7 +90,8 @@ void SoundRenderer::run(Job job) {
         m_running = false;
     };
 
-    const std::unique_ptr<LoadedEngine> loaded = engine_loader::load(job.script, job.scriptPath);
+    const std::unique_ptr<LoadedEngine> loaded =
+        engine_loader::load(job.script, job.scriptPath, job.setsPipes ? &job.pipes : nullptr);
     if (!loaded->errors.empty()) return finish(loaded->errors, {});
 
     Engine *engine = loaded->engine;

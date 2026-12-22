@@ -1,6 +1,7 @@
 #ifndef ATG_ENGINE_SIM_ENGINE_LOADER_H
 #define ATG_ENGINE_SIM_ENGINE_LOADER_H
 
+#include "pipe_model.h"
 #include "application_settings.h"
 #include "engine.h"
 #include "simulator.h"
@@ -74,7 +75,8 @@ namespace engine_loader {
 
     // Compiles a script, given as text; path is where it is from, whose folder its imports are looked up in.
     // Takes most of a second, on any thread. The result's audio thread isn't running yet.
-    std::unique_ptr<LoadedEngine> load(const std::string &text, const std::string &path);
+    // With `pipes`, the engine takes that pipe model instead of its script's.
+    std::unique_ptr<LoadedEngine> load(const std::string &text, const std::string &path, const PipeModel *pipes = nullptr);
 
     // The engine's own sound settings (hf_gain, jitter, noise) and what else suits it.
     Synthesizer::AudioParameters defaultAudio(const LoadedEngine &loaded);

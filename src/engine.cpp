@@ -85,6 +85,9 @@ void Engine::initialize(const Parameters &params) {
     m_mechanicalVolume = params.mechanicalVolume;
     m_timingChainTeeth = params.timingChainTeeth;
     m_accessoryVolume = params.accessoryVolume;
+    m_pipeModel = PipeModel::Euler;
+    m_unknownPipeModel.clear();
+    if (!pipe_model::fromName(params.pipeModel, &m_pipeModel)) m_unknownPipeModel = params.pipeModel;
 
     m_crankshafts = new Crankshaft[m_crankshaftCount];
     m_cylinderBanks = new CylinderBank[m_cylinderBankCount];
@@ -98,6 +101,9 @@ void Engine::initialize(const Parameters &params) {
     for (int i = 0; i < m_exhaustSystemCount; ++i) {
         m_exhaustSystems[i].m_index = i;
         m_exhaustSystems[i].m_engine = this;
+    }
+    for (int i = 0; i < m_intakeCount; ++i) {
+        m_intakes[i].m_engine = this;
     }
 
     for (int i = 0; i < m_cylinderCount; ++i) {
@@ -396,6 +402,14 @@ int Engine::getMaxDepth() const {
     }
 
     return maxDepth;
+}
+
+void Engine::setPipeModel(PipeModel model) {
+    m_pipeModel = model;
+    m_unknownPipeModel.clear();
+    for (int i = 0; i < m_exhaustSystemCount; ++i) m_exhaustSystems[i].initializePipes();
+    for (int i = 0; i < m_intakeCount; ++i) m_intakes[i].initializePipes();
+    for (int i = 0; i < m_cylinderCount; ++i) m_combustionChambers[i].initializePipes();
 }
 
 Simulator *Engine::createSimulator(Vehicle *vehicle, Transmission *transmission) {

@@ -7,6 +7,7 @@
 #include "impulse_response.h"
 #include "duct_filter.h"
 #include "gas_pipe.h"
+#include "pipe_model.h"
 
 #include <vector>
 
@@ -49,6 +50,8 @@ class ExhaustSystem : public Part {
         virtual ~ExhaustSystem();
 
         void initialize(const Parameters &params);
+        // Sets up the collector and the pipes again for the engine's pipe model (Engine::setPipeModel).
+        void initializePipes() { initialize(m_parameters); }
         virtual void destroy();
 
         void process(double dt);
@@ -78,7 +81,11 @@ class ExhaustSystem : public Part {
 
         inline GasSystem *getSystem() { return &m_system; }
 
-        // Whether the gas flows on through simulated pipes after the collector.
+        // Whether the script gives pipes after the collector (a muffler and the pipe's diameter).
+        inline bool hasPipes() const { return !m_mufflerSections.empty(); }
+        // How they carry the gas: the engine's pipe model where there are pipes, else Lumped.
+        inline PipeModel getPipeModel() const { return m_pipeModel; }
+        // Whether the gas flows on through simulated pipes after the collector (GasPipe, the Euler model).
         inline bool isPiped() const { return m_piped; }
         inline const GasPipe &getPipe() const { return m_pipe; }
         inline GasPipe &getPipe() { return m_pipe; }
@@ -109,6 +116,8 @@ class ExhaustSystem : public Part {
 
         double m_flow;
 
+        Parameters m_parameters;
+        PipeModel m_pipeModel = PipeModel::Lumped;
         GasPipe m_pipe;
         bool m_piped = false;
         double m_radiatedMass = 0.0;

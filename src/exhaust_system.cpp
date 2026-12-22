@@ -37,8 +37,11 @@ namespace {
 }
 
 void ExhaustSystem::initialize(const Parameters &params) {
-    m_piped = params.mufflerLength > 0 && params.pipeDiameter > 0;
-    const double systemLength = m_piped ? JunctionLength : params.length;
+    m_parameters = params;
+    const bool hasPipes = params.mufflerLength > 0 && params.pipeDiameter > 0;
+    m_pipeModel = !hasPipes ? PipeModel::Lumped : (m_engine != nullptr) ? m_engine->getPipeModel() : PipeModel::Euler;
+    m_piped = m_pipeModel == PipeModel::Euler;
+    const double systemLength = (m_pipeModel != PipeModel::Lumped) ? JunctionLength : params.length;
     const double systemWidth = std::sqrt(params.collectorCrossSectionArea);
     const double volume = params.collectorCrossSectionArea * systemLength;
     m_system.initialize(
@@ -73,7 +76,7 @@ void ExhaustSystem::initialize(const Parameters &params) {
 
     m_mufflerSections.clear();
     m_pipeArea = 0;
-    if (params.mufflerLength > 0 && params.pipeDiameter > 0) {
+    if (hasPipes) {
         auto area = [](double diameter) { return constants::pi * diameter * diameter / 4; };
         m_pipeArea = area(params.pipeDiameter);
 
@@ -138,6 +141,7 @@ void ExhaustSystem::initialize(const Parameters &params) {
         // The air just outside moves with the gas at the open end, as if the pipe were 0.6 radii longer.
         pipe.push_back(plain(params.tailpipeLength + 0.3 * params.pipeDiameter, m_pipeArea));
 
+        if (!m_piped) return;
         GasPipe::Parameters pipeParams;
         pipeParams.sections = pipe;
         pipeParams.cellLength = GasPipe::CellLength;

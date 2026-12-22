@@ -62,6 +62,9 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         virtual ~CombustionChamber();
 
         void initialize(const Parameters &params);
+        // Sets up the runner and the primary again for the pipe model of the intake and the exhaust
+        // (Engine::setPipeModel).
+        void initializePipes();
         void destroy();
         void setEngine(Engine *engine) { m_engine = engine; }
         virtual void apply(atg_scs::SystemState *system);
@@ -116,6 +119,7 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         // are not piped.
         double m_pendingVolume = 0.0, m_pendingIntakeFlow = 0.0, m_pendingExhaustFlow = 0.0;
         double m_exhaustRunnerLength = 0.0;
+        double m_intakeRunnerLength = 0.0;
         double m_exhaustRunnerDiameter = 0.0;
         int m_exhaustHeatStep = 0;
         double m_exhaustHeatFlow = 0.0;

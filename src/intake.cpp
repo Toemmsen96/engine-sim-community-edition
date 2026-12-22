@@ -2,6 +2,7 @@
 
 #include "../include/units.h"
 #include "../include/constants.h"
+#include "../include/engine.h"
 
 #include <cmath>
 
@@ -24,6 +25,7 @@ Intake::~Intake() {
 }
 
 void Intake::initialize(Parameters &params) {
+    m_parameters = params;
     const double width = std::sqrt(params.CrossSectionArea);
     m_system.initialize(
         units::pressure(1.0, units::atm),
@@ -64,7 +66,9 @@ void Intake::initialize(Parameters &params) {
 
     // The same ducts for the air, from the throttle out to the snorkel's mouth: the tube, the airbox as
     // an empty chamber, and the snorkel, which the air just outside lengthens by 0.6 radii.
-    m_piped = params.TubeLength > 0 && params.TubeDiameter > 0;
+    m_hasPipes = params.TubeLength > 0 && params.TubeDiameter > 0;
+    m_pipeModel = !m_hasPipes ? PipeModel::Lumped : (m_engine != nullptr) ? m_engine->getPipeModel() : PipeModel::Euler;
+    m_piped = m_pipeModel == PipeModel::Euler;
     if (m_piped) {
         auto plain = [](double length, double a) {
             GasPipe::Section x;

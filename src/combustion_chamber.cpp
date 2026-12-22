@@ -115,6 +115,19 @@ void CombustionChamber::initialize(const Parameters &params) {
         1.0,
         0.0);
 
+    m_intakeRunnerLength = overallIntakeRunnerLength;
+    initializePipes();
+}
+
+// The runner and the primary as pipes, where the intake and the exhaust have them, in their pipe model.
+void CombustionChamber::initializePipes() {
+    Intake *intake = m_head->getIntake(m_piston->getCylinderIndex());
+    ExhaustSystem *exhaust = m_head->getExhaustSystem(m_piston->getCylinderIndex());
+    const double overallIntakeRunnerLength = m_intakeRunnerLength;
+    const double intakeRunnerCrossSection = m_head->getIntakeRunnerCrossSectionArea();
+    const double overallExhaustRunnerLength = m_exhaustRunnerLength;
+    const double exhaustRunnerCrossSection = m_head->getExhaustRunnerCrossSectionArea();
+
     m_pipedRunner = intake->isPiped();
     if (m_pipedRunner) {
         GasPipe::Section runner;

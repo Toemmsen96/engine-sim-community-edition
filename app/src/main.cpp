@@ -17,7 +17,8 @@ namespace {
         "  --end-rpm <rpm>      the speed that a pull goes up to\n"
         "  --throttle <0..1>    how far it is open (1)\n"
         "  --gain <gain>        a fixed loudness, instead of evening it out\n"
-        "  --as-written         leaves the script's sound as it is, rather than adding what it lacks\n";
+        "  --as-written         leaves the script's sound as it is, rather than adding what it lacks\n"
+        "  --pipes <model>      the pipe model: euler or lumped (as the script has it)\n";
 
     int render(SoundRenderer::Job job, const std::string &path, bool asWritten, bool rpmSet, bool endRpmSet) {
         EngineDocument document;
@@ -28,7 +29,8 @@ namespace {
         if (!asWritten) document.addFullSound();
 
         if (!rpmSet || !endRpmSet) {
-            const std::unique_ptr<LoadedEngine> loaded = engine_loader::load(document.getText(), path);
+            const std::unique_ptr<LoadedEngine> loaded =
+                engine_loader::load(document.getText(), path, job.setsPipes ? &job.pipes : nullptr);
             if (!loaded->errors.empty()) {
                 fprintf(stderr, "%s\n", loaded->errors.c_str());
                 return 1;
@@ -94,6 +96,7 @@ int main(int argc, char **argv) {
             else if (argument == "--end-rpm") { job.endRpm = std::max(100.0, atof(value)); endRpmSet = true; }
             else if (argument == "--throttle") job.throttle = std::clamp(atof(value), 0.0, 1.0);
             else if (argument == "--gain") { job.mix.automaticLevel = false; job.mix.gain = (float)atof(value); }
+            else if (argument == "--pipes") known = job.setsPipes = pipe_model::fromName(value, &job.pipes);
             else known = false;
         }
         if (!known) {

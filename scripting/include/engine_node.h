@@ -176,6 +176,7 @@ namespace es_script {
             addInput("mechanical_volume", &m_parameters.mechanicalVolume);
             addInput("timing_chain_teeth", &m_parameters.timingChainTeeth);
             addInput("accessory_volume", &m_parameters.accessoryVolume);
+            addInput("pipe_model", &m_parameters.pipeModel);
 
             ObjectReferenceNode<EngineNode>::registerInputs();
         }

@@ -6,10 +6,15 @@
 #include "gas_system.h"
 #include "gas_pipe.h"
 #include "duct_filter.h"
+#include "pipe_model.h"
 
 #include <vector>
 
+class Engine;
+
 class Intake : public Part {
+    friend class Engine;
+
     public:
         struct Parameters {
             // Plenum volume
@@ -56,6 +61,8 @@ class Intake : public Part {
         virtual ~Intake();
 
         void initialize(Parameters &params);
+        // Sets up the ducts again for the engine's pipe model (Engine::setPipeModel).
+        void initializePipes() { initialize(m_parameters); }
         virtual void destroy();
 
         void process(double dt);
@@ -71,7 +78,12 @@ class Intake : public Part {
         inline double getAudioVolume() const { return m_audioVolume; }
         inline const std::vector<DuctFilter::Section> &getAirboxSections() const { return m_airboxSections; }
 
-        // Whether the air flows through simulated ducts (GasPipe) from the snorkel's mouth to the throttle.
+        // Whether the script gives the ducts from the throttle to the air (an intake tube).
+        inline bool hasPipes() const { return m_hasPipes; }
+        // How they carry the air: the engine's pipe model where there are ducts, else Lumped.
+        inline PipeModel getPipeModel() const { return m_pipeModel; }
+        // Whether the air flows through simulated ducts (GasPipe, the Euler model) from the snorkel's mouth to
+        // the throttle.
         inline bool isPiped() const { return m_piped; }
         inline const GasPipe &getPipe() const { return m_pipe; }
         inline GasPipe &getPipe() { return m_pipe; }
@@ -101,6 +113,10 @@ class Intake : public Part {
         double m_audioVolume;
         std::vector<DuctFilter::Section> m_airboxSections;
 
+        Engine *m_engine = nullptr;
+        Parameters m_parameters;
+        PipeModel m_pipeModel = PipeModel::Lumped;
+        bool m_hasPipes = false;
         GasPipe m_pipe;
         bool m_piped = false;
         double m_mouthMass = 0.0;

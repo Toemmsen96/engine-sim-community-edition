@@ -100,6 +100,7 @@ private node _engine => __engine_sim__engine {
     input mechanical_volume [float];
     input timing_chain_teeth [float];
     input accessory_volume [float];
+    input pipe_model [string];
 
     alias output __out [engine_channel];
 }
@@ -134,6 +135,10 @@ public node engine {
     input timing_chain_teeth: 0.0;
     // How loud the alternator's fan whirrs with the mechanical noise: 1 for a typical amount.
     input accessory_volume: 1.0;
+    // How the pipes carry the gas and its sound, where the exhaust has a muffler and the intake its tube:
+    // "euler" simulates the gas flowing through them, and "lumped" keeps the gas in volumes and filters the
+    // sound.
+    input pipe_model: "euler";
 
     alias output __out [_engine]:
         _engine(
@@ -160,7 +165,8 @@ public node engine {
             combustion_variation: combustion_variation,
             mechanical_volume: mechanical_volume,
             timing_chain_teeth: timing_chain_teeth,
-            accessory_volume: accessory_volume
+            accessory_volume: accessory_volume,
+            pipe_model: pipe_model
         );
 }
 
