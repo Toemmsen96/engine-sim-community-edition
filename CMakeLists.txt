@@ -118,6 +118,7 @@ if (GTest_FOUND)
     add_executable(engine-sim-test
         test/gas_system_tests.cpp
         test/gas_pipe_tests.cpp
+        test/waveguide_pipe_tests.cpp
         test/function_test.cpp
         test/synthesizer_tests.cpp)
     target_link_libraries(engine-sim-test GTest::gtest_main engine-sim)

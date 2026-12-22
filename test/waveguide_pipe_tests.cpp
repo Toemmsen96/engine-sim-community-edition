@@ -1,0 +1,196 @@
+#include <gtest/gtest.h>
+
+#include "../include/waveguide_pipe.h"
+#include "../include/constants.h"
+
+#include <cmath>
+#include <vector>
+
+namespace {
+    constexpr double Atmosphere = 101325.0;
+    constexpr double Room = 300.0;
+    constexpr double Step = 1.0 / 48000;
+
+    WaveguidePipe::Section plain(double length, double diameter) {
+        WaveguidePipe::Section s;
+        s.length = length;
+        s.area = constants::pi * diameter * diameter / 4;
+        return s;
+    }
+
+    void initialize(WaveguidePipe &p, std::vector<WaveguidePipe::Section> sections, double pressure = Atmosphere) {
+        WaveguidePipe::Parameters params;
+        params.sections = sections;
+        params.pressure = pressure;
+        params.temperature = Room;
+        params.wallTemperature = Room;
+        params.heatTransfer = 0;
+        params.ambientTemperature = Room;
+        p.initialize(params);
+    }
+
+    double soundSpeed(double T) {
+        const double gamma = GasSystem::heatCapacityRatioAt(T);
+        return std::sqrt(gamma * constants::R * T / WaveguidePipe::molarMass());
+    }
+
+    // A wide volume whose pressure makes a smooth pulse of this height and width (s) about the air's, and is
+    // then shut: its sound in the pipe, step after step.
+    struct Pulser {
+        GasSystem tank;
+        double height, width;
+        int k = 0;
+
+        WaveguidePipe::End next() {
+            WaveguidePipe::End e;
+            const double t = k++ * Step - 4 * width;
+            if (t > 4 * width) return e;
+            tank.initialize(Atmosphere + height * std::exp(-0.5 * t * t / (width * width)), 1000.0, Room);
+            e.type = WaveguidePipe::End::Type::Volume;
+            e.volume = &tank;
+            return e;
+        }
+    };
+
+    double level(const std::vector<double> &x, double frequency) {
+        double re = 0, im = 0;
+        for (size_t i = 0; i < x.size(); ++i) {
+            const double phase = 2 * constants::pi * frequency * i * Step;
+            re += x[i] * std::cos(phase);
+            im += x[i] * std::sin(phase);
+        }
+        return std::hypot(re, im);
+    }
+}
+
+TEST(WaveguidePipeTests, GasAtRestStaysAtRest) {
+    WaveguidePipe p;
+    initialize(p, { plain(0.5, 0.05), plain(0.3, 0.15), plain(0.4, 0.04) });
+    for (int k = 0; k < 4800; ++k) p.step(Step, {}, {});
+    for (int i = 0; i < p.sectionCount(); ++i) {
+        EXPECT_NEAR(p.pressureAt(i), Atmosphere, 1e-3);
+        EXPECT_NEAR(p.flowAt(i), 0.0, 1e-9);
+    }
+}
+
+// A pipe shut at one end and open at the other sounds at c / 4L and its odd multiples, L a little longer than
+// the pipe for the air just outside its mouth that moves with it (0.6 of its radius).
+TEST(WaveguidePipeTests, AClosedOpenPipeSoundsAtItsQuarterWaves) {
+    const double length = 1.0, diameter = 0.05;
+    WaveguidePipe p;
+    initialize(p, { plain(length, diameter) });
+    Pulser pulser{ {}, 200.0, 0.0002 };
+    WaveguidePipe::End open;
+    open.type = WaveguidePipe::End::Type::Open;
+    std::vector<double> pressure;
+    for (int k = 0; k < 48000; ++k) {
+        p.step(Step, pulser.next(), open);
+        pressure.push_back(p.pressureAt(0) - Atmosphere);
+    }
+    const double fundamental = soundSpeed(Room) / (4 * (length + 0.3 * diameter));
+    for (int n = 1; n <= 5; n += 2) {
+        double best = 0, at = 0;
+        for (double f = 0.8 * n * fundamental; f < 1.2 * n * fundamental; f += 0.25) {
+            const double l = level(pressure, f);
+            if (l > best) { best = l; at = f; }
+        }
+        EXPECT_NEAR(at / (n * fundamental), 1.0, 0.03) << "the resonance near " << n * fundamental << " Hz";
+    }
+}
+
+// Steady flow from one closed volume to another through a pipe that widens and narrows, for ten seconds: what
+// leaves one arrives in the other or is in the pipe.
+TEST(WaveguidePipeTests, FlowBetweenVolumesKeepsTheMass) {
+    WaveguidePipe p;
+    initialize(p, { plain(0.4, 0.04), plain(0.3, 0.12), plain(0.5, 0.05) });
+    GasSystem from, to;
+    from.initialize(Atmosphere + 20000.0, 0.5, Room);
+    to.initialize(Atmosphere, 0.5, Room);
+    WaveguidePipe::End start, end;
+    start.type = WaveguidePipe::End::Type::Volume;
+    start.volume = &from;
+    end.type = WaveguidePipe::End::Type::Orifice;
+    end.volume = &to;
+    end.flowK = 0.3 * plain(0.5, 0.05).area / std::sqrt(WaveguidePipe::molarMass());
+    p.step(Step, start, end);
+    const double mass = from.mass() + to.mass() + p.totalMass();
+    for (int k = 0; k < 480000; ++k) p.step(Step, start, end);
+    EXPECT_GT(to.mass() - 0.5 * Atmosphere * WaveguidePipe::molarMass() / (constants::R * Room), 0.01);
+    EXPECT_NEAR((from.mass() + to.mass() + p.totalMass()) / mass, 1.0, 1e-4);
+}
+
+// An intake runner with a silencer, under the plenum's vacuum, between the plenum and a cylinder that breathes
+// through its valve, for ten seconds: the vacuum must not leak away through the losses, which would make air
+// from nothing. What changes the mass a little is the gas warming, as the piston's work is lost in the valve.
+TEST(WaveguidePipeTests, ARunnerUnderVacuumKeepsTheMass) {
+    WaveguidePipe p;
+    WaveguidePipe::Section runner = plain(0.35, 0.04);
+    WaveguidePipe::Section packed = plain(0.2, 0.08);
+    packed.kind = WaveguidePipe::Kind::Packed;
+    packed.packing = 0.5;
+    packed.packingArea = packed.area;
+    WaveguidePipe::Parameters params;
+    params.sections = { runner, packed, runner };
+    params.pressure = Atmosphere - 50000.0;
+    params.temperature = params.wallTemperature = params.ambientTemperature = Room;
+    p.initialize(params);
+    GasSystem plenum, cylinder;
+    plenum.initialize(Atmosphere - 50000.0, 0.004, Room);
+    cylinder.initialize(Atmosphere - 50000.0, 0.0005, Room);
+    WaveguidePipe::End start, valve;
+    start.type = WaveguidePipe::End::Type::Volume;
+    start.volume = &plenum;
+    valve.type = WaveguidePipe::End::Type::Orifice;
+    valve.volume = &cylinder;
+    const double wide = runner.area / std::sqrt(WaveguidePipe::molarMass());
+    p.step(Step, start, valve);
+    const double mass = plenum.mass() + cylinder.mass() + p.totalMass();
+    for (int k = 0; k < 480000; ++k) {
+        // The cylinder sweeps a tenth of itself 50 times a second, its valve open while it grows.
+        const double phase = 2 * constants::pi * (k % 960) / 960.0;
+        cylinder.changeVolume(0.00005 * (std::cos(phase) - std::cos(phase - 2 * constants::pi / 960)));
+        valve.flowK = (std::sin(phase) < 0) ? 0.5 * wide : 0.0;
+        p.step(Step, start, valve);
+        ASSERT_TRUE(std::isfinite(p.endMassFlow()));
+    }
+    EXPECT_NEAR((plenum.mass() + cylinder.mass() + p.totalMass()) / mass, 1.0, 0.005);
+    EXPECT_LT(plenum.pressure(), Atmosphere - 40000.0);
+}
+
+// A pulse between two closed ends, in a plain pipe, loses nothing but what the reading between samples takes;
+// a silencer's packing takes its moving part but not the steady pressure.
+TEST(WaveguidePipeTests, APulseLosesOnlyWhatTheSectionsTake) {
+    for (const bool packed : { false, true }) {
+        WaveguidePipe p;
+        WaveguidePipe::Section middle = plain(0.5, packed ? 0.12 : 0.05);
+        if (packed) {
+            middle.kind = WaveguidePipe::Kind::Packed;
+            middle.packing = 0.5;
+            middle.packingArea = middle.area;
+        }
+        initialize(p, { plain(0.5, 0.05), middle, plain(0.5, 0.05) });
+        Pulser pulser{ {}, 300.0, 0.0004 };
+        double first = 0, last = 0;
+        const int roundTrip = static_cast<int>(2 * 1.5 / soundSpeed(Room) / Step);
+        for (int k = 0; k < 21 * roundTrip; ++k) {
+            p.step(Step, pulser.next(), {});
+            const double at = std::abs(p.endPressure() - Atmosphere);
+            if (k < roundTrip) first = std::max(first, at);
+            if (k >= 20 * roundTrip) last = std::max(last, at);
+            ASSERT_TRUE(std::isfinite(at));
+        }
+        if (!packed) {
+            // Its front steepens a little on the way, which sharpens its peak.
+            EXPECT_GT(last / first, 0.9);
+            EXPECT_LT(last / first, 1.02);
+        }
+        else {
+            EXPECT_LT(last / first, 0.5);
+        }
+        // The steady pressure the pulse left behind (it raised the pipe's mass) is still there: the mean of the
+        // pressure along the pipe, not drained by the losses.
+        double mean = 0;
+        for (int i = 0; i < p.sectionCount(); ++i) mean += p.pressureAt(i) - Atmosphere;
+        EXPECT_GT(mean / p.sectionCount(), 0.0);
+    }
+}
