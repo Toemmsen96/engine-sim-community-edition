@@ -396,10 +396,12 @@ void EngineSimApplication::updateLoading(float dt) {
             ? m_simulator->synthesizer().getAudioParameters()
             : Synthesizer::AudioParameters();
         const SoundMix mix = m_mix;
+        const bool setsPipes = m_setsLivePipes;
+        const PipeModel pipes = m_livePipes;
         m_loading = std::async(std::launch::async,
-            [text = m_document.getText(), path = m_document.getPath(), rpm, throttle, ignition, audio, mix] {
+            [text = m_document.getText(), path = m_document.getPath(), rpm, throttle, ignition, audio, mix, setsPipes, pipes] {
                 engine_loader::lowerPriority();
-                std::unique_ptr<LoadedEngine> loaded = engine_loader::load(text, path);
+                std::unique_ptr<LoadedEngine> loaded = engine_loader::load(text, path, setsPipes ? &pipes : nullptr);
                 if (loaded->errors.empty() && std::isfinite(rpm) && rpm > 50) {
                     loaded->engine->getIgnitionModule()->m_enabled = ignition;
                     Synthesizer::AudioParameters warm = loaded->simulator->synthesizer().getAudioParameters();

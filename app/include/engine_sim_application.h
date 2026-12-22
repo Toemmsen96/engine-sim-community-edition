@@ -21,6 +21,7 @@
 #include "info_cluster.h"
 #include "application_settings.h"
 #include "transmission.h"
+#include "pipe_model.h"
 
 #include "delta.h"
 #include "editor_panel.h"
@@ -78,6 +79,16 @@ class EngineSimApplication {
         void setHeldThrottle(float throttle) { m_heldThrottle = throttle; }
         float getHeldThrottle() const { return (float)m_heldThrottle; }
         bool &getIdleControl() { return m_idleControlled; }
+        // The pipe model the running engine is loaded with, instead of the one its script sets (if sets).
+        // Changing it reloads the engine at the same speed.
+        void setLivePipes(bool sets, PipeModel model) {
+            if (sets == m_setsLivePipes && model == m_livePipes) return;
+            m_setsLivePipes = sets;
+            m_livePipes = model;
+            requestLoadNow();
+        }
+        bool setsLivePipes() const { return m_setsLivePipes; }
+        PipeModel getLivePipes() const { return m_livePipes; }
         void setDynoSpeed(double speed) { m_dynoSpeed = speed; }
         double getDynoSpeed() const { return m_dynoSpeed; }
 
@@ -149,6 +160,9 @@ class EngineSimApplication {
         IdleControl m_idleControl;
         StarterControl m_starterControl;
         bool m_idleControlled = true;
+        // Driven live, the waveguide's pipes keep up with real time where the Euler model's don't.
+        bool m_setsLivePipes = true;
+        PipeModel m_livePipes = PipeModel::Waveguide;
         double m_heldThrottle = 0.0;
         double m_startingTime = 0.0;    // left to try for
 

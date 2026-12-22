@@ -79,6 +79,18 @@ namespace {
         return pressed;
     }
 
+    // A choice of the pipe model: the script's, or one of the three. True if it changed.
+    bool pipeChoice(const char *label, bool *sets, PipeModel *model) {
+        static const char *names[] = {
+            "As the script says", "Euler: the gas simulated (slow)", "Waveguide: pressure waves (fast)",
+            "Lumped: no pipes, filters (fastest)" };
+        int choice = *sets ? 1 + static_cast<int>(*model) : 0;
+        if (!ImGui::Combo(label, &choice, names, IM_ARRAYSIZE(names))) return false;
+        *sets = choice > 0;
+        if (*sets) *model = static_cast<PipeModel>(choice - 1);
+        return true;
+    }
+
     float columnWidth(int columns) {
         return (ImGui::GetContentRegionAvail().x - (columns - 1) * ImGui::GetStyle().ItemSpacing.x) / columns;
     }
@@ -323,6 +335,13 @@ void EditorPanel::updateDrive() {
     ImGui::EndDisabled();
     ImGui::Checkbox("Keep it idling", &m_app->getIdleControl());
     tip("Opens the throttle a little when the engine is about to stall");
+
+    bool sets = m_app->setsLivePipes();
+    PipeModel model = m_app->getLivePipes();
+    ImGui::SetNextItemWidth(-90);
+    if (pipeChoice("Pipes", &sets, &model)) m_app->setLivePipes(sets, model);
+    tip("How the running engine's pipes carry the gas and the sound. Only the Euler model's are what the\n"
+        "script's sound is made with, but they run several times slower than real time.");
 }
 
 void EditorPanel::updateTune() {
@@ -514,6 +533,9 @@ void EditorPanel::updateRender() {
         m_job.throttle = percent / 100;
     }
     if (pull) ImGui::Checkbox("Lift off at the end", &m_job.liftOff);
+    ImGui::SetNextItemWidth(width);
+    pipeChoice("Pipes", &m_job.setsPipes, &m_job.pipes);
+    tip("How the pipes carry the gas and the sound in the file, whatever the running engine uses");
 
     ImGui::SeparatorText("File");
     ImGui::Checkbox("Exhaust and engine bay in files of their own too", &m_job.stems);
