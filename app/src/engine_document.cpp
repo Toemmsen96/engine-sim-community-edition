@@ -318,13 +318,14 @@ std::string EngineDocument::findEntry(const std::string &text) {
 
 bool EngineDocument::addFullSound() {
     struct Setting { const char *name, *value; };
-    // The defaults of es/objects/objects.mr where those make a sound, a road car's where they don't.
+    // The defaults of es/objects/objects.mr where those make a sound, a road car's where they don't. The
+    // mechanical volume is the middle of what the engines of touge2k have.
     static const std::vector<Setting> engine = {
-        { "flow_noise", "0.3" }, { "valve_jet", "1.0" }, { "mechanical_volume", "30.0" },
+        { "mechanical_volume", "0.7" },
         { "timing_chain_teeth", "21.0" }, { "accessory_volume", "1.0" }, { "combustion_variation", "0.1" },
         { "cylinder_heat_transfer", "1.0" }, { "exhaust_heat_transfer", "1.0" } };
     static const std::vector<Setting> intake = {
-        { "audio_volume", "1.0" }, { "throttle_noise", "1.0" }, { "port_noise", "1.0" },
+        { "audio_volume", "1.0" },
         { "intake_tube_length", "0.4 * units.m" }, { "intake_tube_diameter", "7.0 * units.cm" },
         { "airbox_length", "0.3 * units.m" }, { "airbox_diameter", "20.0 * units.cm" },
         { "airbox_absorption", "0.3" },
@@ -336,7 +337,7 @@ bool EngineDocument::addFullSound() {
         { "mid_pipe_length", "1.0 * units.m" },
         { "muffler_length", "0.5 * units.m" }, { "muffler_diameter", "8.0 * units.inch" },
         { "muffler_absorption", "0.5" }, { "tailpipe_length", "0.5 * units.m" },
-        { "jet_noise", "1.0" }, { "nonlinearity", "0.25" }, { "shell_volume", "1.0" } };
+        { "nonlinearity", "0.25" } };
     constexpr double Frequency = 20000;
 
     const Script script(m_text);
