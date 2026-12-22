@@ -266,9 +266,10 @@ void SoundRenderer::run(Job job) {
     if (!std::isfinite(engine->getSpeed())) return finish("The simulation became unstable", {});
     if (job.report && recorded > 0) {
         const auto now = std::chrono::steady_clock::now();
-        fprintf(stderr, "report: %.0f rpm, torque %.1f N m, air %.1f mg per cycle, %.3f s per second of sound\n",
+        fprintf(stderr, "report: %.0f rpm, torque %.1f N m, air %.1f mg per cycle, %.3f s per second of sound, "
+            "redline %.0f rpm\n",
             units::toRpm(engine->getSpeed()), torqueSum / recorded, 1e6 * airSum / recorded,
-            std::chrono::duration<double>(now - recording0).count() / recorded);
+            std::chrono::duration<double>(now - recording0).count() / recorded, units::toRpm(engine->getRedline()));
     }
 
     // The ends are faded, so that they don't click.
