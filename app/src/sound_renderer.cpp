@@ -98,6 +98,8 @@ void SoundRenderer::run(Job job) {
     Synthesizer::AudioParameters audio = job.useEngineAudio ? engine_loader::defaultAudio(*loaded) : job.audio;
     engine_loader::applyMix(job.mix, &audio);
     simulator->synthesizer().setAudioParameters(audio);
+    // One core is left for the window and the engine being driven, which takes a single thread meanwhile.
+    simulator->setPipeThreads(std::max(1, engine_loader::pipeThreads() - 1));
 
     // The engine is warm and its sound under way before the recording starts, but for a cold start.
     engine->getIgnitionModule()->m_enabled = true;

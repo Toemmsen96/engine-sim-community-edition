@@ -5,7 +5,9 @@
 #include "../include/constants.h"
 #include "../include/units.h"
 
+#include <chrono>
 #include <cmath>
+#include <thread>
 
 namespace {
     constexpr double Atmosphere = 101325.0;
@@ -232,6 +234,8 @@ TEST(GasPipeTests, ThreadsGiveTheSameGasToTheBit) {
     PipeThreads threads({ &shared[0], &shared[1] }, 3);
     ASSERT_EQ(threads.threads(), 3);
     for (int k = 0; k < 3000; ++k) {
+        // Pauses as long as a window's frame, in which the other threads fall asleep and must wake again.
+        if (k % 1000 == 500) std::this_thread::sleep_for(std::chrono::milliseconds(20));
         alone[0].step(Step, start[0], end[0]);
         alone[1].step(Step, {}, boxEnd[0]);
         shared[0].prepare(Step, start[1], end[1]);

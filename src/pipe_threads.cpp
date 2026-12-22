@@ -3,6 +3,7 @@
 #include "../include/gas_pipe.h"
 
 #include <algorithm>
+#include <chrono>
 #include <numeric>
 
 namespace {
@@ -17,6 +18,10 @@ namespace {
     // one, which differ in the last bit (GasPipe::walls): cut anywhere else, a cell would change from one way
     // to the other, and the sound with it.
     constexpr int Cut = 8;
+
+    // How long a worker spins and yields without work before it sleeps. Work comes every 12.5 us while an
+    // engine runs, so only a pause of the host's sends it to sleep.
+    constexpr auto SleepAfter = std::chrono::milliseconds(5);
 }
 
 PipeThreads::PipeThreads(const std::vector<GasPipe *> &pipes, int threads) : m_pipes(pipes), m_requested(threads) {
@@ -72,7 +77,11 @@ PipeThreads::PipeThreads(const std::vector<GasPipe *> &pipes, int threads) : m_p
 
 PipeThreads::~PipeThreads() {
     m_stop.store(true, std::memory_order_relaxed);
-    m_round.fetch_add(1, std::memory_order_release);
+    m_round.fetch_add(1);
+    {
+        std::lock_guard<std::mutex> lock(m_sleepLock);
+    }
+    m_wake.notify_all();
     for (std::thread &w : m_workers) w.join();
 }
 
@@ -86,7 +95,15 @@ void PipeThreads::run() {
         m_progress[i].fastest = -1;
     }
     m_finished.store(0, std::memory_order_relaxed);
-    m_round.fetch_add(1, std::memory_order_release);
+    // Sequentially consistent, as is a sleeper's count: either it sees the new round before it sleeps, or
+    // this sees it asleep and wakes it.
+    m_round.fetch_add(1);
+    if (m_sleepers.load() > 0) {
+        {
+            std::lock_guard<std::mutex> lock(m_sleepLock);
+        }
+        m_wake.notify_all();
+    }
     runPieces(0);
     while (m_finished.load(std::memory_order_acquire) != m_threads - 1) pause();
 
@@ -103,9 +120,23 @@ void PipeThreads::work(int thread) {
     while (true) {
         unsigned round;
         int spins = 0;
+        std::chrono::steady_clock::time_point since;
         while ((round = m_round.load(std::memory_order_acquire)) == seen) {
-            if (++spins < 1 << 16) pause();
-            else std::this_thread::yield();
+            if (++spins < 1 << 16) {
+                pause();
+                continue;
+            }
+            if (spins == 1 << 16) since = std::chrono::steady_clock::now();
+            if (std::chrono::steady_clock::now() - since < SleepAfter) {
+                std::this_thread::yield();
+                continue;
+            }
+            m_sleepers.fetch_add(1);
+            {
+                std::unique_lock<std::mutex> lock(m_sleepLock);
+                m_wake.wait(lock, [&] { return m_round.load() != seen; });
+            }
+            m_sleepers.fetch_sub(1);
         }
         seen = round;
         if (m_stop.load(std::memory_order_relaxed)) return;

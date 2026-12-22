@@ -91,6 +91,10 @@ namespace engine_loader {
 
     // Lets everything else go first, from the calling thread: the sound being played must not wait.
     void lowerPriority();
+
+    // The threads that step the gas pipes of the engine being driven: one for each core of the processor
+    // (Simulator::setPipeThreads). They spin while they wait, so one simulation at a time gets them all.
+    int pipeThreads();
 }
 
 #endif /* ATG_ENGINE_SIM_ENGINE_LOADER_H */

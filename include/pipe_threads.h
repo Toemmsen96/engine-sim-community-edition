@@ -2,7 +2,9 @@
 #define ATG_ENGINE_SIM_PIPE_THREADS_H
 
 #include <atomic>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -15,7 +17,8 @@ class GasPipe;
 // The sound comes out the same, to the bit, as with GasPipe::run().
 //
 // The other threads wait for work by spinning: it comes eighty thousand times a second, each time some
-// microseconds long. So give it no more threads than there are free cores.
+// microseconds long. So give it no more threads than there are free cores. When none has come for a few
+// milliseconds, as between the frames of a window or while it shows a menu, they sleep until it does.
 class PipeThreads {
     public:
         PipeThreads(const std::vector<GasPipe *> &pipes, int threads);
@@ -62,6 +65,10 @@ class PipeThreads {
         alignas(64) std::atomic<unsigned> m_round{ 0 };
         alignas(64) std::atomic<int> m_finished{ 0 };
         std::atomic<bool> m_stop{ false };
+        // The workers asleep, and what wakes them.
+        alignas(64) std::atomic<int> m_sleepers{ 0 };
+        std::mutex m_sleepLock;
+        std::condition_variable m_wake;
 };
 
 #endif /* ATG_ENGINE_SIM_PIPE_THREADS_H */

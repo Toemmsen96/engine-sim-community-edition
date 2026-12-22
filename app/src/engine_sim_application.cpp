@@ -153,6 +153,7 @@ void EngineSimApplication::process(float frame_dt) {
     }
 
     m_simulator->setSimulationSpeed(speed);
+    m_simulator->setPipeThreads(m_renderer.isRunning() ? 1 : engine_loader::pipeThreads());
 
     const double avgFramerate = clamp(m_engine.GetAverageFramerate(), 30.0f, 1000.0f);
     m_simulator->startFrame(1 / avgFramerate);

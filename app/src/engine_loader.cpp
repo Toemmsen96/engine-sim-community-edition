@@ -16,6 +16,7 @@
 #include <iterator>
 #include <mutex>
 #include <sys/resource.h>
+#include <thread>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -316,6 +317,13 @@ void engine_loader::warmUp(
         simulator->synthesizer().readAudioOutput((int)heard.size(), heard.data(), front.data());
     }
     simulator->m_dyno.m_enabled = simulator->m_dyno.m_hold = false;
+}
+
+int engine_loader::pipeThreads() {
+    // Two hardware threads to a core: the pipes gain nothing from the second (8 threads on 8 cores took 3.4 s
+    // for a second of the M50's sound, 16 took 5.1).
+    const unsigned threads = std::thread::hardware_concurrency();
+    return std::max(1, static_cast<int>(threads / 2));
 }
 
 void engine_loader::lowerPriority() {
