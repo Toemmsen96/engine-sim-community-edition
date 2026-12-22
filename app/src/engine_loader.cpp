@@ -187,7 +187,9 @@ std::string engine_loader::defaultEngine() {
     return (assets / "engines/atg-video-2/01_subaru_ej25_eh.mr").string();
 }
 
-std::unique_ptr<LoadedEngine> engine_loader::load(const std::string &text, const std::string &path, const PipeModel *pipes) {
+std::unique_ptr<LoadedEngine> engine_loader::load(
+    const std::string &text, const std::string &path, const SimulationSettings &settings)
+{
     auto loaded = std::make_unique<LoadedEngine>();
     const std::string entry = EngineDocument::findEntry(text);
     if (entry.empty()) {
@@ -247,7 +249,10 @@ std::unique_ptr<LoadedEngine> engine_loader::load(const std::string &text, const
         loaded->warnings += "There is no pipe model \"" + engine->getUnknownPipeModel()
             + "\": the pipes are \"euler\". The models are \"euler\", \"waveguide\" and \"lumped\".\n";
     }
-    if (pipes != nullptr) engine->setPipeModel(*pipes);
+    loaded->scriptFrequency = engine->getSimulationFrequency();
+    if (settings.setsPipes) engine->setPipeModel(settings.pipes);
+    if (settings.frequency > 0) engine->setSimulationFrequency(settings.frequency);
+    if (settings.fluidSteps > 0) engine->setFluidSteps(settings.fluidSteps);
     engine->calculateDisplacement();
     loaded->simulator = engine->createSimulator(loaded->vehicle, loaded->transmission);
     loaded->simulator->synthesizer().setAudioParameters(defaultAudio(*loaded));

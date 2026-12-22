@@ -1,9 +1,11 @@
 #include "../include/engine_sim_application.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <thread>
 
 namespace {
     const char *Usage =
@@ -19,10 +21,15 @@ namespace {
         "  --gain <gain>        a fixed loudness, instead of evening it out\n"
         "  --as-written         leaves the script's sound as it is, rather than adding what it lacks\n"
         "  --pipes <model>      the pipe model: euler, waveguide or lumped (as the script has it)\n"
+        "  --frequency <hz>     steps a second, in place of the script's simulation_frequency\n"
+        "  --fluid-steps <n>    the gas's steps within each (4); the pipes step at the product of the two\n"
         "  --threads <n>        steps the Euler model's pipes on this many threads (all but one core)\n"
+        "  --estimate           measures how long it will take first, and says how long it took\n"
         "  --report             writes the mean torque, the air drawn in per cycle and the time it took\n";
 
-    int render(SoundRenderer::Job job, const std::string &path, bool asWritten, bool rpmSet, bool endRpmSet) {
+    int render(SoundRenderer::Job job, const std::string &path, bool asWritten, bool rpmSet, bool endRpmSet,
+        bool estimate)
+    {
         EngineDocument document;
         if (!document.open(path)) {
             fprintf(stderr, "Can't read %s\n", path.c_str());
@@ -32,7 +39,7 @@ namespace {
 
         if (!rpmSet || !endRpmSet) {
             const std::unique_ptr<LoadedEngine> loaded =
-                engine_loader::load(document.getText(), path, job.setsPipes ? &job.pipes : nullptr);
+                engine_loader::load(document.getText(), path, job.simulation);
             if (!loaded->errors.empty()) {
                 fprintf(stderr, "%s\n", loaded->errors.c_str());
                 return 1;
@@ -48,8 +55,19 @@ namespace {
         job.name = document.getName();
         job.useEngineAudio = true;
         SoundRenderer renderer;
+        if (estimate) {
+            renderer.estimate(job);
+            while (renderer.isEstimating()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            fprintf(stderr, "estimate: %.1f s, %.3f s for each second simulated\n", renderer.getEstimate(job),
+                renderer.getEstimatedCost());
+        }
+        const auto started = std::chrono::steady_clock::now();
         renderer.start(job);
         renderer.wait();
+        if (estimate) {
+            fprintf(stderr, "took: %.1f s\n",
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
+        }
         if (!renderer.getError().empty()) {
             fprintf(stderr, "%s\n", renderer.getError().c_str());
             return 1;
@@ -63,7 +81,7 @@ int main(int argc, char **argv) {
     std::string engine;
     SoundRenderer::Job job;
     job.folder = ".";
-    bool rendering = false, asWritten = false, rpmSet = false, endRpmSet = false;
+    bool rendering = false, asWritten = false, rpmSet = false, endRpmSet = false, estimate = false;
     for (int i = 1; i < argc; ++i) {
         const std::string argument = argv[i];
         const char *value = (i + 1 < argc) ? argv[i + 1] : nullptr;
@@ -77,6 +95,10 @@ int main(int argc, char **argv) {
         }
         else if (argument == "--report") {
             job.report = true;
+            continue;
+        }
+        else if (argument == "--estimate") {
+            estimate = true;
             continue;
         }
         else if (argument.compare(0, 2, "--") != 0) {
@@ -102,7 +124,11 @@ int main(int argc, char **argv) {
             else if (argument == "--end-rpm") { job.endRpm = std::max(100.0, atof(value)); endRpmSet = true; }
             else if (argument == "--throttle") job.throttle = std::clamp(atof(value), 0.0, 1.0);
             else if (argument == "--gain") { job.mix.automaticLevel = false; job.mix.gain = (float)atof(value); }
-            else if (argument == "--pipes") known = job.setsPipes = pipe_model::fromName(value, &job.pipes);
+            else if (argument == "--pipes") {
+                known = job.simulation.setsPipes = pipe_model::fromName(value, &job.simulation.pipes);
+            }
+            else if (argument == "--frequency") known = (job.simulation.frequency = atof(value)) >= 1000;
+            else if (argument == "--fluid-steps") known = (job.simulation.fluidSteps = atoi(value)) > 0;
             else if (argument == "--threads") known = (job.threads = atoi(value)) > 0;
             else known = false;
         }
@@ -117,7 +143,10 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    if (rendering) return render(job, engine.empty() ? engine_loader::defaultEngine() : engine, asWritten, rpmSet, endRpmSet);
+    if (rendering) {
+        return render(
+            job, engine.empty() ? engine_loader::defaultEngine() : engine, asWritten, rpmSet, endRpmSet, estimate);
+    }
 
     EngineSimApplication application;
     if (!application.initialize(engine)) return 1;

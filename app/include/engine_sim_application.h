@@ -79,16 +79,16 @@ class EngineSimApplication {
         void setHeldThrottle(float throttle) { m_heldThrottle = throttle; }
         float getHeldThrottle() const { return (float)m_heldThrottle; }
         bool &getIdleControl() { return m_idleControlled; }
-        // The pipe model the running engine is loaded with, instead of the one its script sets (if sets).
-        // Changing it reloads the engine at the same speed.
-        void setLivePipes(bool sets, PipeModel model) {
-            if (sets == m_setsLivePipes && model == m_livePipes) return;
-            m_setsLivePipes = sets;
-            m_livePipes = model;
+        // How the running engine is simulated, in place of what its script says. Changing it reloads the
+        // engine at the same speed.
+        void setLiveSimulation(const SimulationSettings &settings) {
+            if (settings == m_liveSimulation) return;
+            m_liveSimulation = settings;
             requestLoadNow();
         }
-        bool setsLivePipes() const { return m_setsLivePipes; }
-        PipeModel getLivePipes() const { return m_livePipes; }
+        const SimulationSettings &getLiveSimulation() const { return m_liveSimulation; }
+        // The steps a second the script sets, or 0 with no engine.
+        double getScriptFrequency() const { return m_loaded != nullptr ? m_loaded->scriptFrequency : 0; }
         void setDynoSpeed(double speed) { m_dynoSpeed = speed; }
         double getDynoSpeed() const { return m_dynoSpeed; }
 
@@ -160,9 +160,9 @@ class EngineSimApplication {
         IdleControl m_idleControl;
         StarterControl m_starterControl;
         bool m_idleControlled = true;
-        // Driven live, the waveguide's pipes keep up with real time where the Euler model's don't.
-        bool m_setsLivePipes = true;
-        PipeModel m_livePipes = PipeModel::Waveguide;
+        // Driven live, the waveguide's pipes keep up with real time where the Euler model's don't: with two
+        // steps of the gas in each, the M50 took 0.6 s for a second of sound on one core (four: 1.0 s).
+        SimulationSettings m_liveSimulation = { .setsPipes = true, .pipes = PipeModel::Waveguide, .fluidSteps = 2 };
         double m_heldThrottle = 0.0;
         double m_startingTime = 0.0;    // left to try for
 

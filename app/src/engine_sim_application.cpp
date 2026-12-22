@@ -153,7 +153,7 @@ void EngineSimApplication::process(float frame_dt) {
     }
 
     m_simulator->setSimulationSpeed(speed);
-    m_simulator->setPipeThreads(m_renderer.isRunning() ? 1 : engine_loader::pipeThreads());
+    m_simulator->setPipeThreads(m_renderer.isBusy() ? 1 : engine_loader::pipeThreads());
 
     const double avgFramerate = clamp(m_engine.GetAverageFramerate(), 30.0f, 1000.0f);
     m_simulator->startFrame(1 / avgFramerate);
@@ -396,12 +396,11 @@ void EngineSimApplication::updateLoading(float dt) {
             ? m_simulator->synthesizer().getAudioParameters()
             : Synthesizer::AudioParameters();
         const SoundMix mix = m_mix;
-        const bool setsPipes = m_setsLivePipes;
-        const PipeModel pipes = m_livePipes;
+        const SimulationSettings simulation = m_liveSimulation;
         m_loading = std::async(std::launch::async,
-            [text = m_document.getText(), path = m_document.getPath(), rpm, throttle, ignition, audio, mix, setsPipes, pipes] {
+            [text = m_document.getText(), path = m_document.getPath(), rpm, throttle, ignition, audio, mix, simulation] {
                 engine_loader::lowerPriority();
-                std::unique_ptr<LoadedEngine> loaded = engine_loader::load(text, path, setsPipes ? &pipes : nullptr);
+                std::unique_ptr<LoadedEngine> loaded = engine_loader::load(text, path, simulation);
                 if (loaded->errors.empty() && std::isfinite(rpm) && rpm > 50) {
                     loaded->engine->getIgnitionModule()->m_enabled = ignition;
                     Synthesizer::AudioParameters warm = loaded->simulator->synthesizer().getAudioParameters();

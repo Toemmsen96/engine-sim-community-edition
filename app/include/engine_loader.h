@@ -46,6 +46,16 @@ class StarterControl {
         double m_stuckTime = 0;
 };
 
+// How an engine is simulated, in place of what its script says.
+struct SimulationSettings {
+    bool setsPipes = false;     // the pipe model `pipes` instead of the script's
+    PipeModel pipes = PipeModel::Euler;
+    double frequency = 0;       // steps a second, or 0 for the script's simulation_frequency
+    int fluidSteps = 0;         // the gas's steps within each, or 0 for the simulator's own (4)
+
+    bool operator==(const SimulationSettings &) const = default;
+};
+
 // An engine with all it needs to run, taken apart in the right order.
 struct LoadedEngine {
     LoadedEngine() = default;
@@ -63,6 +73,7 @@ struct LoadedEngine {
     ApplicationSettings settings;
     std::string errors;         // empty if it loaded
     std::string warnings;
+    double scriptFrequency = 0; // the steps a second its script sets, whatever it runs at
 };
 
 namespace engine_loader {
@@ -75,8 +86,9 @@ namespace engine_loader {
 
     // Compiles a script, given as text; path is where it is from, whose folder its imports are looked up in.
     // Takes most of a second, on any thread. The result's audio thread isn't running yet.
-    // With `pipes`, the engine takes that pipe model instead of its script's.
-    std::unique_ptr<LoadedEngine> load(const std::string &text, const std::string &path, const PipeModel *pipes = nullptr);
+    // `settings` take the place of what the script says of the pipes and the simulation's rate.
+    std::unique_ptr<LoadedEngine> load(
+        const std::string &text, const std::string &path, const SimulationSettings &settings = {});
 
     // The engine's own sound settings (hf_gain, jitter, noise) and what else suits it.
     Synthesizer::AudioParameters defaultAudio(const LoadedEngine &loaded);

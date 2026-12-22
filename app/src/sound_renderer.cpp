@@ -34,6 +34,97 @@ const char *SoundRenderer::getSceneName(Scene scene) {
 SoundRenderer::~SoundRenderer() {
     cancel();
     wait();
+    stopEstimate();
+}
+
+namespace {
+    // Before the recording: the engine brought up to speed, and the idle settling.
+    double warmUpSeconds(SoundRenderer::Scene scene) {
+        using Scene = SoundRenderer::Scene;
+        return (scene == Scene::Steady || scene == Scene::Pull) ? 1.0 : (scene == Scene::Start ? 0.0 : 0.5);
+    }
+
+    double settleSeconds(SoundRenderer::Scene scene) {
+        return (scene == SoundRenderer::Scene::Idle || scene == SoundRenderer::Scene::Revs) ? 3.0 : 0.0;
+    }
+
+    double liftOffSeconds(const SoundRenderer::Job &job) {
+        return (job.scene == SoundRenderer::Scene::Pull && job.liftOff) ? 0.4 * job.seconds : 0.0;
+    }
+
+    // Long enough for the cost of a step to show, short enough to wait for: the Euler model's pipes take
+    // some seconds for it.
+    constexpr double TrialSeconds = 0.3;
+}
+
+double SoundRenderer::simulatedSeconds(const Job &job) {
+    return warmUpSeconds(job.scene) + settleSeconds(job.scene) + job.seconds + liftOffSeconds(job);
+}
+
+int SoundRenderer::threadsFor(const Job &job) {
+    // One core is left for the window and the engine being driven, which takes a single thread meanwhile.
+    return job.threads > 0 ? job.threads : std::max(1, engine_loader::pipeThreads() - 1);
+}
+
+double SoundRenderer::getElapsed() const {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - m_started).count();
+}
+
+double SoundRenderer::getEstimate(const Job &job) const {
+    const double cost = m_cost;
+    return cost < 0 ? -1 : m_loadTime + cost * simulatedSeconds(job);
+}
+
+void SoundRenderer::stopEstimate() {
+    m_estimateCancel = true;
+    if (m_estimateThread.joinable()) m_estimateThread.join();
+    m_estimating = false;
+}
+
+void SoundRenderer::estimate(const Job &job) {
+    if (m_running) return;
+    stopEstimate();
+    m_estimateCancel = false;
+    m_estimating = true;
+    m_estimateThread = std::thread(&SoundRenderer::measure, this, job);
+}
+
+void SoundRenderer::measure(Job job) {
+    engine_loader::lowerPriority();
+    const auto started = std::chrono::steady_clock::now();
+    const std::unique_ptr<LoadedEngine> loaded = engine_loader::load(job.script, job.scriptPath, job.simulation);
+    if (!loaded->errors.empty() || m_estimateCancel) {
+        m_cost = -1;
+        m_estimating = false;
+        return;
+    }
+    const double loading = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+
+    Engine *engine = loaded->engine;
+    Simulator *simulator = loaded->simulator;
+    simulator->setPipeThreads(threadsFor(job));
+    engine->getIgnitionModule()->m_enabled = true;
+    simulator->m_dyno.m_maxTorque = units::torque(10000.0, units::ft_lb);
+    // At a speed of the scene: the pipes cost the same at any, the cylinders a little more at more.
+    const bool loads = job.scene == Scene::Steady || job.scene == Scene::Pull;
+    const double rpm = (job.scene == Scene::Pull) ? 0.5 * (job.rpm + job.endRpm)
+        : (loads ? job.rpm : units::toRpm(0.25 * engine->getRedline()));
+    const double throttle = loads ? job.throttle : 0.05;
+    engine_loader::warmUp(loaded.get(), rpm, throttle, 0.05, &m_estimateCancel);
+    simulator->m_dyno.m_enabled = simulator->m_dyno.m_hold = true;
+
+    std::vector<int16_t> rear(Recording::SampleRate), front(Recording::SampleRate);
+    const auto trial = std::chrono::steady_clock::now();
+    double simulated = 0;
+    while (simulated < TrialSeconds && !m_estimateCancel) {
+        simulated += engine_loader::runFrame(simulator);
+        simulator->synthesizer().readAudioOutput((int)rear.size(), rear.data(), front.data());
+    }
+    if (!m_estimateCancel && simulated > 0) {
+        m_loadTime = loading;
+        m_cost = std::chrono::duration<double>(std::chrono::steady_clock::now() - trial).count() / simulated;
+    }
+    m_estimating = false;
 }
 
 void SoundRenderer::wait() {
@@ -43,6 +134,8 @@ void SoundRenderer::wait() {
 void SoundRenderer::start(const Job &job) {
     if (m_running) return;
     wait();
+    stopEstimate();
+    m_started = std::chrono::steady_clock::now();
     m_error.clear();
     m_files.clear();
     m_progress = 0;
@@ -93,7 +186,7 @@ void SoundRenderer::run(Job job) {
     };
 
     const std::unique_ptr<LoadedEngine> loaded =
-        engine_loader::load(job.script, job.scriptPath, job.setsPipes ? &job.pipes : nullptr);
+        engine_loader::load(job.script, job.scriptPath, job.simulation);
     if (!loaded->errors.empty()) return finish(loaded->errors, {});
 
     Engine *engine = loaded->engine;
@@ -101,22 +194,22 @@ void SoundRenderer::run(Job job) {
     Synthesizer::AudioParameters audio = job.useEngineAudio ? engine_loader::defaultAudio(*loaded) : job.audio;
     engine_loader::applyMix(job.mix, &audio);
     simulator->synthesizer().setAudioParameters(audio);
-    // One core is left for the window and the engine being driven, which takes a single thread meanwhile.
-    simulator->setPipeThreads(job.threads > 0 ? job.threads : std::max(1, engine_loader::pipeThreads() - 1));
+    simulator->setPipeThreads(threadsFor(job));
 
     // The engine is warm and its sound under way before the recording starts, but for a cold start.
     engine->getIgnitionModule()->m_enabled = true;
     simulator->m_dyno.m_maxTorque = units::torque(10000.0, units::ft_lb);
     if (job.scene == Scene::Steady || job.scene == Scene::Pull) {
-        engine_loader::warmUp(loaded.get(), job.rpm, job.throttle, 1.0, &m_cancel);
+        engine_loader::warmUp(loaded.get(), job.rpm, job.throttle, warmUpSeconds(job.scene), &m_cancel);
         simulator->m_dyno.m_enabled = simulator->m_dyno.m_hold = true;
     }
     else if (job.scene != Scene::Start) {
-        engine_loader::warmUp(loaded.get(), units::toRpm(0.25 * engine->getRedline()), 0.05, 0.5, &m_cancel);
+        engine_loader::warmUp(
+            loaded.get(), units::toRpm(0.25 * engine->getRedline()), 0.05, warmUpSeconds(job.scene), &m_cancel);
     }
 
-    const double settle = (job.scene == Scene::Idle || job.scene == Scene::Revs) ? 3.0 : 0.0;
-    const double liftOff = (job.scene == Scene::Pull && job.liftOff) ? 0.4 * job.seconds : 0.0;
+    const double settle = settleSeconds(job.scene);
+    const double liftOff = liftOffSeconds(job);
     const double total = job.seconds + liftOff;
 
     Recording recording;

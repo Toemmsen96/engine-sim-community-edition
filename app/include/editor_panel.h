@@ -38,6 +38,8 @@ class EditorPanel {
         void updateRender();
         void updatePopups();
         void updateMix();
+        // How long the render will take, measured again whenever what it depends on changes.
+        void updateEstimate();
 
         void open(const std::string &path);
         void save();
@@ -58,6 +60,9 @@ class EditorPanel {
         std::string m_renderFolder;
         std::vector<std::string> m_files;
         bool m_wasRendering = false;
+        // What the render's estimate was measured for, and when to measure again (0: not wanted).
+        std::string m_estimateKey;
+        double m_estimateWanted = 0;
 };
 
 #endif /* ATG_ENGINE_SIM_EDITOR_PANEL_H */

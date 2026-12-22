@@ -91,6 +91,68 @@ namespace {
         return true;
     }
 
+    // How finely the engine is simulated: the steps a second and the gas's steps within each. Returns whether
+    // either changed. scriptFrequency is what the script sets, shown with "as the script says".
+    bool resolutionChoice(SimulationSettings *settings, double scriptFrequency, float width) {
+        static const double frequencies[] = { 0, 10000, 15000, 20000, 25000, 30000, 40000 };
+        static const int steps[] = { 0, 1, 2, 3, 4, 6, 8 };
+        bool changed = false;
+
+        char script[64];
+        snprintf(script, sizeof(script), "As the script says (%.0f)", scriptFrequency);
+        int f = 0;
+        for (int i = 0; i < IM_ARRAYSIZE(frequencies); ++i) if (frequencies[i] == settings->frequency) f = i;
+        ImGui::SetNextItemWidth(width);
+        char shown[64];
+        snprintf(shown, sizeof(shown), "%.0f", frequencies[f]);
+        if (ImGui::BeginCombo("Steps a second", f == 0 ? script : shown)) {
+            for (int i = 0; i < IM_ARRAYSIZE(frequencies); ++i) {
+                char name[64];
+                if (i == 0) snprintf(name, sizeof(name), "%s", script);
+                else snprintf(name, sizeof(name), "%.0f%s", frequencies[i], frequencies[i] < 20000 ? ": less treble" : "");
+                if (ImGui::Selectable(name, i == f) && i != f) {
+                    settings->frequency = frequencies[i];
+                    changed = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
+        tip("The engine's steps, and the sound's samples: above 0.4 of this the treble is cut off, so below\n"
+            "20000 a second the sound gets duller. More steps cost more time.");
+
+        int s = 0;
+        for (int i = 0; i < IM_ARRAYSIZE(steps); ++i) if (steps[i] == settings->fluidSteps) s = i;
+        ImGui::SetNextItemWidth(width);
+        snprintf(shown, sizeof(shown), "%d", steps[s]);
+        if (ImGui::BeginCombo("Gas steps in each", s == 0 ? "4, as usual" : shown)) {
+            for (int i = 0; i < IM_ARRAYSIZE(steps); ++i) {
+                snprintf(shown, sizeof(shown), "%d", steps[i]);
+                if (ImGui::Selectable(i == 0 ? "4, as usual" : shown, i == s) && i != s) {
+                    settings->fluidSteps = steps[i];
+                    changed = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
+        tip("The valves, the cylinders' gas and the pipes step this many times within each step. The waveguide\n"
+            "costs about half as much with 2 as with 4, and loses some treble at high revs. The Euler model's\n"
+            "pipes take the steps they need either way.");
+
+        const double frequency = settings->frequency > 0 ? settings->frequency : scriptFrequency;
+        const int fluid = settings->fluidSteps > 0 ? settings->fluidSteps : 4;
+        ImGui::TextColored(Grey, "The gas steps %.0f thousand times a second", frequency * fluid / 1000);
+        return changed;
+    }
+
+    // "1 min 20 s", "35 s", "0.8 s".
+    std::string duration(double seconds) {
+        char text[32];
+        if (seconds < 10) snprintf(text, sizeof(text), "%.1f s", seconds);
+        else if (seconds < 60) snprintf(text, sizeof(text), "%.0f s", seconds);
+        else snprintf(text, sizeof(text), "%d min %02d s", (int)(seconds / 60), (int)std::fmod(seconds, 60.0));
+        return text;
+    }
+
     float columnWidth(int columns) {
         return (ImGui::GetContentRegionAvail().x - (columns - 1) * ImGui::GetStyle().ItemSpacing.x) / columns;
     }
@@ -336,12 +398,16 @@ void EditorPanel::updateDrive() {
     ImGui::Checkbox("Keep it idling", &m_app->getIdleControl());
     tip("Opens the throttle a little when the engine is about to stall");
 
-    bool sets = m_app->setsLivePipes();
-    PipeModel model = m_app->getLivePipes();
+    SimulationSettings live = m_app->getLiveSimulation();
     ImGui::SetNextItemWidth(-90);
-    if (pipeChoice("Pipes", &sets, &model)) m_app->setLivePipes(sets, model);
+    bool changed = pipeChoice("Pipes", &live.setsPipes, &live.pipes);
     tip("How the running engine's pipes carry the gas and the sound. Only the Euler model's are what the\n"
         "script's sound is made with, but they run several times slower than real time.");
+    if (ImGui::TreeNode("Resolution")) {
+        changed |= resolutionChoice(&live, m_app->getScriptFrequency(), -150);
+        ImGui::TreePop();
+    }
+    if (changed) m_app->setLiveSimulation(live);
 }
 
 void EditorPanel::updateTune() {
@@ -534,8 +600,10 @@ void EditorPanel::updateRender() {
     }
     if (pull) ImGui::Checkbox("Lift off at the end", &m_job.liftOff);
     ImGui::SetNextItemWidth(width);
-    pipeChoice("Pipes", &m_job.setsPipes, &m_job.pipes);
+    pipeChoice("Pipes", &m_job.simulation.setsPipes, &m_job.simulation.pipes);
     tip("How the pipes carry the gas and the sound in the file, whatever the running engine uses");
+    resolutionChoice(&m_job.simulation, m_app->getScriptFrequency(), width);
+    updateEstimate();
 
     ImGui::SeparatorText("File");
     ImGui::Checkbox("Exhaust and engine bay in files of their own too", &m_job.stems);
@@ -543,7 +611,14 @@ void EditorPanel::updateRender() {
     ImGui::InputText("Folder", &m_renderFolder);
 
     if (renderer.isRunning()) {
-        ImGui::ProgressBar(renderer.getProgress(), ImVec2(-90, 0));
+        // From how fast it has gone so far, once that says something; before, from the estimate.
+        const float progress = renderer.getProgress();
+        const double elapsed = renderer.getElapsed();
+        const double expected = renderer.getEstimate(m_job);
+        const double left = progress > 0.03f ? elapsed * (1 - progress) / progress
+            : (expected > 0 ? std::max(expected - elapsed, 0.0) : -1);
+        const std::string text = left >= 0 ? duration(left) + " left" : "";
+        ImGui::ProgressBar(progress, ImVec2(-90, 0), text.empty() ? nullptr : text.c_str());
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(-1, 0))) renderer.cancel();
         m_wasRendering = true;
@@ -597,6 +672,40 @@ void EditorPanel::updateRender() {
         tip(m_files[i].c_str());
         ImGui::PopID();
     }
+}
+
+void EditorPanel::updateEstimate() {
+    SoundRenderer &renderer = m_app->getRenderer();
+    // Measured again once the script or the simulation's settings have stayed the same for a moment.
+    const std::string key = m_app->getDocument().getText() + "|" + std::to_string((int)m_job.simulation.setsPipes)
+        + std::to_string((int)m_job.simulation.pipes) + "|" + std::to_string(m_job.simulation.frequency) + "|"
+        + std::to_string(m_job.simulation.fluidSteps) + "|" + std::to_string((int)m_job.scene);
+    const double now = ImGui::GetTime();
+    if (key != m_estimateKey) {
+        m_estimateKey = key;
+        m_estimateWanted = now + 1.5;
+    }
+    if (m_estimateWanted > 0 && now >= m_estimateWanted && !renderer.isBusy()) {
+        m_estimateWanted = 0;
+        SoundRenderer::Job job = m_job;
+        job.script = m_app->getDocument().getText();
+        job.scriptPath = m_app->getDocument().getPath();
+        renderer.estimate(job);
+    }
+
+    const double expected = renderer.getEstimate(m_job);
+    if (renderer.isEstimating() || m_estimateWanted > 0) {
+        ImGui::TextColored(Grey, expected > 0 ? "About %s; measuring again..." : "Measuring how long it takes...",
+            duration(expected).c_str());
+    }
+    else if (expected > 0) {
+        ImGui::Text("About %s", duration(expected).c_str());
+        ImGui::SameLine();
+        ImGui::TextColored(Grey, "(%.2f s for each second simulated, %.0f s of it)",
+            renderer.getEstimatedCost(), SoundRenderer::simulatedSeconds(m_job));
+    }
+    tip("Measured by running the engine for a moment, as the render would, with the cores it would use.\n"
+        "Pulls to high revs take a little longer than this.");
 }
 
 void EditorPanel::open(const std::string &path) {
