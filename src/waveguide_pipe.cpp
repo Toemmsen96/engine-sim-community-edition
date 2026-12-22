@@ -44,8 +44,10 @@ namespace {
     // A square channel's laminar friction, as GasPipe has it: the drop in pressure per metre is this times
     // mu u / d^2.
     constexpr double ChannelFriction = 28.5;
-    // The share of what would bring a volume to a pipe's face that may flow between them in one step.
-    constexpr double VolumeShare = 0.5;
+    // The share of what would bring a volume to a pipe's face that may flow between them in one step. With
+    // half, the Audi i5's exhaust runners (50 cc) and their primaries overshot each other at two gas steps
+    // (25 us) and whistled at 2.3 kHz, 24 dB above Euler; a quarter costs at most 1.5% of the torque there.
+    constexpr double VolumeShare = 0.25;
     // The least pressure at a pipe's face (Pa).
     constexpr double MinPressure = 1000;
     // The Fanning friction factor of the walls, as for turbulent flow at a Reynolds number of about 60000.
