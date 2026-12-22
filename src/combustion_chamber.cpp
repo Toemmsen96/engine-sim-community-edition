@@ -242,209 +242,140 @@ void CombustionChamber::update(double dt) {
     m_exhaustLift = m_head->exhaustValveLift(m_piston->getCylinderIndex());
     m_intakeFlowRate = m_head->intakeFlowRateAt(m_intakeLift);
     m_exhaustFlowRate = m_head->exhaustFlowRateAt(m_exhaustLift);
-    m_firstFluidStep = true;
     m_stepTime = dt;
 }
 
-void CombustionChamber::flow(double dt) {
-    const bool firstFluidStep = m_firstFluidStep;
-    m_firstFluidStep = false;
-
-    // Between the volumes gas sloshes fast, which is what the fluid steps are for. Heat lost to the walls and
-    // blow-by past the piston are slow, so the first fluid step does them for the whole simulation step, and
-    // so it does with the swirl dying away in a cylinder whose valves are both shut.
-    const bool valvesShut = (m_intakeFlowRate == 0 && m_exhaustFlowRate == 0);
-
-    if (m_system.temperature() > m_peakTemperature) {
-        m_peakTemperature = m_system.temperature();
-    }
+// Between the volumes gas sloshes fast, which is what the fluid steps are for. Heat lost to the walls and
+// blow-by past the piston are slow, so they are done here for the whole simulation step, and so is the swirl
+// dying away in a cylinder whose valves are both shut.
+void CombustionChamber::beginFlow() {
+    m_peakTemperature = std::fmax(m_peakTemperature, m_system.temperature());
 
     // As set by update().
-    const double volume = m_system.volume();
-    const double cylinderHeight = volume / m_cylinderCrossSectionSurfaceArea;
-    if (firstFluidStep) {
-        const double cylinderSurfaceArea =
-            cylinderHeight * constants::pi * m_head->getCylinderBank()->getBore()
-            + m_cylinderCrossSectionSurfaceArea * 2;
+    const double cylinderHeight = m_system.volume() / m_cylinderCrossSectionSurfaceArea;
+    const double cylinderSurfaceArea =
+        cylinderHeight * constants::pi * m_head->getCylinderBank()->getBore()
+        + m_cylinderCrossSectionSurfaceArea * 2;
 
-        const double cylinderHeatTransfer = m_engine->getCylinderHeatTransfer();
-        if (cylinderHeatTransfer > 0) {
-            const double h = cylinderHeatTransfer * wall_heat::woschni(
-                m_head->getCylinderBank()->getBore(),
-                m_system.pressure(),
-                m_system.temperature(),
-                calculateMeanPistonSpeed());
-            wall_heat::exchange(
-                &m_system, h, cylinderSurfaceArea, m_engine->getCylinderWallTemperature(), m_stepTime);
-        }
-        else {
-            const double dT = m_engine->getCylinderWallTemperature() - m_system.temperature();
-            m_system.changeEnergy(dT * cylinderSurfaceArea * 100 * m_stepTime);
-        }
-        m_system.flow(m_piston->getBlowbyK(), m_stepTime, m_crankcasePressure, units::celcius(25.0));
-    }
-
-    Intake *intake = m_head->getIntake(m_piston->getCylinderIndex());
-    ExhaustSystem *exhaust = m_head->getExhaustSystem(m_piston->getCylinderIndex());
-
-    GasSystem::FlowParameters flowParams;
-    flowParams.dt = dt;
-
-    flowParams.k_flow = m_manifoldToRunnerFlowRate;
-    flowParams.crossSectionArea_0 = intake->getPlenumCrossSectionArea();
-    flowParams.crossSectionArea_1 = m_head->getIntakeRunnerCrossSectionArea();
-    flowParams.direction_x = 1.0;
-    flowParams.direction_y = 0.0;
-    flowParams.system_0 = &intake->m_system;
-    flowParams.system_1 = &m_intakeRunnerAndManifold;
-    GasSystem::flow(flowParams);
-
-    m_intakeRunnerAndManifold.dissipateExcessVelocity();
-
-    flowParams.k_flow = m_intakeFlowRate;
-    flowParams.crossSectionArea_0 = m_head->getIntakeRunnerCrossSectionArea();
-    flowParams.crossSectionArea_1 = volume / cylinderHeight;
-    flowParams.direction_x = 1.0;
-    flowParams.direction_y = 0.0;
-    flowParams.system_0 = &m_intakeRunnerAndManifold;
-    flowParams.system_1 = &m_system;
-    const double intakeFlow = GasSystem::flow(flowParams);
-
-    if (m_intakeFlowRate != 0) {
-        m_intakeRunnerAndManifold.dissipateExcessVelocity();
-        m_system.dissipateExcessVelocity();
-    }
-
-    flowParams.k_flow = m_exhaustFlowRate;
-    flowParams.crossSectionArea_0 = volume / cylinderHeight;
-    flowParams.crossSectionArea_1 = m_head->getExhaustRunnerCrossSectionArea();
-    flowParams.direction_x = 1.0;
-    flowParams.direction_y = 0.0;
-    flowParams.system_0 = &m_system;
-    flowParams.system_1 = &m_exhaustRunnerAndPrimary;
-    const double exhaustFlow = GasSystem::flow(flowParams);
-
-    if (m_exhaustFlowRate != 0) m_system.dissipateExcessVelocity();
-    m_exhaustRunnerAndPrimary.dissipateExcessVelocity();
-
-    flowParams.k_flow = m_primaryToCollectorFlowRate;
-    flowParams.crossSectionArea_0 = m_head->getExhaustRunnerCrossSectionArea();
-    flowParams.crossSectionArea_1 = exhaust->getCollectorCrossSectionArea();
-    flowParams.direction_x = 1.0;
-    flowParams.direction_y = 0.0;
-    flowParams.system_0 = &m_exhaustRunnerAndPrimary;
-    flowParams.system_1 = exhaust->getSystem();
-    const double collectorFlow = GasSystem::flow(flowParams);
-    m_lastTimestepCollectorFlow += collectorFlow;
-
-    const double exhaustHeatTransfer = m_engine->getExhaustHeatTransfer();
-    m_exhaustHeatFlow += 0.5 * (std::abs(exhaustFlow) + std::abs(collectorFlow));
-    if (exhaustHeatTransfer > 0 && ++m_exhaustHeatStep >= wall_heat::PipeStepInterval) {
-        const double stepTime = dt * m_exhaustHeatStep;
-        const double molarRate = m_exhaustHeatFlow / stepTime;
-        m_exhaustHeatStep = 0;
-        m_exhaustHeatFlow = 0;
-        const double h = exhaustHeatTransfer * wall_heat::pipe(
-            &m_exhaustRunnerAndPrimary,
-            molarRate,
-            m_head->getExhaustRunnerCrossSectionArea(),
-            m_exhaustRunnerDiameter);
+    const double cylinderHeatTransfer = m_engine->getCylinderHeatTransfer();
+    if (cylinderHeatTransfer > 0) {
+        const double h = cylinderHeatTransfer * wall_heat::woschni(
+            m_head->getCylinderBank()->getBore(),
+            m_system.pressure(),
+            m_system.temperature(),
+            calculateMeanPistonSpeed());
         wall_heat::exchange(
-            &m_exhaustRunnerAndPrimary,
-            h,
-            constants::pi * m_exhaustRunnerDiameter * m_exhaustRunnerLength,
-            m_engine->getExhaustWallTemperature(),
-            stepTime);
+            &m_system, h, cylinderSurfaceArea, m_engine->getCylinderWallTemperature(), m_stepTime);
+    }
+    else {
+        const double dT = m_engine->getCylinderWallTemperature() - m_system.temperature();
+        m_system.changeEnergy(dT * cylinderSurfaceArea * 100 * m_stepTime);
+    }
+    m_system.flow(m_piston->getBlowbyK(), m_stepTime, m_crankcasePressure, units::celcius(25.0));
+
+    if (valvesShut()) m_system.updateVelocity(m_stepTime, 0.5);
+}
+
+// Heat lost to the exhaust runner's walls, from the moles that went through it in the fluid steps.
+void CombustionChamber::endFlow(double exhaustHeatFlow, double dt, int fluidSteps) {
+    const double exhaustHeatTransfer = m_engine->getExhaustHeatTransfer();
+    m_exhaustHeatFlow += exhaustHeatFlow;
+    m_exhaustHeatStep += fluidSteps;
+    if (exhaustHeatTransfer <= 0 || m_exhaustHeatStep < wall_heat::PipeStepInterval) return;
+
+    const double stepTime = dt * m_exhaustHeatStep;
+    const double molarRate = m_exhaustHeatFlow / stepTime;
+    m_exhaustHeatStep = 0;
+    m_exhaustHeatFlow = 0;
+    const double h = exhaustHeatTransfer * wall_heat::pipe(
+        &m_exhaustRunnerAndPrimary,
+        molarRate,
+        m_head->getExhaustRunnerCrossSectionArea(),
+        m_exhaustRunnerDiameter);
+    wall_heat::exchange(
+        &m_exhaustRunnerAndPrimary,
+        h,
+        constants::pi * m_exhaustRunnerDiameter * m_exhaustRunnerLength,
+        m_engine->getExhaustWallTemperature(),
+        stepTime);
+}
+
+// The flame spreading for one fluid step.
+void CombustionChamber::burn(double dt, bool firstFluidStep) {
+    const double volume = m_system.volume();
+    CylinderBank *bank = m_head->getCylinderBank();
+    const double totalTravel_x = bank->getBore() / 2;
+    const double totalTravel_y = volume / bank->boreSurfaceArea();
+    const double expansion = volume / m_flameEvent.lastVolume;
+    const double lastTravel_x = m_flameEvent.travel_x;
+    const double lastTravel_y = m_flameEvent.travel_y * expansion;
+
+    if (firstFluidStep) {
+        // The unburned mixture ahead of the flame, compressed without loss since the spark,
+        // sets how fast the flame eats into it.
+        const double gamma = m_system.heatCapacityRatio();
+        const double P = m_system.pressure();
+        const double T_unburned = m_flameEvent.ignitionTemperature
+            * std::pow(std::fmax(P, 1.0) / m_flameEvent.ignitionPressure, (gamma - 1) / gamma);
+        m_burningVelocity = m_fuel->flameSpeed(
+            m_flameEvent.turbulence,
+            m_flameEvent.afr,
+            T_unburned,
+            P,
+            0.0,  // the firing pressure, which flameSpeed doesn't use
+            units::pressure(160, units::psi));
+        m_flameEvent.flameSpeed = m_burningVelocity;
+
+        // Burnt gas takes up several times the room the mixture did (densityRatio), so the
+        // flame front, which bounds the burnt gas, is pushed out faster than it burns: up to
+        // densityRatio times while most of the chamber is still unburned. The heat capacity
+        // here is that of hot combustion products, about 4.5 R per mole.
+        m_densityRatio = std::clamp(
+            1.0 + m_flameEvent.heatPerMol / (4.5 * constants::R * T_unburned), 1.0, 8.0);
     }
 
-    m_intakeRunnerAndManifold.updateVelocity(dt, intake->getVelocityDecay());
-    if (!valvesShut) m_system.updateVelocity(dt, 0.5);
-    else if (firstFluidStep) m_system.updateVelocity(m_stepTime, 0.5);
-    m_exhaustRunnerAndPrimary.updateVelocity(dt, exhaust->getVelocityDecay());
+    const double densityRatio = m_densityRatio;
+    const double burnedVolumeShare = clamp(
+        (lastTravel_x * lastTravel_x * constants::pi * lastTravel_y) / volume);
+    const double flameSpeed =
+        m_burningVelocity * (1.0 + (densityRatio - 1.0) * (1.0 - burnedVolumeShare));
 
-    if (std::abs(intakeFlow) > 1E-9 && m_lit) {
+    m_flameEvent.travel_x =
+        std::fmin(lastTravel_x + dt * flameSpeed, totalTravel_x);
+    m_flameEvent.travel_y =
+        std::fmin(lastTravel_y + dt * flameSpeed, totalTravel_y);
+
+    if (lastTravel_x < m_flameEvent.travel_x || lastTravel_y < m_flameEvent.travel_y) {
+        const double burnedVolume =
+            m_flameEvent.travel_x * m_flameEvent.travel_x
+            * constants::pi * m_flameEvent.travel_y;
+        const double prevBurnedVolume =
+            lastTravel_x * lastTravel_x * constants::pi * lastTravel_y;
+        const double litVolume = burnedVolume - prevBurnedVolume;
+
+        // The share burnt by mass, from the share of the chamber the burnt gas fills.
+        const double y_b = clamp(burnedVolume / volume);
+        const double massBurned = y_b / (densityRatio - y_b * (densityRatio - 1.0));
+        const double n =
+            std::fmax(massBurned - m_flameEvent.massBurned, 0.0) * m_flameEvent.total_n;
+        m_flameEvent.massBurned = std::fmax(massBurned, m_flameEvent.massBurned);
+
+        const double fuelBurned =
+            m_system.react(n * m_flameEvent.efficiency, m_flameEvent.globalMix);
+        const double massFuelBurned = fuelBurned * m_fuel->getMolecularMass();
+        m_system.changeEnergy(
+            massFuelBurned * m_fuel->getEnergyDensity());
+
+        m_flameEvent.lit_n += n;
+        m_flameEvent.percentageLit += litVolume / volume;
+
+        m_nBurntFuel += massFuelBurned;
+    }
+    else {
         m_lit = false;
     }
 
-    m_exhaustFlow = exhaustFlow;
-    m_lastTimestepTotalExhaustFlow += exhaustFlow;
-    m_lastTimestepTotalIntakeFlow += intakeFlow;
-
-    if (m_lit) {
-        CylinderBank *bank = m_head->getCylinderBank();
-        const double totalTravel_x = bank->getBore() / 2;
-        const double totalTravel_y = volume / bank->boreSurfaceArea();
-        const double expansion = volume / m_flameEvent.lastVolume;
-        const double lastTravel_x = m_flameEvent.travel_x;
-        const double lastTravel_y = m_flameEvent.travel_y * expansion;
-
-        if (firstFluidStep) {
-            // The unburned mixture ahead of the flame, compressed without loss since the spark,
-            // sets how fast the flame eats into it.
-            const double gamma = m_system.heatCapacityRatio();
-            const double P = m_system.pressure();
-            const double T_unburned = m_flameEvent.ignitionTemperature
-                * std::pow(std::fmax(P, 1.0) / m_flameEvent.ignitionPressure, (gamma - 1) / gamma);
-            m_burningVelocity = m_fuel->flameSpeed(
-                m_flameEvent.turbulence,
-                m_flameEvent.afr,
-                T_unburned,
-                P,
-                0.0,  // the firing pressure, which flameSpeed doesn't use
-                units::pressure(160, units::psi));
-            m_flameEvent.flameSpeed = m_burningVelocity;
-
-            // Burnt gas takes up several times the room the mixture did (densityRatio), so the
-            // flame front, which bounds the burnt gas, is pushed out faster than it burns: up to
-            // densityRatio times while most of the chamber is still unburned. The heat capacity
-            // here is that of hot combustion products, about 4.5 R per mole.
-            m_densityRatio = std::clamp(
-                1.0 + m_flameEvent.heatPerMol / (4.5 * constants::R * T_unburned), 1.0, 8.0);
-        }
-
-        const double densityRatio = m_densityRatio;
-        const double burnedVolumeShare = clamp(
-            (lastTravel_x * lastTravel_x * constants::pi * lastTravel_y) / volume);
-        const double flameSpeed =
-            m_burningVelocity * (1.0 + (densityRatio - 1.0) * (1.0 - burnedVolumeShare));
-
-        m_flameEvent.travel_x =
-            std::fmin(lastTravel_x + dt * flameSpeed, totalTravel_x);
-        m_flameEvent.travel_y =
-            std::fmin(lastTravel_y + dt * flameSpeed, totalTravel_y);
-
-        if (lastTravel_x < m_flameEvent.travel_x || lastTravel_y < m_flameEvent.travel_y) {
-            const double burnedVolume =
-                m_flameEvent.travel_x * m_flameEvent.travel_x
-                * constants::pi * m_flameEvent.travel_y;
-            const double prevBurnedVolume =
-                lastTravel_x * lastTravel_x * constants::pi * lastTravel_y;
-            const double litVolume = burnedVolume - prevBurnedVolume;
-
-            // The share burnt by mass, from the share of the chamber the burnt gas fills.
-            const double y_b = clamp(burnedVolume / volume);
-            const double massBurned = y_b / (densityRatio - y_b * (densityRatio - 1.0));
-            const double n =
-                std::fmax(massBurned - m_flameEvent.massBurned, 0.0) * m_flameEvent.total_n;
-            m_flameEvent.massBurned = std::fmax(massBurned, m_flameEvent.massBurned);
-
-            const double fuelBurned =
-                m_system.react(n * m_flameEvent.efficiency, m_flameEvent.globalMix);
-            const double massFuelBurned = fuelBurned * m_fuel->getMolecularMass();
-            m_system.changeEnergy(
-                massFuelBurned * m_fuel->getEnergyDensity());
-
-            m_flameEvent.lit_n += n;
-            m_flameEvent.percentageLit += litVolume / volume;
-
-            m_nBurntFuel += massFuelBurned;
-        }
-        else {
-            m_lit = false;
-        }
-
-        m_flameEvent.lastVolume = volume;
-    }
+    m_flameEvent.lastVolume = volume;
 }
 
 double CombustionChamber::lastEventAfr() const {

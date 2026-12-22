@@ -69,6 +69,11 @@ class PistonEngineSimulator : public Simulator {
 
         double *m_exhaustFlowStagingBuffer;
 
+        // The engine's own, as lists for chamber_flow.
+        std::vector<CombustionChamber *> m_chambers;
+        std::vector<ExhaustSystem *> m_exhaustSystems;
+        std::vector<Intake *> m_intakes;
+
         // Moles drawn into each intake over the last time step, the intake sound's source.
         std::vector<double> m_intakeStepFlow;
         // Two one-pole low-pass stages per cylinder that shape its turbulence noise.

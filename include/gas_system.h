@@ -9,6 +9,8 @@
 #include <cmath>
 
 class GasSystem {
+    friend struct ChamberFlowAccess;
+
     public:
         struct Mix {
             double p_fuel = 0.0;

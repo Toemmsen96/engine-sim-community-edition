@@ -13,6 +13,8 @@
 
 class Engine;
 class CombustionChamber : public atg_scs::ForceGenerator {
+    friend struct ChamberFlowAccess;
+
     public:
         struct Parameters {
             Piston *Piston;
@@ -79,9 +81,8 @@ class CombustionChamber : public atg_scs::ForceGenerator {
 
         void ignite();
         // To be called once per simulation step, after the bodies have moved. Works out what holds for the
-        // whole step, which flow() then uses in each of its fluid steps.
+        // whole step, which the fluid steps then use (see chamber_flow).
         void update(double dt);
-        void flow(double dt);
 
         double lastEventAfr() const;
 
@@ -129,9 +130,14 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         double m_cylinderCrossSectionSurfaceArea;
         double m_cylinderWidthApproximation;
 
-        // Whether the next call of flow() is the first since update(), and how long the simulation step is.
-        bool m_firstFluidStep = true;
-        double m_stepTime = 0;
+        double m_stepTime = 0;  // how long the simulation step is
+        bool valvesShut() const { return m_intakeFlowRate == 0 && m_exhaustFlowRate == 0; }
+        // The parts of the gas flow that are worked out one cylinder at a time: before a simulation step's
+        // fluid steps, in each while the mixture burns, and after them.
+        void beginFlow();
+        void burn(double dt, bool firstFluidStep);
+        void endFlow(double exhaustHeatFlow, double dt, int fluidSteps);
+
         // How fast the flame burns into the mixture (m/s) and how much the mixture expands as it does. They
         // change little within a simulation step, so its first fluid step works them out for all: they take
         // several powers and logarithms.

@@ -1,5 +1,6 @@
 #include "../include/piston_engine_simulator.h"
 
+#include "../include/chamber_flow.h"
 #include "../include/constants.h"
 #include "../include/units.h"
 
@@ -237,6 +238,12 @@ void PistonEngineSimulator::placeAndInitialize() {
         m_mechanical[i].exhaustLash = spread(0.57);
         m_mechanical[i].knock = spread(0.81);
     }
+    m_chambers.clear();
+    m_exhaustSystems.clear();
+    m_intakes.clear();
+    for (int i = 0; i < m_engine->getCylinderCount(); ++i) m_chambers.push_back(m_engine->getChamber(i));
+    for (int i = 0; i < m_engine->getExhaustSystemCount(); ++i) m_exhaustSystems.push_back(m_engine->getExhaustSystem(i));
+    for (int i = 0; i < m_engine->getIntakeCount(); ++i) m_intakes.push_back(m_engine->getIntake(i));
     m_intakeStepFlow.assign(m_engine->getIntakeCount(), 0.0);
     m_turbulenceFilter.assign(2 * m_engine->getCylinderCount(), 0.0);
     m_waveFilter.assign(2 * m_engine->getCylinderCount(), 0.0);
@@ -338,25 +345,18 @@ void PistonEngineSimulator::simulateStep_() {
         m_engine->getChamber(i)->resetLastTimestepIntakeFlow();
     }
 
-    const int exhaustSystemCount = m_engine->getExhaustSystemCount();
-    const int intakeCount = m_engine->getIntakeCount();
-    const double fluidTimestep = timestep / m_fluidSimulationSteps;
     std::fill(m_intakeStepFlow.begin(), m_intakeStepFlow.end(), 0.0);
-    for (int i = 0; i < m_fluidSimulationSteps; ++i) {
-        for (int j = 0; j < exhaustSystemCount; ++j) {
-            m_engine->getExhaustSystem(j)->process(fluidTimestep);
-        }
-
-        for (int j = 0; j < intakeCount; ++j) {
-            m_engine->getIntake(j)->process(fluidTimestep);
-            m_engine->getIntake(j)->m_flowRate += m_engine->getIntake(j)->m_flow;
-            m_intakeStepFlow[j] += m_engine->getIntake(j)->m_flow;
-        }
-
-        for (int j = 0; j < cylinderCount; ++j) {
-            m_engine->getChamber(j)->flow(fluidTimestep);
-        }
-    }
+    chamber_flow::Parameters flowParams;
+    flowParams.chambers = m_chambers.data();
+    flowParams.chamberCount = cylinderCount;
+    flowParams.exhaustSystems = m_exhaustSystems.data();
+    flowParams.exhaustSystemCount = static_cast<int>(m_exhaustSystems.size());
+    flowParams.intakes = m_intakes.data();
+    flowParams.intakeCount = static_cast<int>(m_intakes.size());
+    flowParams.intakeStepFlow = m_intakeStepFlow.data();
+    flowParams.timestep = timestep;
+    flowParams.fluidSteps = m_fluidSimulationSteps;
+    chamber_flow::simulate(flowParams);
 
     im->resetIgnitionEvents();
 }
