@@ -363,7 +363,7 @@ double WaveguidePipe::orifice(EndState &e, const SectionState &s, double k, floa
     const double shut = 2.0 * arriving;
     const double Y = s.stepAdmittance, pa = m_ambientPressure;
     const double soften = e.stiffness * m_dt;
-    const auto flowOf = [&](double x) { return Y * s.density * (x - shut); };
+    const auto flowOf = [&](double x) { return Y * densityRatio(x, pa) * (x - shut); };
     // Out of the pipe, the gas comes to the restriction with its speed: from p + rho u^2 / 2 at the face. From
     // p alone, an intake runner's charge lost its speed at the valve, and the engines breathed less than with
     // the Euler pipes, more so the faster they ran (the F20C at 8100 rpm 15% less torque, 9% with it).
@@ -479,7 +479,9 @@ float WaveguidePipe::endWave(EndState &e, const SectionState &s, float arriving,
     const double wide = s.area / std::sqrt(molarMass());
     const double k = (end.type == End::Type::Volume) ? wide : std::min(end.flowK, wide);
     const double x = orifice(e, s, k, arriving);
-    *flowIn = s.stepAdmittance * s.density * (x - 2.0 * arriving);
+    // As dense as the gas at the face, where it meets the restriction: with the section's mean, the runners
+    // filled the cylinders as small waves do, and the VTEC lost 85% of its torque at 7560 rpm (14% with it).
+    *flowIn = s.stepAdmittance * densityRatio(x, pa) * (x - 2.0 * arriving);
     *face = pressureOf(x, pa) - pa;
     return static_cast<float>(x - arriving);
 }
