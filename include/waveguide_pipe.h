@@ -41,6 +41,10 @@ class WaveguidePipe {
         // The loss of a section of this kind, as fitted against GasPipe's: none so far. A silencer's packing
         // and a catalyst's channels take their sound by themselves.
         static Loss lossOf(const Section &section);
+        // What a wave loses of its highs where the pipe widens or narrows at once, reflected or passed on: a
+        // pole at a cutoff that rises with the speed of sound c (m/s) and falls with the ratio of the areas.
+        // None where they differ by less than a tenth.
+        static Loss jumpLoss(double area, double nextArea, double c);
         static constexpr int MaxLossOrder = 6;
 
         struct Parameters {
@@ -54,7 +58,8 @@ class WaveguidePipe {
             double outsideHeat = 30.0;
             double ambientPressure = 101325.0;
             double ambientTemperature = 298.15;
-            // For fitting: each section's loss instead of its kind's.
+            // Each section's loss over its whole length instead of its kind's: an air filter's, or for fitting.
+            // It is spread over the pieces the section is cut into.
             std::vector<Loss> losses;
             // For tests: a silencer's packing left out.
             bool packing = true;

@@ -3,11 +3,11 @@
 //
 //   waveguide-fit <case> [temperature K] [Euler cell m] [pulse Pa] [pulse s] [steady Pa]
 //       from a volume at one end to the open air at the other, radiated. The cases are the M50's exhaust
-//       (m50, m50-nomuffler, m50-muffleronly), a plain pipe (plain), a silencer of absorption 0.3, 0.5 and
-//       0.8 (packed03, packed05, packed08) and a catalyst (honeycomb).
-//   waveguide-fit transmission <packed|honeycomb|plain> [absorption] [temperature K] [outer in] [length m] [pulse Pa]
-//       through one section between plain pipes, measured before and after it, the echoes gated out (timed
-//       for sound at 500 m/s: below about 600 K they overlap).
+//       (m50, m50-nomuffler, m50-muffleronly) and intake ducts (m50-intake, at 298 K), a plain pipe (plain), a
+//       silencer of absorption 0.3, 0.5 and 0.8 (packed03, packed05, packed08) and a catalyst (honeycomb).
+//   waveguide-fit transmission <packed|honeycomb|plain|wide> [absorption] [temperature K] [outer in] [length m] [pulse Pa]
+//       through one section between plain pipes of 2 in, measured before and after it, the echoes gated out.
+//       wide is a plain section `outer` wide, into which the pipe widens at once.
 //   waveguide-fit fit <packed|honeycomb> [absorption] [temperature K] [outer in] [length m] [order]
 //       searches the loss filter that passes most nearly what the GasPipe section does.
 //
@@ -69,6 +69,10 @@ namespace {
         }
         if (name == "m50-muffleronly") {
             return { plain(3.15, pipe), packed(0.45, pipe, 5.5 * inch, 0.3), plain(0.25 + 0.3 * pipe, pipe) };
+        }
+        if (name == "m50-intake") {
+            // From the throttle out: the tube, the airbox and the snorkel, which the air outside lengthens.
+            return { plain(0.5, 0.075), plain(0.42, 0.2), plain(0.25 + 0.3 * 0.07, 0.07) };
         }
         if (name == "m50") {
             return { plain(0.3, pipe), honeycomb(0.3, 2.3 * inch), plain(1.1, pipe), packed(0.45, pipe, 2.3 * inch, 0.5),
@@ -144,7 +148,9 @@ std::vector<double> transmission(bool waveguide, const GasPipe::Section &section
     std::vector<GasPipe::Section> s = { plain(lead, pipe), section, plain(lead, pipe) };
     std::vector<double> before, after;
     GasSystem tank;
-    const int n = static_cast<int>(2 * (lead - probe) / 500.0 / Step);  // before the far ends answer
+    // The speed of sound, near enough for timing (the ends' answers and the gate).
+    const double c = std::sqrt(1.38 * 8.314 / 0.029 * temperature);
+    const int n = static_cast<int>(2 * (lead - probe) / c / Step);  // before the far ends answer
     GasPipe euler;
     WaveguidePipe wave;
     // A wave pipe split where the probes are, so that its pressure there can be read.
@@ -185,7 +191,7 @@ std::vector<double> transmission(bool waveguide, const GasPipe::Section &section
         }
     }
     // Each probe only until the wave back from the section reaches the first (it would count twice).
-    const int back = static_cast<int>(2 * probe / 500.0 / Step);
+    const int back = static_cast<int>(2 * probe / c / Step);
     std::vector<double> gated(before);
     for (size_t k = 0; k < gated.size(); ++k) {
         double peak = 0;
@@ -255,7 +261,8 @@ int main(int argc, char **argv) {
         const double length = (argc > 6) ? atof(argv[6]) : 0.45;
         if (argc > 7) Loudness = atof(argv[7]);
         const GasPipe::Section section = (kind == "packed") ? packed(length, 0.0508, outer * 0.0254, absorption)
-            : (kind == "honeycomb") ? honeycomb(length, outer * 0.0254) : plain(1.0, 0.0508);
+            : (kind == "honeycomb") ? honeycomb(length, outer * 0.0254)
+            : (kind == "wide") ? plain(length, outer * 0.0254) : plain(1.0, 0.0508);
         std::vector<double> centres;
         const std::vector<double> a = transmission(false, section, temperature, &centres);
         const std::vector<double> b = transmission(true, section, temperature, &centres);
@@ -289,7 +296,9 @@ int main(int argc, char **argv) {
     WaveguidePipe::Parameters wp;
     wp.sections = s;
     // The waveguide's open end lags by itself as the air outside moves with it (see ExhaustSystem).
-    if (std::string(argv[1]).rfind("m50", 0) == 0) wp.sections.back().length -= 0.3 * 0.0508;
+    const std::string name = argv[1];
+    if (name == "m50-intake") wp.sections.back().length -= 0.3 * 0.07;
+    else if (name.rfind("m50", 0) == 0) wp.sections.back().length -= 0.3 * 0.0508;
     wp.ambientTemperature = 298.15;
     const std::vector<double> b = response(radiate(wave, wp, temperature, &in, amplitude, width, steady), in, &centres);
 

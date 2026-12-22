@@ -122,6 +122,23 @@ WaveguidePipe::Loss WaveguidePipe::lossOf(const Section &) {
     return {};
 }
 
+// Fitted against GasPipe, whose cells of 1 cm smear a sudden change of width over one and lose the highs of
+// what crosses or bounces off it (tools/waveguide_fit.cpp transmission wide): from a 2 in pipe into one of 4,
+// 6 and 8 in and out again, 1.0, 1.4 and 1.8 dB more at 2 kHz than the waveguide in air at 298 K, 2.7, 3.4 and
+// 4.1 dB at 3.2 kHz, and about half of that at 700 K. A pole at 21.3 c / sqrt(ln ratio) Hz at each change
+// gives those within about 1 dB to 3.2 kHz. Without it, the tube between a shut throttle and the airbox rang on
+// for a second at 1-5 kHz, where GasPipe's died away in a tenth to a fifth of that.
+WaveguidePipe::Loss WaveguidePipe::jumpLoss(double area, double nextArea, double c) {
+    constexpr double PerSpeed = 21.3;
+    const double ratio = std::max(area, nextArea) / std::max(std::min(area, nextArea), 1e-9);
+    if (ratio < 1.1) return {};
+    Loss loss;
+    loss.cutoff = PerSpeed * c / std::sqrt(std::log(ratio));
+    loss.order = 1;
+    loss.pass = 0;
+    return loss;
+}
+
 WaveguidePipe::WaveguidePipe() {
     /* void */
 }
@@ -176,6 +193,11 @@ void WaveguidePipe::initialize(const Parameters &params) {
             Section piece = s;
             piece.length = state.length;
             state.loss = lossOf(piece);
+        }
+        else {
+            // Each piece takes its share: the poles divided among them, and what gets past multiplied up again.
+            state.loss.order /= pieces;
+            state.loss.pass = std::pow(state.loss.pass, 1.0 / pieces);
         }
         state.stepAdmittance = state.admittance = state.area / state.c;
         m_firstPiece.push_back(pieceCount());
@@ -790,17 +812,26 @@ void WaveguideBank::build(double dt) {
 
     int line = 0, total = 0;
     for (WaveguidePipe *pipe : m_pipes) {
-        for (WaveguidePipe::SectionState &s : pipe->m_sections) {
+        const int pieces = pipe->pieceCount();
+        for (int i = 0; i < pieces; ++i) {
+            WaveguidePipe::SectionState &s = pipe->m_sections[i];
             s.forward = line;
             s.backward = line + 1;
             s.flowIn = s.flowOut = 0;
             const double delay = std::max(s.length * fs / s.c, 3.0);
             const int size = ringSize(s.length * fs / SlowestWave + MaxShift + 8);
-            const WaveguidePipe::Loss &loss = s.loss;
+            // The section's own loss, or else where its waves arrive at a change of width: forwards at the
+            // next piece, backwards at the one before.
+            const WaveguidePipe::Loss losses[2] = {
+                (s.loss.cutoff > 0 || i + 1 >= pieces) ? s.loss
+                    : WaveguidePipe::jumpLoss(s.area, pipe->m_sections[i + 1].area, s.c),
+                (s.loss.cutoff > 0 || i == 0) ? s.loss
+                    : WaveguidePipe::jumpLoss(s.area, pipe->m_sections[i - 1].area, s.c) };
             const double gamma = GasSystem::heatCapacityRatioAt(s.temperature);
             // Gas at rest: half its pressure in each wave.
             const float rest = static_cast<float>(0.5 * (pipe->m_initialPressure - pipe->m_ambientPressure));
             for (int k = 0; k < 2; ++k, ++line) {
+                const WaveguidePipe::Loss &loss = losses[k];
                 m_mean[line] = m_arriving[line] = rest;
                 for (int j = 0; j < WaveguidePipe::MaxLossOrder; ++j) m_low[line * WaveguidePipe::MaxLossOrder + j] = rest;
                 m_leaving[line] = rest;
@@ -815,7 +846,7 @@ void WaveguideBank::build(double dt) {
                 // The poles up to the order rounded up; the last counts for the fraction.
                 m_lossOrder[line] = (loss.cutoff > 0) ? static_cast<int>(std::ceil(loss.order)) : 0;
                 m_lossBlend[line] = static_cast<float>(1 - (std::ceil(loss.order) - loss.order));
-                m_lossCoefficient[line] = (loss.cutoff > 0) ? lowPassCoefficient(loss.cutoff, fs) : 1.0f;
+                m_lossCoefficient[line] = (loss.cutoff > 0) ? lowPassCoefficient(std::min(loss.cutoff, 0.45 * fs), fs) : 1.0f;
                 m_lossShelf[line] = static_cast<float>(loss.pass);
             }
         }
@@ -946,21 +977,22 @@ void WaveguideBank::run() {
         travel[m_start[l] + m_write[l]] = time;
     }
 
-    if (++m_settleCount == SettleSteps) {
+    const int steps = SettleSteps;
+    if (++m_settleCount == steps) {
         m_settleCount = 0;
-        for (WaveguidePipe *pipe : m_pipes) pipe->settle(dt, SettleSteps);
-        // What each line rises by, as triangles over two periods: in the j-th step after now, the last
-        // period's rise r0 gives (15.5 - j) / 256 of itself and this one's r1 (j + 0.5) / 256.
-        constexpr float Weight = 1.0f / (SettleSteps * SettleSteps);
+        for (WaveguidePipe *pipe : m_pipes) pipe->settle(dt, steps);
+        // What each line rises by, as triangles over two periods of n steps: in the j-th step after now, the
+        // last period's rise r0 gives (n - 0.5 - j) / n^2 of itself and this one's r1 (j + 0.5) / n^2.
+        const float Weight = 1.0f / (steps * steps);
         for (int l = 0; l < lines; ++l) {
             const float r1 = m_raise[l], r0 = m_lastRaise[l];
-            m_glide[l] = (0.5f * r1 + (SettleSteps - 0.5f) * r0) * Weight;
+            m_glide[l] = (0.5f * r1 + (steps - 0.5f) * r0) * Weight;
             m_glideStep[l] = (r1 - r0) * Weight;
             m_lastRaise[l] = r1;
             m_raise[l] = 0;
         }
         for (int l = 0; l < lines; ++l) {
-            m_steepGlide[l] = (m_targetSamplesPerPascal[l] - m_samplesPerPascal[l]) * (1.0f / SettleSteps);
+            m_steepGlide[l] = (m_targetSamplesPerPascal[l] - m_samplesPerPascal[l]) * (1.0f / steps);
         }
     }
 }
