@@ -119,30 +119,7 @@ void GasPipe::initialize(const Parameters &params) {
             double perimeter = constants::pi * diameter;
             double resistance[PackingLayers] = {}, inertance[PackingLayers] = {}, volume[PackingLayers] = {};
             double honeycomb = 0;
-            if (s.kind == Kind::Packed && s.packingArea > 0) {
-                // Gas flows through the core's holes into the first layer, and on through the fibre from the
-                // middle of each layer to the middle of the next. Radially, through a cylinder, the way from
-                // radius a to b counts as ln(b / a) / (2 pi) per metre of pipe.
-                const double outer = std::sqrt(4 * (s.area + s.packingArea) / constants::pi);
-                const double inner = 0.5 * diameter;
-                const double depth = std::max(0.5 * (outer - diameter), 0.004);
-                const double density = PackingDensity * std::clamp(s.packing, 0.0, 1.0);
-                const double sigma = ResistivityPerDensity * std::pow(density, ResistivityPower);
-                const double porosity = 1 - density / FibreDensity;
-                const double tortuosity = 1 + (PackingTortuosity - 1) * density / PackingDensity;
-                double first = depth * (PackingGrowth - 1) / (std::pow(PackingGrowth, PackingLayers) - 1);
-                double from = inner, edge = inner;
-                for (int k = 0; k < PackingLayers; ++k, first *= PackingGrowth) {
-                    const double middle = edge + 0.5 * first;
-                    const double way = std::log(middle / from) / (2 * constants::pi);
-                    resistance[k] = sigma * way;
-                    inertance[k] = tortuosity / porosity * way;
-                    if (k == 0) inertance[k] += HoleLength / (Perforation * 2 * constants::pi * inner);
-                    volume[k] = porosity * constants::pi * ((edge + first) * (edge + first) - edge * edge);
-                    from = middle;
-                    edge += first;
-                }
-            }
+            if (s.kind == Kind::Packed && s.packingArea > 0) packingLayers(s, resistance, inertance, volume);
             else if (s.kind == Kind::Honeycomb && s.channelDiameter > 0) {
                 honeycomb = s.channelDiameter;
                 perimeter = 4 * area / s.channelDiameter;
@@ -932,13 +909,43 @@ double GasPipe::walls(double dt, int from, int to) {
     return maxSpeed;
 }
 
+void GasPipe::packingLayers(const Section &s, double *resistance, double *inertance, double *volume) {
+    // Gas flows through the core's holes into the first layer, and on through the fibre from the middle of
+    // each layer to the middle of the next. Radially, through a cylinder, the way from radius a to b counts
+    // as ln(b / a) / (2 pi) per metre of pipe.
+    const double diameter = std::sqrt(4 * s.area / constants::pi);
+    const double outer = std::sqrt(4 * (s.area + s.packingArea) / constants::pi);
+    const double inner = 0.5 * diameter;
+    const double depth = std::max(0.5 * (outer - diameter), 0.004);
+    const double density = PackingDensity * std::clamp(s.packing, 0.0, 1.0);
+    const double sigma = ResistivityPerDensity * std::pow(density, ResistivityPower);
+    const double porosity = 1 - density / FibreDensity;
+    const double tortuosity = 1 + (PackingTortuosity - 1) * density / PackingDensity;
+    double first = depth * (PackingGrowth - 1) / (std::pow(PackingGrowth, PackingLayers) - 1);
+    double from = inner, edge = inner;
+    for (int k = 0; k < PackingLayers; ++k, first *= PackingGrowth) {
+        const double middle = edge + 0.5 * first;
+        const double way = std::log(middle / from) / (2 * constants::pi);
+        resistance[k] = sigma * way;
+        inertance[k] = tortuosity / porosity * way;
+        if (k == 0) inertance[k] += HoleLength / (Perforation * 2 * constants::pi * inner);
+        volume[k] = porosity * constants::pi * ((edge + first) * (edge + first) - edge * edge);
+        from = middle;
+        edge += first;
+    }
+}
+
+double GasPipe::packingScale(double temperature, double density) {
+    const double mu = 1.8e-5 * std::pow(std::max(temperature, 200.0) / 300.0, 0.7);
+    return mu / (ColdViscosity * density);
+}
+
 void GasPipe::packing(double dt, int from, int to) {
     const double R = constants::R, M = molarMass();
     for (auto it = std::lower_bound(m_packed.begin(), m_packed.end(), from); it != m_packed.end() && *it < to; ++it) {
         const int i = *it;
         const Primitive w = primitive(i);
         const double T = w.p * M / (w.rho * R);
-        const double mu = 1.8e-5 * std::pow(std::max(T, 200.0) / 300.0, 0.7);
         // The fibres hold the packing's gas at their own temperature, the gas's mean as the walls see it.
         // Were it to follow the core's temperature as a sound wave swings it, the packing's pressure would
         // swing with it without being worked on, and drive the flow past it to whistle.
@@ -946,7 +953,7 @@ void GasPipe::packing(double dt, int from, int to) {
         const int at = i * PackingLayers;
         const double flow = packingFlow(&m_packingMass[at], &m_packingFlow[at], &m_packingResistance[at],
                                         &m_packingInertance[at], &m_packingVolume[at], w.p, R * T / M / m_area[i],
-                                        R * fibre / M, mu / (ColdViscosity * w.rho), dt);
+                                        R * fibre / M, packingScale(T, w.rho), dt);
         if (flow > 0) {
             m_momentum[i] -= flow * w.u;
             m_energy[i] -= flow * ((GasSystem::internalEnergyPerMol(T) + R * T) / M + 0.5 * w.u * w.u);

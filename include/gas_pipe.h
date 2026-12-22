@@ -62,6 +62,16 @@ class GasPipe {
         // at low ones, which only fill and empty it: so it damps the rasp much more than the note.
         static constexpr int PackingLayers = 4;
 
+        // A packed section's layers, per metre of pipe: the resistance and inertance of the way into each
+        // (from the core, or the layer inside it), and its gas's volume.
+        static void packingLayers(const Section &s, double *resistance, double *inertance, double *volume);
+        // What the packing's resistance is multiplied by, for gas of this temperature (K) and density.
+        static double packingScale(double temperature, double density);
+        // The gas flowing from the core into the packing and through its layers over dt (see gas_pipe.cpp).
+        static double packingFlow(
+            double *layers, double *flows, const double *resistance, const double *inertance, const double *volume,
+            double pressure, double perCoreMass, double perMass, double scale, double dt);
+
         struct Parameters {
             std::vector<Section> sections;
             double cellLength = 0.01;
@@ -160,9 +170,6 @@ class GasPipe {
         double walls(double dt, int from, int to);
         void packing(double dt, int from, int to);
         double packingTemperature(int cell, double core) const;
-        static double packingFlow(
-            double *layers, double *flows, const double *resistance, const double *inertance, const double *volume,
-            double pressure, double perCoreMass, double perMass, double scale, double dt);
         void exchange(const End &end, double mass, double energy);
 
         double m_dx = 0.01;
