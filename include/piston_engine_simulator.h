@@ -110,7 +110,20 @@ class PistonEngineSimulator : public Simulator {
         void initializeDelayFilters();
         void writeMechanicalNoise(int channel, double attenuation);
         double smoothWave(double *state, double wave) const;
-        double contact(double *state, double force, double frequency) const;
+        static double contact(double *state, double force, double alpha);
+
+        // Coefficients of the one-pole low-passes whose cutoffs are fixed, for the time step they were
+        // worked out for.
+        struct LowPasses {
+            double timestep = 0;
+            double wave = 0;
+            double block = 0;
+            double valvetrain = 0;
+            double rustle = 0;
+            double outletMach = 0;
+        };
+        LowPasses m_lowPasses;
+        void updateLowPasses();
 
         // Hz; see smoothWave.
         static constexpr double WaveCutoff = 2500.0;

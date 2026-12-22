@@ -6,6 +6,7 @@
 #include "butterworth_low_pass_filter.h"
 #include "utilities.h"
 
+#include <cstring>
 #include <random>
 
 class JitterFilter : public Filter {

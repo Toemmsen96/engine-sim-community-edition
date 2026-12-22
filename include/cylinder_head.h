@@ -46,6 +46,9 @@ class CylinderHead : public Part {
         virtual void destroy();
 
         double intakeFlowRate(int cylinder) const;
+        // The same for a valve lift already known.
+        double intakeFlowRateAt(double lift) const;
+        double exhaustFlowRateAt(double lift) const;
         double exhaustFlowRate(int cylinder) const;
         double intakeValveLift(int cylinder) const;
         double exhaustValveLift(int cylinder) const;

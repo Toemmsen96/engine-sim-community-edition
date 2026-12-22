@@ -49,13 +49,19 @@ void CylinderHead::destroy() {
 }
 
 double CylinderHead::intakeFlowRate(int cylinder) const {
-    return m_intakePortFlow->sampleTriangle(
-            intakeValveLift(cylinder));
+    return intakeFlowRateAt(intakeValveLift(cylinder));
 }
 
 double CylinderHead::exhaustFlowRate(int cylinder) const {
-    return m_exhaustPortFlow->sampleTriangle(
-            exhaustValveLift(cylinder));
+    return exhaustFlowRateAt(exhaustValveLift(cylinder));
+}
+
+double CylinderHead::intakeFlowRateAt(double lift) const {
+    return m_intakePortFlow->sampleTriangle(lift);
+}
+
+double CylinderHead::exhaustFlowRateAt(double lift) const {
+    return m_exhaustPortFlow->sampleTriangle(lift);
 }
 
 double CylinderHead::intakeValveLift(int cylinder) const {

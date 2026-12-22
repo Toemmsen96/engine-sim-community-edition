@@ -4,7 +4,6 @@
 #include "filter.h"
 
 #include "constants.h"
-#include "ring_buffer.h"
 
 #include <cmath>
 
@@ -12,13 +11,7 @@ template <typename T_Real>
 class ButterworthLowPassFilter : public Filter {
 public:
     ButterworthLowPassFilter() {
-        m_y.initialize(4);
-        m_x.initialize(4);
-
-        for (int i = 0; i < 4; ++i) {
-            m_y.write(0);
-            m_x.write(0);
-        }
+        /* void */
     }
 
     virtual ~ButterworthLowPassFilter() {
@@ -26,29 +19,16 @@ public:
     }
 
     __forceinline T_Real fast_f(T_Real sample) {
-        const T_Real y_prev[4] = {
-            m_y.read(3),
-            m_y.read(2),
-            m_y.read(1),
-            m_y.read(0)
-        };
-
-        const T_Real x_prev[4] = {
-            m_x.read(3),
-            m_x.read(2),
-            m_x.read(1),
-            m_x.read(0)
-        };
-
-        T_Real const n = m_f_4 / m_a[0] * (sample + 4 * x_prev[0] + 6 * x_prev[1] + 4 * x_prev[2] + x_prev[3]);
-        T_Real const d = -m_a[1] * y_prev[0] - m_a[2] * y_prev[1] - m_a[3] * y_prev[2] - m_a[4] * y_prev[3];
+        T_Real const n = m_gain * (sample + 4 * m_x[0] + 6 * m_x[1] + 4 * m_x[2] + m_x[3]);
+        T_Real const d = -m_a[1] * m_y[0] - m_a[2] * m_y[1] - m_a[3] * m_y[2] - m_a[4] * m_y[3];
         T_Real const y = n + d;
 
-        m_x.removeBeginning(1);
-        m_x.write(sample);
-
-        m_y.removeBeginning(1);
-        m_y.write(y);
+        for (int i = 3; i > 0; --i) {
+            m_x[i] = m_x[i - 1];
+            m_y[i] = m_y[i - 1];
+        }
+        m_x[0] = sample;
+        m_y[0] = y;
 
         return y;
     }
@@ -67,14 +47,15 @@ public:
         m_a[3] = (-4.0 + 2.0 * (m + n) * f - 2.0 * (m + n) * f_3 + 4.0 * f_4) / m_a[0];
         m_a[4] = (1.0 - (n + m) * f + (2.0 + m * n) * f_2 - (m + n) * f_3 + f_4) / m_a[0];
 
-        m_f_4 = f_4;
+        m_gain = f_4 / m_a[0];
     }
 
 protected:
-    RingBuffer<T_Real> m_y;
-    RingBuffer<T_Real> m_x;
-    T_Real m_a[5];
-    T_Real m_f_4;
+    // The last four samples out and in, latest first.
+    T_Real m_y[4] = {};
+    T_Real m_x[4] = {};
+    T_Real m_a[5] = {};
+    T_Real m_gain = 0;
 };
 
 #endif /* ATG_ENGINE_SIM_BUTTERWORTH_LOW_PASS_FILTER_H */

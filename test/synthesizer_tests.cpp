@@ -3,6 +3,7 @@
 #include "../include/synthesizer.h"
 
 #include <chrono>
+#include <vector>
 
 using namespace std::chrono_literals;
 
@@ -187,4 +188,26 @@ TEST(SynthesizerTests, SynthesizerSystemTest) {
     synth.destroy();
 
     delete[] output;
+}
+
+TEST(SynthesizerTests, ConvolutionMatchesItsDefinition) {
+    constexpr int Samples = 37;  // not a multiple of anything the filter sums in
+    ConvolutionFilter filter;
+    filter.initialize(Samples);
+    for (int i = 0; i < Samples; ++i) {
+        filter.getImpulseResponse()[i] = 1.0f / (i + 1) * ((i % 3 == 0) ? -1 : 1);
+    }
+
+    std::vector<float> input;
+    for (int t = 0; t < 200; ++t) {
+        input.push_back(static_cast<float>((t * 7919) % 101) / 50.0f - 1.0f);
+
+        float expected = 0;
+        for (int i = 0; i < Samples && i <= t; ++i) {
+            expected += filter.getImpulseResponse()[i] * input[t - i];
+        }
+        EXPECT_NEAR(filter.f(input.back()), expected, 1E-5f);
+    }
+
+    filter.destroy();
 }

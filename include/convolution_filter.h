@@ -16,6 +16,7 @@ class ConvolutionFilter : public Filter {
         float *getImpulseResponse() { return m_impulseResponse; }
 
     protected:
+        // The last samples, latest first from m_shiftOffset on; twice as long as the response.
         float *m_shiftRegister;
         int m_shiftOffset;
 

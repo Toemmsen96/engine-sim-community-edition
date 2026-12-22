@@ -263,6 +263,10 @@ namespace atg_scs {
                 }
             }
 
+            // A row's T_Entries * T_Stride values, and all rows' T_Entries block indices, 0xFF for none.
+            __forceinline const double *getRow(int row) const { return m_matrix[row]; }
+            __forceinline const uint8_t *getBlocks() const { return m_blockData; }
+
             __forceinline int getWidth() const { return m_width; }
             __forceinline int getHeight() const { return m_height; }
 

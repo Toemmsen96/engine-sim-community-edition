@@ -51,6 +51,8 @@ target_include_directories(engine-sim
         "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_definitions(engine-sim PUBLIC ATG_ENGINE_SIM_PIRANHA_ENABLED
     "__forceinline=inline" "__int64=long long")  # MSVC keywords used in the code
+# Nothing reads errno after a square root, and without it the compiler can use the plain instruction.
+target_compile_options(engine-sim PRIVATE $<$<CXX_COMPILER_ID:Clang,AppleClang,GNU>:-fno-math-errno>)
 find_package(Threads REQUIRED)
 target_link_libraries(engine-sim PUBLIC Threads::Threads)
 

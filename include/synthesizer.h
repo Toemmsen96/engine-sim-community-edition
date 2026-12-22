@@ -137,7 +137,7 @@ class Synthesizer {
         int m_inputChannelCount;
         int m_inputBufferSize;
         int m_inputSamplesRead;
-        int m_latency;
+        int m_latency = 0;
         double m_inputWriteOffset;
         double m_lastInputSampleOffset;
 

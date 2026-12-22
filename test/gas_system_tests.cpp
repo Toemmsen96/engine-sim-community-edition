@@ -4,6 +4,7 @@
 #include "../include/units.h"
 #include "../include/csv_io.h"
 
+#include <cmath>
 #include <sstream>
 
 TEST(GasSystemTests, GasSystemSanity) {
@@ -815,4 +816,67 @@ TEST(GasSystemTests, GasVelocityStabilizesInClosedSystem) {
 
     csv.writeCsv("gas_system_test_output.csv", nullptr, '\t');
     csv.destroy();
+}
+
+TEST(GasSystemTests, PressureRatioPowerIsAccurate) {
+    for (double ratio = 0.45; ratio <= 1.0; ratio += 0.001) {
+        for (double exponent = 0.6; exponent <= 0.9; exponent += 0.05) {
+            const double exact = std::pow(ratio, exponent);
+            EXPECT_NEAR(GasSystem::pressureRatioPower(ratio, exponent) / exact, 1.0, 2E-6);
+        }
+    }
+}
+
+TEST(GasSystemTests, ClosedPassageChangesNothing) {
+    // Below the outside's pressure as well as above it.
+    for (double pressure : { 0.5, 2.0 }) {
+        GasSystem system, other;
+        system.initialize(units::pressure(pressure, units::atm), units::volume(1.0, units::L), units::celcius(100.0));
+        other.initialize(units::pressure(1.0, units::atm), units::volume(1.0, units::L), units::celcius(25.0));
+        const double n = system.n(), E = system.kineticEnergy();
+
+        EXPECT_EQ(system.flow(0.0, 0.1, units::pressure(1.0, units::atm), units::celcius(25.0)), 0.0);
+
+        GasSystem::FlowParameters params;
+        params.k_flow = 0.0;
+        params.dt = 0.1;
+        params.direction_x = 1.0;
+        params.direction_y = 0.0;
+        params.crossSectionArea_0 = params.crossSectionArea_1 = units::area(1.0, units::cm2);
+        params.system_0 = &system;
+        params.system_1 = &other;
+        EXPECT_EQ(GasSystem::flow(params), 0.0);
+
+        EXPECT_EQ(system.n(), n);
+        EXPECT_EQ(system.kineticEnergy(), E);
+    }
+}
+
+TEST(GasSystemTests, FlowConservesEnergyAndMomentumIsCappedAtTheSpeedOfSound) {
+    GasSystem source, sink;
+    source.setGeometry(0.1, 0.03, 1.0, 0.0);
+    sink.setGeometry(0.1, 0.03, 1.0, 0.0);
+    source.initialize(units::pressure(5.0, units::atm), units::volume(0.5, units::L), units::celcius(900.0));
+    sink.initialize(units::pressure(1.0, units::atm), units::volume(0.5, units::L), units::celcius(25.0));
+    const double n = source.n() + sink.n();
+    const double E = source.totalEnergy() + sink.totalEnergy();
+
+    GasSystem::FlowParameters params;
+    params.k_flow = GasSystem::k_28inH2O(200.0);
+    params.dt = 1 / 160000.0;
+    params.direction_x = 1.0;
+    params.direction_y = 0.0;
+    params.crossSectionArea_0 = params.crossSectionArea_1 = units::area(9.0, units::cm2);
+    params.system_0 = &source;
+    params.system_1 = &sink;
+    for (int i = 0; i < 2000; ++i) {
+        GasSystem::flow(params);
+        source.dissipateExcessVelocity();
+        sink.dissipateExcessVelocity();
+        EXPECT_LE(source.velocity_x(), source.c() * (1 + 1E-9));
+        EXPECT_LE(sink.velocity_x(), sink.c() * (1 + 1E-9));
+    }
+
+    EXPECT_NEAR((source.n() + sink.n()) / n, 1.0, 1E-9);
+    EXPECT_NEAR((source.totalEnergy() + sink.totalEnergy()) / E, 1.0, 1E-9);
 }

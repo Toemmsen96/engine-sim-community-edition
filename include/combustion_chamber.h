@@ -78,10 +78,16 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         bool popLitLastFrame();
 
         void ignite();
+        // To be called once per simulation step, after the bodies have moved. Works out what holds for the
+        // whole step, which flow() then uses in each of its fluid steps.
         void update(double dt);
         void flow(double dt);
 
         double lastEventAfr() const;
+
+        // Valve lifts as of the last update.
+        double getIntakeLift() const { return m_intakeLift; }
+        double getExhaustLift() const { return m_exhaustLift; }
 
         double getLastIterationExhaustFlow() const { return m_exhaustFlow; }
 
@@ -113,6 +119,8 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         double calculateFrictionForce(double v) const;
         void updateCycleStates();
 
+        double m_intakeLift = 0;
+        double m_exhaustLift = 0;
         double m_intakeFlowRate;
         double m_exhaustFlowRate;
 
@@ -120,6 +128,15 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         double m_primaryToCollectorFlowRate;
         double m_cylinderCrossSectionSurfaceArea;
         double m_cylinderWidthApproximation;
+
+        // Whether the next call of flow() is the first since update(), and how long the simulation step is.
+        bool m_firstFluidStep = true;
+        double m_stepTime = 0;
+        // How fast the flame burns into the mixture (m/s) and how much the mixture expands as it does. They
+        // change little within a simulation step, so its first fluid step works them out for all: they take
+        // several powers and logarithms.
+        double m_burningVelocity = 0;
+        double m_densityRatio = 1;
 
         double m_lastTimestepTotalExhaustFlow;
         double m_lastTimestepTotalIntakeFlow;

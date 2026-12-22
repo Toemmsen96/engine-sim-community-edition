@@ -87,6 +87,9 @@ class Intake : public Part {
         double m_runnerFlowRate;
         double m_molecularAfr;
         double m_idleThrottlePlatePosition;
+        // How far the throttle plate lets the air through, for the plate's position it was worked out for.
+        double m_attenuationThrottle = 0.0;
+        double m_flowAttenuation = 1.0;
         double m_runnerLength;
         double m_velocityDecay;
         double m_audioVolume;

@@ -57,6 +57,8 @@ namespace atg_scs {
             void pmadd(Matrix &b, double s);
 
             void transpose(Matrix *target);
+            // All elements, row by row.
+            double *getData() { return m_data; }
             int getWidth() const { return m_width; }
             int getHeight() const { return m_height; }
 

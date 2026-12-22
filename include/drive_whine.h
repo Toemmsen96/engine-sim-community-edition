@@ -40,7 +40,12 @@ class DriveWhine {
 
             // Slow wavering, a few Hz for the chain's flutter and a little faster for the fan, each raised
             // to about unit size: two one-pole smoothers leave sqrt(a / 4) of uniform noise's 0.58.
-            const double a6 = 1 - std::exp(-2 * pi * 6 * dt), a15 = 1 - std::exp(-2 * pi * 15 * dt);
+            if (dt != m_dt) {
+                m_dt = dt;
+                m_a6 = 1 - std::exp(-2 * pi * 6 * dt);
+                m_a15 = 1 - std::exp(-2 * pi * 15 * dt);
+            }
+            const double a6 = m_a6, a15 = m_a15;
             m_flutter += (noise() - m_flutter) * a6;
             m_flutter2 += (m_flutter - m_flutter2) * a6;
             m_whirr += (noise() - m_whirr) * a15;
@@ -80,6 +85,7 @@ class DriveWhine {
         double m_chainTeeth = 0;
         double m_accessoryVolume = 0;
         double m_nyquist = 10000;
+        double m_dt = 0, m_a6 = 0, m_a15 = 0;
         double m_chainPhase = 0, m_chainPhase2 = 0, m_fanPhase = 0;
         double m_flutter = 0, m_flutter2 = 0, m_whirr = 0, m_whirr2 = 0;
         uint32_t m_random = 0x2545F491u;

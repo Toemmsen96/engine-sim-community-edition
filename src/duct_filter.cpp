@@ -48,8 +48,11 @@ float DuctFilter::DelayLine::at(double samplesAgo) const {
     const int i = static_cast<int>(samplesAgo);
     const float t = static_cast<float>(samplesAgo - i);
     // The latest sample counts as one ago, as each section's wave takes at least a sample.
-    const float a = buffer[((write + 1 - i) % n + n) % n];
-    const float b = buffer[((write - i) % n + n) % n];
+    int first = write + 1 - i;  // from -n to n
+    if (first < 0) first += n;
+    else if (first >= n) first -= n;
+    const float a = buffer[first];
+    const float b = buffer[first > 0 ? first - 1 : n - 1];
     return a + (b - a) * t;
 }
 
@@ -64,7 +67,7 @@ float DuctFilter::DelayLine::read() {
 }
 
 void DuctFilter::DelayLine::push(float sample) {
-    write = (write + 1) % static_cast<int>(buffer.size());
+    if (++write >= static_cast<int>(buffer.size())) write = 0;
     buffer[write] = sample;
 }
 

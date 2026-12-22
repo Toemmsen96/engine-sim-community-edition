@@ -110,7 +110,15 @@ class GasSystem {
         inline double totalEnergy() const;
         inline double bulkKineticEnergy() const;
         inline double c() const;
+        inline double cSquared() const;
         inline double dynamicPressure(double dx, double dy) const;
+        // The same for gas moving at speed v >= 0 towards what feels its pressure.
+        inline double dynamicPressureAt(double v) const;
+        // Whether the gas is certainly slower than sound, for the squared speed v2: true for nearly all of it,
+        // nearly always, and much cheaper to tell than c(). False may mean either.
+        inline bool isClearlySubsonic(double v2) const;
+        // ratio^exponent for a pressure ratio from about 0.45 to 1 and an exponent from 0 to 1, within 2e-6.
+        inline static double pressureRatioPower(double ratio, double exponent);
         inline double mass() const;
         inline double pressure() const;
         inline double temperature() const;
@@ -129,11 +137,21 @@ class GasSystem {
 
         int m_degreesOfFreedom = 5;
 
-        // temperature() for the energy and amount it was worked out from, as it is asked for
-        // many times between changes.
-        mutable double m_cachedE_k = -1.0;
-        mutable double m_cachedN = -1.0;
-        mutable double m_cachedT = 0.0;
+        // What follows from the energy and amount of gas, for the ones it was worked out from, as it is asked
+        // for many times between changes.
+        struct Derived {
+            double E_k = -1.0;
+            double n = -1.0;
+            double inverseN = 0.0;
+            double T = 0.0;
+            double cv = 0.0;    // molar heat capacity at constant volume, over R
+        };
+        mutable Derived m_derived;
+        inline const Derived &derived() const;
+        double m_inverseVolume = 0.0;
+        // Of the area the gas pushes on along and across its direction, per volume; see updateVelocity.
+        double m_inverseWidth = 0.0;
+        double m_inverseHeight = 0.0;
 
         double m_chokedFlowLimit = 0;
         double m_chokedFlowFactorCached = 0;
@@ -158,7 +176,7 @@ inline constexpr double GasSystem::internalEnergyPerMol(double T) {
 
 inline double GasSystem::temperatureFromEnergyPerMol(double u) {
     const double e = std::fmax(u, 0.0) / constants::R;
-    return 2 * e / (CvA + std::sqrt(CvA * CvA + 2 * CvB * e));
+    return (std::sqrt(CvA * CvA + 2 * CvB * e) - CvA) * (1 / CvB);
 }
 
 inline constexpr double GasSystem::heatCapacityRatioAt(double T) {
@@ -241,15 +259,34 @@ inline double GasSystem::kineticEnergy(double n) const {
     return (kineticEnergy() / this->n()) * n;
 }
 
-inline double GasSystem::c() const {
+inline double GasSystem::cSquared() const {
     if (n() == 0 || kineticEnergy() == 0) return 0;
 
-    const double hcr = heatCapacityRatio();
-    const double staticPressure = pressure();
-    const double density = approximateDensity();
-    const double c = std::sqrt(staticPressure * hcr / density);
+    // gamma p / rho, where the volume and amount of gas cancel.
+    const Derived &d = derived();
+    return (d.cv + 1) * constants::R * d.T / (d.cv * units::AirMolecularMass);
+}
 
-    return c;
+inline double GasSystem::c() const {
+    return std::sqrt(cSquared());
+}
+
+inline bool GasSystem::isClearlySubsonic(double v2) const {
+    // Sound travels at 150 m/s in gas at some 55 K, far colder than it ever gets.
+    constexpr double Speed = 150.0, ColdEnergyPerMol = internalEnergyPerMol(60.0);
+    return v2 < Speed * Speed && m_state.E_k > m_state.n_mol * ColdEnergyPerMol;
+}
+
+inline double GasSystem::pressureRatioPower(double ratio, double exponent) {
+    // exp(exponent * ln(ratio)), by the series of each: ln(ratio) = -2 atanh((1 - ratio) / (1 + ratio)).
+    const double z = (1 - ratio) / (1 + ratio);
+    const double z2 = z * z, z4 = z2 * z2;
+    const double x = -2 * exponent * z
+        * ((1 + z2 * (1.0 / 3)) + z4 * ((1.0 / 5 + z2 * (1.0 / 7)) + z4 * (1.0 / 9 + z2 * (1.0 / 11))));
+    const double x2 = x * x;
+    return (1 + x)
+        + x2 * ((1.0 / 2 + x * (1.0 / 6))
+            + x2 * ((1.0 / 24 + x * (1.0 / 120)) + x2 * (1.0 / 720 + x * (1.0 / 5040))));
 }
 
 inline double GasSystem::totalEnergy() const {
@@ -276,21 +313,21 @@ inline double GasSystem::bulkKineticEnergy() const {
 inline double GasSystem::dynamicPressure(double dx, double dy) const {
     if (n() == 0 || kineticEnergy() == 0) return 0;
 
-    const double inverseMass = 1 / this->mass();
-    const double v = inverseMass * (dx * m_state.momentum[0] + dy * m_state.momentum[1]);
+    const double v = dx * m_state.momentum[0] + dy * m_state.momentum[1];
 
     if (v <= 0) {
         return 0;
     }
 
-    const double hcr = heatCapacityRatio();
-    const double staticPressure = pressure();
-    const double density = approximateDensity();
-    const double c_squared = staticPressure * hcr / density;
-    const double machNumber_squared = v * v / c_squared;
+    return dynamicPressureAt(v * derived().inverseN * (1 / units::AirMolecularMass));
+}
 
-    // Below is equivalent to:
-    // staticPressure * pow(1 + ((hcr - 1) / 2) * machNumber * machNumber, hcr / (hcr - 1)) - 1)
+inline double GasSystem::dynamicPressureAt(double v) const {
+    const Derived &d = derived();
+    const double hcr = (d.cv + 1) / d.cv;
+    const double staticPressure = pressure();
+    const double machNumber_squared =
+        v * v * (units::AirMolecularMass / constants::R) * d.cv / ((d.cv + 1) * d.T);
 
     // Isentropic stagnation pressure, (1 + (hcr - 1) / 2 M^2)^(hcr / (hcr - 1)) - 1, as its
     // series in M^2: within 0.1% up to Mach 1, which the gas never passes, and much cheaper.
@@ -307,20 +344,27 @@ inline double GasSystem::mass() const {
 }
 
 inline double GasSystem::pressure() const {
-    const double volume = this->volume();
-    return (volume != 0)
-        ? n() * constants::R * temperature() / volume
-        : 0;
+    return n() * constants::R * temperature() * m_inverseVolume;
+}
+
+inline const GasSystem::Derived &GasSystem::derived() const {
+    if (m_state.E_k != m_derived.E_k || m_state.n_mol != m_derived.n) {
+        if (m_state.n_mol != m_derived.n) {
+            m_derived.n = m_state.n_mol;
+            m_derived.inverseN = 1 / m_state.n_mol;
+        }
+        m_derived.E_k = m_state.E_k;
+        // As temperatureFromEnergyPerMol, whose root is the heat capacity CvA + CvB T.
+        const double e = std::fmax(m_state.E_k * m_derived.inverseN, 0.0) * (1 / constants::R);
+        m_derived.cv = std::sqrt(CvA * CvA + 2 * CvB * e);
+        m_derived.T = (m_derived.cv - CvA) * (1 / CvB);
+    }
+    return m_derived;
 }
 
 inline double GasSystem::temperature() const {
     if (n() == 0) return 0;
-    if (m_state.E_k != m_cachedE_k || m_state.n_mol != m_cachedN) {
-        m_cachedE_k = m_state.E_k;
-        m_cachedN = m_state.n_mol;
-        m_cachedT = temperatureFromEnergyPerMol(m_state.E_k / m_state.n_mol);
-    }
-    return m_cachedT;
+    return derived().T;
 }
 
 inline double GasSystem::velocity_x() const {
@@ -354,7 +398,8 @@ inline double GasSystem::n_o2() const {
 }
 
 inline double GasSystem::heatCapacityRatio() const {
-    return heatCapacityRatioAt(temperature());
+    if (n() == 0) return heatCapacityRatioAt(0);
+    return 1.0 + 1.0 / derived().cv;
 }
 
 #endif /* ATG_ENGINE_SIM_GAS_SYSTEM_H */
