@@ -18,7 +18,9 @@ namespace {
         "  --throttle <0..1>    how far it is open (1)\n"
         "  --gain <gain>        a fixed loudness, instead of evening it out\n"
         "  --as-written         leaves the script's sound as it is, rather than adding what it lacks\n"
-        "  --pipes <model>      the pipe model: euler or lumped (as the script has it)\n";
+        "  --pipes <model>      the pipe model: euler, waveguide or lumped (as the script has it)\n"
+        "  --threads <n>        steps the Euler model's pipes on this many threads (all but one core)\n"
+        "  --report             writes the mean torque, the air drawn in per cycle and the time it took\n";
 
     int render(SoundRenderer::Job job, const std::string &path, bool asWritten, bool rpmSet, bool endRpmSet) {
         EngineDocument document;
@@ -73,6 +75,10 @@ int main(int argc, char **argv) {
             asWritten = true;
             continue;
         }
+        else if (argument == "--report") {
+            job.report = true;
+            continue;
+        }
         else if (argument.compare(0, 2, "--") != 0) {
             engine = argument;
             continue;
@@ -97,6 +103,7 @@ int main(int argc, char **argv) {
             else if (argument == "--throttle") job.throttle = std::clamp(atof(value), 0.0, 1.0);
             else if (argument == "--gain") { job.mix.automaticLevel = false; job.mix.gain = (float)atof(value); }
             else if (argument == "--pipes") known = job.setsPipes = pipe_model::fromName(value, &job.pipes);
+            else if (argument == "--threads") known = (job.threads = atoi(value)) > 0;
             else known = false;
         }
         if (!known) {

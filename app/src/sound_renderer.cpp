@@ -1,3 +1,5 @@
+#include "constants.h"
+#include <chrono>
 #include "../include/sound_renderer.h"
 
 #include "../include/wave_file.h"
@@ -100,7 +102,7 @@ void SoundRenderer::run(Job job) {
     engine_loader::applyMix(job.mix, &audio);
     simulator->synthesizer().setAudioParameters(audio);
     // One core is left for the window and the engine being driven, which takes a single thread meanwhile.
-    simulator->setPipeThreads(std::max(1, engine_loader::pipeThreads() - 1));
+    simulator->setPipeThreads(job.threads > 0 ? job.threads : std::max(1, engine_loader::pipeThreads() - 1));
 
     // The engine is warm and its sound under way before the recording starts, but for a cold start.
     engine->getIgnitionModule()->m_enabled = true;
@@ -119,6 +121,10 @@ void SoundRenderer::run(Job job) {
 
     Recording recording;
     std::vector<int16_t> rear(Recording::SampleRate), front(Recording::SampleRate);
+    // For the report: the dyno's torque, the air drawn in per cycle (a cycle is two turns) and the frames.
+    double torqueSum = 0, airSum = 0, recorded = 0;
+    const auto started = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point recording0 = started;
     IdleControl idle;
     StarterControl starter;
     double t = -settle;
@@ -149,9 +155,15 @@ void SoundRenderer::run(Job job) {
         if (job.idleControl) throttle = idle.update(engine, throttle, 1 / 60.0);
         engine->setSpeedControl(throttle);
 
-        t += engine_loader::runFrame(simulator);
+        const double frame = engine_loader::runFrame(simulator);
+        if (t <= 0 && t + frame > 0) recording0 = std::chrono::steady_clock::now();
+        t += frame;
         const int n = simulator->synthesizer().readAudioOutput((int)rear.size(), rear.data(), front.data());
         if (t > 0) {
+            const double speed = std::max(std::abs(engine->getSpeed()), 1.0);
+            torqueSum += frame * simulator->getFilteredDynoTorque();
+            airSum += frame * engine->getIntakeFlowRate() * units::AirMolecularMass * (4 * constants::pi / speed);
+            recorded += frame;
             recording.exhaust.insert(recording.exhaust.end(), rear.begin(), rear.begin() + n);
             recording.engineBay.insert(recording.engineBay.end(), front.begin(), front.begin() + n);
         }
@@ -159,6 +171,12 @@ void SoundRenderer::run(Job job) {
     }
 
     if (!std::isfinite(engine->getSpeed())) return finish("The simulation became unstable", {});
+    if (job.report && recorded > 0) {
+        const auto now = std::chrono::steady_clock::now();
+        fprintf(stderr, "report: %.0f rpm, torque %.1f N m, air %.1f mg per cycle, %.3f s per second of sound\n",
+            units::toRpm(engine->getSpeed()), torqueSum / recorded, 1e6 * airSum / recorded,
+            std::chrono::duration<double>(now - recording0).count() / recorded);
+    }
 
     // The ends are faded, so that they don't click.
     const size_t fade = std::min<size_t>(Recording::SampleRate / 100, recording.exhaust.size() / 2);

@@ -40,6 +40,8 @@ class SoundRenderer {
             bool idleControl = true;
             bool liftOff = true;            // the pull ends with the throttle shut, back down to where it began
             bool stems = true;              // the exhaust and the engine bay in files of their own too
+            bool report = false;            // the mean torque and the air per cycle into stderr
+            int threads = 0;                // for the pipes, or 0 for all cores but one
             bool setsPipes = false;         // the pipe model `pipes` instead of the script's
             PipeModel pipes = PipeModel::Euler;
         };
