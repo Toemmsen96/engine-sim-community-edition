@@ -122,6 +122,7 @@ bool Simulator::simulateStep() {
         else {
             for (GasPipe *pipe : m_pipes) pipe->run();
         }
+        m_waveguides.run();
         endFluidStep(i);
     }
     endStep();
@@ -272,7 +273,7 @@ void Simulator::initializeSynthesizer() {
     // from the collector, which reflects some back; the intake's from the plenum, a larger volume.
     initializeExhaustSound();
     for (int i = 0; i < intakeCount; ++i) {
-        if (m_engine->getIntake(i)->isPiped()) {
+        if (m_engine->getIntake(i)->simulatesPipes()) {
             m_synthesizer.setChannelDirect(exhaustCount + i, Synthesizer::SamplePerPascal);
         }
         else {
@@ -307,7 +308,7 @@ void Simulator::initializeExhaustSound() {
     for (int i = 0; i < m_engine->getExhaustSystemCount(); ++i) {
         const ExhaustSystem *exhaust = m_engine->getExhaustSystem(i);
         const auto &sections = exhaust->getMufflerSections();
-        if (exhaust->isPiped()) {
+        if (exhaust->simulatesPipes()) {
             // The gas simulation itself carries the sound to the tailpipe: the channel is its sound
             // pressure at 1 m.
             m_synthesizer.setChannelDirect(i, Synthesizer::SamplePerPascal);

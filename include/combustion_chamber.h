@@ -6,6 +6,7 @@
 #include "piston.h"
 #include "gas_system.h"
 #include "gas_pipe.h"
+#include "waveguide_pipe.h"
 #include "cylinder_head.h"
 #include "units.h"
 #include "fuel.h"
@@ -88,8 +89,9 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         // piped.
         void beginFlow(double dt);
         void endFlow(double dt);
-        // The pipes beginFlow prepares, into `pipes`.
+        // The pipes beginFlow prepares, into `pipes`, or for the waveguide model into `bank`.
         void addPipes(std::vector<GasPipe *> &pipes);
+        void addWaveguides(WaveguideBank &bank);
         void finishFlow(double dt, double intakeFlow, double exhaustFlow, double volume);
 
         double lastEventAfr() const;
@@ -115,6 +117,10 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         // Likewise the intake runner and port, from the plenum to the valve (Intake::isPiped).
         GasPipe m_intakeRunner;
         bool m_pipedRunner = false;
+        // In the waveguide model the runner and the primary are these, and m_pipedRunner and m_pipedPrimary
+        // say that they are pipes at all.
+        WaveguidePipe m_runnerWave, m_primaryWave;
+        bool m_wavedRunner = false, m_wavedPrimary = false;
         // Between beginFlow and endFlow: the cylinder's volume, and the flows through the valves when they
         // are not piped.
         double m_pendingVolume = 0.0, m_pendingIntakeFlow = 0.0, m_pendingExhaustFlow = 0.0;

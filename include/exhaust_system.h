@@ -7,6 +7,7 @@
 #include "impulse_response.h"
 #include "duct_filter.h"
 #include "gas_pipe.h"
+#include "waveguide_pipe.h"
 #include "pipe_model.h"
 
 #include <vector>
@@ -87,6 +88,9 @@ class ExhaustSystem : public Part {
         inline PipeModel getPipeModel() const { return m_pipeModel; }
         // Whether the gas flows on through simulated pipes after the collector (GasPipe, the Euler model).
         inline bool isPiped() const { return m_piped; }
+        // Whether it flows on through pipes of either model, whose sound leaves the tailpipe.
+        inline bool simulatesPipes() const { return m_pipeModel != PipeModel::Lumped; }
+        inline WaveguidePipe &getWaveguide() { return m_wave; }
         inline const GasPipe &getPipe() const { return m_pipe; }
         inline GasPipe &getPipe() { return m_pipe; }
         // The outside air pushed away by the tailpipe since the last call (kg; see GasPipe::endDisplaced).
@@ -120,6 +124,7 @@ class ExhaustSystem : public Part {
         PipeModel m_pipeModel = PipeModel::Lumped;
         GasPipe m_pipe;
         bool m_piped = false;
+        WaveguidePipe m_wave;
         double m_radiatedMass = 0.0;
 };
 

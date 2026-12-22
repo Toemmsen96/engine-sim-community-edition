@@ -69,6 +69,21 @@ void Intake::initialize(Parameters &params) {
     m_hasPipes = params.TubeLength > 0 && params.TubeDiameter > 0;
     m_pipeModel = !m_hasPipes ? PipeModel::Lumped : (m_engine != nullptr) ? m_engine->getPipeModel() : PipeModel::Euler;
     m_piped = m_pipeModel == PipeModel::Euler;
+    if (m_pipeModel == PipeModel::Waveguide) {
+        // The open end lags as the air just outside moves with it by itself.
+        WaveguidePipe::Parameters pipe;
+        WaveguidePipe::Section tube, airbox, snorkel;
+        tube.length = params.TubeLength;
+        tube.area = area(params.TubeDiameter);
+        airbox.length = params.AirboxLength;
+        airbox.area = area(params.AirboxDiameter);
+        snorkel.length = params.SnorkelLength;
+        snorkel.area = area(params.SnorkelDiameter);
+        pipe.sections = { tube, airbox, snorkel };
+        pipe.temperature = units::celcius(25.0);
+        pipe.wallTemperature = units::celcius(40.0);
+        m_wave.initialize(pipe);
+    }
     if (m_piped) {
         auto plain = [](double length, double a) {
             GasPipe::Section x;
@@ -101,6 +116,7 @@ void Intake::destroy() {
 void Intake::process(double dt) {
     beginProcess(dt);
     if (m_piped) m_pipe.run();
+    else if (m_pipeModel == PipeModel::Waveguide) m_wave.runAlone();
     endProcess(dt);
 }
 
@@ -125,7 +141,7 @@ void Intake::beginProcess(double dt) {
     const double throttle = getThrottlePlatePosition();
     const double flowAttenuation = std::cos(throttle * constants::pi / 2);
 
-    if (m_piped) {
+    if (m_pipeModel != PipeModel::Lumped) {
         // The throttle and the idle circuit side by side, between the tube and the plenum; the fuel
         // joins the air there, as in engine-sim's carburettor.
         const double main = flowAttenuation * m_inputFlowK;
@@ -145,7 +161,8 @@ void Intake::beginProcess(double dt) {
         }
         GasPipe::End mouth;
         mouth.type = GasPipe::End::Type::Open;
-        m_pipe.prepare(dt, throttle, mouth);
+        if (m_piped) m_pipe.prepare(dt, throttle, mouth);
+        else m_wave.prepare(dt, throttle, mouth);
         return;
     }
 
@@ -171,13 +188,14 @@ void Intake::beginProcess(double dt) {
 }
 
 void Intake::endProcess(double dt) {
-    if (!m_piped) return;
-    m_pipe.finish();
+    if (m_pipeModel == PipeModel::Lumped) return;
+    if (m_piped) m_pipe.finish();
+    else m_wave.finish();
     const double total = m_pendingMain + m_pendingIdle;
-    const double moles = m_pipe.startMass() / GasPipe::molarMass();
+    const double moles = (m_piped ? m_pipe.startMass() : m_wave.startMass()) / GasPipe::molarMass();
     m_flow = (total > 0) ? moles * m_pendingMain / total : 0.0;
     const double idleCircuitFlow = (total > 0) ? moles * m_pendingIdle / total : 0.0;
-    m_mouthMass += m_pipe.endDisplaced();
+    m_mouthMass += m_piped ? m_pipe.endDisplaced() : m_wave.endDisplaced();
     finishProcess(dt, idleCircuitFlow);
 }
 

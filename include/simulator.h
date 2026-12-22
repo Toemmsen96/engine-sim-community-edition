@@ -16,6 +16,8 @@
 #include <chrono>
 #include <vector>
 
+#include "waveguide_pipe.h"
+
 class GasPipe;
 class GasPipeBatch;
 
@@ -51,8 +53,12 @@ public:
     virtual void beginFluidStep(int i) {}
     virtual void endFluidStep(int i) {}
     void endStep();
+    // The Euler model's pipes (GasPipe). Those of the waveguide model are stepped by the simulation itself.
     const std::vector<GasPipe *> &pipes() {
-        if (m_pipes.empty()) collectPipes();
+        if (!m_pipesCollected) {
+            m_pipesCollected = true;
+            collectPipes();
+        }
         return m_pipes;
     }
     // From the next step on, simulateStep() steps this simulation's pipes on the GPU (GasPipeBatch).
@@ -124,10 +130,12 @@ protected:
     // The parts of a step before and after its fluid steps; by default the whole of simulateStep_().
     virtual void beginStep_() { simulateStep_(); }
     virtual void endStep_() {}
-    // Fills m_pipes with the simulation's gas pipes.
+    // Fills m_pipes with the simulation's gas pipes, and m_waveguides with its waveguides.
     virtual void collectPipes() {}
     // The simulated pipes, which each fluid step prepares and steps.
     std::vector<GasPipe *> m_pipes;
+    WaveguideBank m_waveguides;
+    bool m_pipesCollected = false;
     bool m_pipesOnGpu = false;
     GasPipeBatch *m_pipeBatch = nullptr;
     int m_pipeThreadCount = 1;

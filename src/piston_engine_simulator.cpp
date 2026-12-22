@@ -310,16 +310,23 @@ void PistonEngineSimulator::placeCylinder(int i) {
 
 void PistonEngineSimulator::collectPipes() {
     for (int j = 0; j < m_engine->getExhaustSystemCount(); ++j) {
-        if (m_engine->getExhaustSystem(j)->isPiped()) m_pipes.push_back(&m_engine->getExhaustSystem(j)->getPipe());
+        ExhaustSystem *exhaust = m_engine->getExhaustSystem(j);
+        if (exhaust->isPiped()) m_pipes.push_back(&exhaust->getPipe());
+        else if (exhaust->getPipeModel() == PipeModel::Waveguide) m_waveguides.add(&exhaust->getWaveguide());
     }
     for (int j = 0; j < m_engine->getIntakeCount(); ++j) {
-        if (m_engine->getIntake(j)->isPiped()) m_pipes.push_back(&m_engine->getIntake(j)->getPipe());
+        Intake *intake = m_engine->getIntake(j);
+        if (intake->isPiped()) m_pipes.push_back(&intake->getPipe());
+        else if (intake->getPipeModel() == PipeModel::Waveguide) m_waveguides.add(&intake->getWaveguide());
     }
-    for (int j = 0; j < m_engine->getCylinderCount(); ++j) m_engine->getChamber(j)->addPipes(m_pipes);
+    for (int j = 0; j < m_engine->getCylinderCount(); ++j) {
+        m_engine->getChamber(j)->addPipes(m_pipes);
+        m_engine->getChamber(j)->addWaveguides(m_waveguides);
+    }
 }
 
 void PistonEngineSimulator::beginStep_() {
-    if (m_pipes.empty()) collectPipes();
+    pipes();
 
     const double timestep = getTimestep();
     IgnitionModule *im = m_engine->getIgnitionModule();
@@ -570,7 +577,7 @@ void PistonEngineSimulator::writeToSynthesizer() {
             + chamber->m_exhaustRunnerAndPrimary.dynamicPressure(-1.0, 0.0);
 
         double sample;
-        if (exhaust->isPiped()) {
+        if (exhaust->simulatesPipes()) {
             // Its sound leaves the tailpipe (below).
             continue;
         }
@@ -616,7 +623,7 @@ void PistonEngineSimulator::writeToSynthesizer() {
     // is the mean over each step, which keeps what lies above the simulation's own rate out.
     for (int i = 0; i < exhaustSystemCount; ++i) {
         ExhaustSystem *exhaust = m_engine->getExhaustSystem(i);
-        if (!exhaust->isPiped()) continue;
+        if (!exhaust->simulatesPipes()) continue;
         const double flow = exhaust->takeRadiatedMass() / timestep;
         const double sound = (flow - m_radiatedFlow[i]) / timestep / (4 * constants::pi);
         m_radiatedFlow[i] = flow;
@@ -628,7 +635,7 @@ void PistonEngineSimulator::writeToSynthesizer() {
     for (int i = 0; i < exhaustSystemCount; ++i) {
         ExhaustSystem *exhaust = m_engine->getExhaustSystem(i);
         const auto &sections = exhaust->getMufflerSections();
-        if (sections.empty() || exhaust->isPiped()) continue;
+        if (sections.empty() || exhaust->simulatesPipes()) continue;
 
         const DuctFilter::Section &tail = sections.back();
         // At the speed of sound the radiation was set for, however hot the gas (see DuctFilter).
@@ -650,7 +657,7 @@ void PistonEngineSimulator::writeToSynthesizer() {
     // simulated flow makes it: nothing is added.
     for (int i = 0; i < intakeCount; ++i) {
         Intake *intake = m_engine->getIntake(i);
-        if (intake->isPiped()) {
+        if (intake->simulatesPipes()) {
             // The mouth radiates as the tailpipe does (above).
             const double flow = intake->takeMouthMass() / timestep;
             const double sound = (flow - m_mouthFlow[i]) / timestep / (4 * constants::pi);

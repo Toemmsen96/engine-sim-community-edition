@@ -245,7 +245,7 @@ std::unique_ptr<LoadedEngine> engine_loader::load(const std::string &text, const
 
     if (!engine->getUnknownPipeModel().empty()) {
         loaded->warnings += "There is no pipe model \"" + engine->getUnknownPipeModel()
-            + "\": the pipes are \"euler\". The models are \"euler\" and \"lumped\".\n";
+            + "\": the pipes are \"euler\". The models are \"euler\", \"waveguide\" and \"lumped\".\n";
     }
     if (pipes != nullptr) engine->setPipeModel(*pipes);
     engine->calculateDisplacement();

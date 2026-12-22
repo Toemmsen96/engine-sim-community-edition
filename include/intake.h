@@ -5,6 +5,7 @@
 
 #include "gas_system.h"
 #include "gas_pipe.h"
+#include "waveguide_pipe.h"
 #include "duct_filter.h"
 #include "pipe_model.h"
 
@@ -85,6 +86,9 @@ class Intake : public Part {
         // Whether the air flows through simulated ducts (GasPipe, the Euler model) from the snorkel's mouth to
         // the throttle.
         inline bool isPiped() const { return m_piped; }
+        // Whether the air flows through ducts of either model, whose sound leaves the mouth.
+        inline bool simulatesPipes() const { return m_pipeModel != PipeModel::Lumped; }
+        inline WaveguidePipe &getWaveguide() { return m_wave; }
         inline const GasPipe &getPipe() const { return m_pipe; }
         inline GasPipe &getPipe() { return m_pipe; }
         // The outside air pushed away through the mouth since the last call (kg, drawn in is negative; see
@@ -119,6 +123,7 @@ class Intake : public Part {
         bool m_hasPipes = false;
         GasPipe m_pipe;
         bool m_piped = false;
+        WaveguidePipe m_wave;
         double m_mouthMass = 0.0;
         // Between beginProcess and endProcess: the throttle's and the idle circuit's flow constants, and the
         // fuel in each of their mixes.

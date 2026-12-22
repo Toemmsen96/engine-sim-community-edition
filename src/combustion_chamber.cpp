@@ -128,8 +128,19 @@ void CombustionChamber::initializePipes() {
     const double overallExhaustRunnerLength = m_exhaustRunnerLength;
     const double exhaustRunnerCrossSection = m_head->getExhaustRunnerCrossSectionArea();
 
-    m_pipedRunner = intake->isPiped();
-    if (m_pipedRunner) {
+    m_pipedRunner = intake->simulatesPipes();
+    m_wavedRunner = intake->getPipeModel() == PipeModel::Waveguide;
+    if (m_wavedRunner) {
+        WaveguidePipe::Section runner;
+        runner.length = overallIntakeRunnerLength;
+        runner.area = intakeRunnerCrossSection;
+        WaveguidePipe::Parameters params;
+        params.sections = { runner };
+        params.temperature = units::celcius(25.0);
+        params.wallTemperature = units::celcius(60.0);
+        m_runnerWave.initialize(params);
+    }
+    else if (m_pipedRunner) {
         GasPipe::Section runner;
         runner.length = overallIntakeRunnerLength;
         runner.area = intakeRunnerCrossSection;
@@ -141,8 +152,19 @@ void CombustionChamber::initializePipes() {
         m_intakeRunner.initialize(params);
     }
 
-    m_pipedPrimary = exhaust->isPiped();
-    if (m_pipedPrimary) {
+    m_pipedPrimary = exhaust->simulatesPipes();
+    m_wavedPrimary = exhaust->getPipeModel() == PipeModel::Waveguide;
+    if (m_wavedPrimary) {
+        WaveguidePipe::Section primary;
+        primary.length = overallExhaustRunnerLength;
+        primary.area = exhaustRunnerCrossSection;
+        WaveguidePipe::Parameters params;
+        params.sections = { primary };
+        params.temperature = units::celcius(25.0);
+        params.wallTemperature = 700.0;
+        m_primaryWave.initialize(params);
+    }
+    else if (m_pipedPrimary) {
         GasPipe::Section primary;
         primary.length = overallExhaustRunnerLength;
         primary.area = exhaustRunnerCrossSection;
@@ -283,8 +305,10 @@ void CombustionChamber::update(double dt) {
 
 void CombustionChamber::flow(double dt) {
     beginFlow(dt);
-    if (m_pipedRunner) m_intakeRunner.run();
-    if (m_pipedPrimary) m_primary.run();
+    if (m_wavedRunner) m_runnerWave.runAlone();
+    else if (m_pipedRunner) m_intakeRunner.run();
+    if (m_wavedPrimary) m_primaryWave.runAlone();
+    else if (m_pipedPrimary) m_primary.run();
     endFlow(dt);
 }
 
@@ -335,7 +359,8 @@ void CombustionChamber::beginFlow(double dt) {
         valve.volume = &m_system;
         valve.flowK = m_intakeFlowRate;
         valve.mix = plenum.mix;
-        m_intakeRunner.prepare(dt, plenum, valve);
+        if (m_wavedRunner) m_runnerWave.prepare(dt, plenum, valve);
+        else m_intakeRunner.prepare(dt, plenum, valve);
         intakeFlow = 0.0;
     }
     else {
@@ -375,7 +400,8 @@ void CombustionChamber::beginFlow(double dt) {
         GasPipe::End collector;
         collector.type = GasPipe::End::Type::Volume;
         collector.volume = exhaust->getSystem();
-        m_primary.prepare(dt, valve, collector);
+        if (m_wavedPrimary) m_primaryWave.prepare(dt, valve, collector);
+        else m_primary.prepare(dt, valve, collector);
         return;
     }
 
@@ -425,21 +451,32 @@ void CombustionChamber::beginFlow(double dt) {
 }
 
 void CombustionChamber::addPipes(std::vector<GasPipe *> &pipes) {
-    if (m_pipedRunner) pipes.push_back(&m_intakeRunner);
-    if (m_pipedPrimary) pipes.push_back(&m_primary);
+    if (m_pipedRunner && !m_wavedRunner) pipes.push_back(&m_intakeRunner);
+    if (m_pipedPrimary && !m_wavedPrimary) pipes.push_back(&m_primary);
+}
+
+void CombustionChamber::addWaveguides(WaveguideBank &bank) {
+    if (m_wavedRunner) bank.add(&m_runnerWave);
+    if (m_wavedPrimary) bank.add(&m_primaryWave);
 }
 
 void CombustionChamber::endFlow(double dt) {
     double intakeFlow = m_pendingIntakeFlow, exhaustFlow = m_pendingExhaustFlow;
-    if (m_pipedRunner) {
+    if (m_wavedRunner) {
+        m_runnerWave.finish();
+        intakeFlow = m_runnerWave.endMass() / GasPipe::molarMass();
+        m_system.dissipateExcessVelocity();
+    }
+    else if (m_pipedRunner) {
         m_intakeRunner.finish();
         intakeFlow = m_intakeRunner.endMass() / GasPipe::molarMass();
         m_system.dissipateExcessVelocity();
     }
     if (m_pipedPrimary) {
-        m_primary.finish();
-        exhaustFlow = -m_primary.startMass() / GasPipe::molarMass();
-        const double collectorFlow = m_primary.endMass() / GasPipe::molarMass();
+        if (m_wavedPrimary) m_primaryWave.finish();
+        else m_primary.finish();
+        exhaustFlow = -(m_wavedPrimary ? m_primaryWave.startMass() : m_primary.startMass()) / GasPipe::molarMass();
+        const double collectorFlow = (m_wavedPrimary ? m_primaryWave.endMass() : m_primary.endMass()) / GasPipe::molarMass();
         m_lastTimestepCollectorFlow += collectorFlow;
         m_system.dissipateExcessVelocity();
     }

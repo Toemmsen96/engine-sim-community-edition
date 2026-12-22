@@ -136,8 +136,8 @@ public node engine {
     // How loud the alternator's fan whirrs with the mechanical noise: 1 for a typical amount.
     input accessory_volume: 1.0;
     // How the pipes carry the gas and its sound, where the exhaust has a muffler and the intake its tube:
-    // "euler" simulates the gas flowing through them, and "lumped" keeps the gas in volumes and filters the
-    // sound.
+    // "euler" simulates the gas flowing through them, "waveguide" sends pressure waves along them, which costs
+    // a small part as much, and "lumped" keeps the gas in volumes and filters the sound.
     input pipe_model: "euler";
 
     alias output __out [_engine]:

@@ -141,6 +141,16 @@ void ExhaustSystem::initialize(const Parameters &params) {
         // The air just outside moves with the gas at the open end, as if the pipe were 0.6 radii longer.
         pipe.push_back(plain(params.tailpipeLength + 0.3 * params.pipeDiameter, m_pipeArea));
 
+        if (m_pipeModel == PipeModel::Waveguide) {
+            // Its open end lags as the air just outside moves with the gas by itself.
+            pipe.back().length -= 0.3 * params.pipeDiameter;
+            WaveguidePipe::Parameters waveParams;
+            waveParams.sections = pipe;
+            waveParams.temperature = units::celcius(25.0);
+            waveParams.wallTemperature = 600.0;
+            m_wave.initialize(waveParams);
+            return;
+        }
         if (!m_piped) return;
         GasPipe::Parameters pipeParams;
         pipeParams.sections = pipe;
@@ -180,26 +190,29 @@ void ExhaustSystem::destroy() {
 void ExhaustSystem::process(double dt) {
     beginProcess(dt);
     if (m_piped) m_pipe.run();
+    else if (m_pipeModel == PipeModel::Waveguide) m_wave.runAlone();
     endProcess(dt);
 }
 
 void ExhaustSystem::endProcess(double dt) {
-    if (!m_piped) return;
-    m_pipe.finish();
+    if (m_pipeModel == PipeModel::Lumped) return;
+    if (m_piped) m_pipe.finish();
+    else m_wave.finish();
     // Into the collector is positive, as for the flow from the air below.
-    m_flow = m_pipe.startMass() / GasPipe::molarMass();
-    m_radiatedMass += m_pipe.endDisplaced();
+    m_flow = (m_piped ? m_pipe.startMass() : m_wave.startMass()) / GasPipe::molarMass();
+    m_radiatedMass += m_piped ? m_pipe.endDisplaced() : m_wave.endDisplaced();
     processCollectorWalls(dt);
 }
 
 void ExhaustSystem::beginProcess(double dt) {
-    if (m_piped) {
+    if (m_pipeModel != PipeModel::Lumped) {
         GasPipe::End start;
         start.type = GasPipe::End::Type::Volume;
         start.volume = &m_system;
         GasPipe::End end;
         end.type = GasPipe::End::Type::Open;
-        m_pipe.prepare(dt, start, end);
+        if (m_piped) m_pipe.prepare(dt, start, end);
+        else m_wave.prepare(dt, start, end);
         return;
     }
 

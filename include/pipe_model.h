@@ -16,9 +16,10 @@ enum class PipeModel {
 };
 
 namespace pipe_model {
-    // The model of a name in an engine script ("euler" or "lumped"), or false if it is none.
+    // The model of a name in an engine script ("euler", "waveguide" or "lumped"), or false if it is none.
     inline bool fromName(const std::string &name, PipeModel *model) {
         if (name == "euler") *model = PipeModel::Euler;
+        else if (name == "waveguide") *model = PipeModel::Waveguide;
         else if (name == "lumped") *model = PipeModel::Lumped;
         else return false;
         return true;
