@@ -120,8 +120,10 @@ class WaveguidePipe {
             // The speed of sound the delays follow, and the admittance A y / c (A over the speed of sound its gas
             // would have at the outside air's pressure, the invariants' reference).
             double c = 345, admittance = 0;
-            // The mean of its invariants, x (Pa), and its y = 1 + x / (7 pa), as last settled.
-            double meanInvariant = 0, ratio = 1;
+            // The mean of its invariants, x (Pa), its y = 1 + x / (7 pa) and its density against the reference's,
+            // y^5, as last settled.
+            double meanInvariant = 0, ratio = 1, density = 1;
+
             // The temperature and the admittance as each step uses them, gliding to those set as the gas
             // settles over the steps until the next time: a jump every few samples would buzz at their rate.
             double stepTemperature = 298.15, stepAdmittance = 0;
@@ -282,6 +284,8 @@ class WaveguideBank {
         std::vector<double> m_taken;
         std::vector<const GasSystem *> m_volumes;
         std::vector<float> m_mean;
+        // Per line: how far its level glided since the last settling (the rise and the lead, not the waves).
+        std::vector<float> m_glided;
         // Per line: the loss, its low-passes' coefficient, the share of the highs that passes them and how many
         // there are; their states, MaxLossOrder to a line.
         std::vector<float> m_lossCoefficient, m_lossShelf, m_low, m_lossBlend;
