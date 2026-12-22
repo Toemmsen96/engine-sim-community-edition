@@ -223,6 +223,9 @@ class EngineSimApplication {
 
         // The sound is played from a loop that is written this far ahead of the sound card, in samples.
         static constexpr int AudioLength = 44100;
+        // Gaps in the sound since m_gapsSince (s), written to stderr every 5 s.
+        int m_gaps = 0;
+        double m_gapsSince = 0;
         static constexpr int AudioLead = AudioLength / 10;
         ysAudioLoop m_audio;
         int m_audioWritePosition;

@@ -193,8 +193,16 @@ void EngineSimApplication::outputAudio() {
     // How far ahead what has been written reaches. Half the loop or more means that it was overtaken.
     int lead = (m_audioWritePosition - position + AudioLength) % AudioLength;
     if (lead > AudioLength / 2) {
+        // The sound card played silence where the simulation hadn't got to yet: it is heard as a gap.
+        if (m_simulator != nullptr && m_playing.empty()) ++m_gaps;
         lead = AudioLead / 2;
         m_audioWritePosition = (position + lead) % AudioLength;
+    }
+    const double now = (double)SDL_GetPerformanceCounter() / SDL_GetPerformanceFrequency();
+    if (now - m_gapsSince > 5) {
+        if (m_gaps > 0) fprintf(stderr, "The simulation fell behind the sound card %d times in the last 5 s\n", m_gaps);
+        m_gaps = 0;
+        m_gapsSince = now;
     }
 
     int count = std::max(0, AudioLead - lead);
