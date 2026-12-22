@@ -46,7 +46,10 @@ namespace {
     constexpr double ChannelFriction = 28.5;
     // The Fanning friction factor of the walls, as for turbulent flow at a Reynolds number of about 60000.
     constexpr double PipeFanning = 0.005;
-    constexpr int SettleSteps = 16;
+    // How often the pipes settle (Hz). What changes then is heard as a line at this rate, however smoothly
+    // it is spread: every 16 steps at 40 kHz it screeched at 2.5 kHz, every 8 it stood 11 dB out at 5 kHz.
+    // At 10 kHz it is at the top of what the synthesizer passes, 7 dB out, for 0.1 s more a second of sound.
+    constexpr double SettleRate = 10000;
     // How long it takes a pipe's waves to come to the gas it holds, when they stray (s).
     constexpr double LevelTime = 0.03;
     // The speed of sound and the mean flow the delays follow are smoothed over these times (s): the sound
@@ -514,7 +517,7 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
     m_endDisplaced = -flowIn[1] * dt * m_ambientDensity / density;
 }
 
-// Every SettleSteps steps: the gas that flowed into each section brings its temperature, the walls take heat
+// Every few steps (SettleRate): the gas that flowed into each section brings its temperature, the walls take heat
 // from it and settle as GasPipe's do, and the speed of sound and the mean flow set the delays to glide to.
 void WaveguidePipe::settle(double dt, int steps) {
     WaveguideBank &bank = *m_bank;
@@ -649,7 +652,7 @@ void WaveguidePipe::settleLiners(double dt) {
         for (int k = 0; k < N; ++k) {
             liner.slope[k] = R * T / M / liner.volume[k];
             if (liner.stepSlope[k] == 0) liner.stepSlope[k] = liner.slope[k];
-            liner.slopeGlide[k] = (liner.slope[k] - liner.stepSlope[k]) * (1.0 / SettleSteps);
+            liner.slopeGlide[k] = (liner.slope[k] - liner.stepSlope[k]) * (1.0 / m_bank->m_settleSteps);
             const double damping = 0.5 * dt * liner.resistance[k] * scale / liner.inertance[k];
             liner.keep[k] = (1 - damping) / (1 + damping);
             liner.gain[k] = 0.5 * dt / (liner.inertance[k] * (1 + damping));
@@ -867,9 +870,10 @@ void WaveguideBank::build(double dt) {
     }
     m_meanCoefficient = lowPassCoefficient(MeanCutoffHz, fs);
     m_debtRate = static_cast<float>(1 - std::exp(-dt / DebtTime));
-    m_levelRate = 1 - std::exp(-dt * SettleSteps / LevelTime);
-    m_flowRate = 1 - std::exp(-dt * SettleSteps / FlowSmoothing);
-    m_speedRate = 1 - std::exp(-dt * SettleSteps / SpeedSmoothing);
+    m_settleSteps = std::max(4, static_cast<int>(std::lround(fs / SettleRate)));
+    m_levelRate = 1 - std::exp(-dt * m_settleSteps / LevelTime);
+    m_flowRate = 1 - std::exp(-dt * m_settleSteps / FlowSmoothing);
+    m_speedRate = 1 - std::exp(-dt * m_settleSteps / SpeedSmoothing);
     m_settleCount = 0;
 }
 
@@ -977,7 +981,7 @@ void WaveguideBank::run() {
         travel[m_start[l] + m_write[l]] = time;
     }
 
-    const int steps = SettleSteps;
+    const int steps = m_settleSteps;
     if (++m_settleCount == steps) {
         m_settleCount = 0;
         for (WaveguidePipe *pipe : m_pipes) pipe->settle(dt, steps);

@@ -250,6 +250,7 @@ class WaveguideBank {
         std::vector<WaveguidePipe *> m_pipes;
         double m_dt = 0;
         int m_settleCount = 0;
+        int m_settleSteps = 16;     // steps from one settling to the next
 
         // Per line: where its samples start in m_buffer, the size of its ring (a power of two) less one, and
         // where it wrote last.
