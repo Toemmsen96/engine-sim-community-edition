@@ -173,6 +173,9 @@ class WaveguidePipe {
             End end;
             // The face's pressure in the last step, where the next solve starts.
             double guess = 0;
+            // How much the volume's pressure changes for each kg that flows in or out (Pa/kg), as it is
+            // squeezed or let expand: 0 for the open air.
+            double stiffness = 0;
             // Open: the reflection's low-pass.
             float lowPass = 0, lowPassCoefficient = 1;
         };

@@ -44,6 +44,10 @@ namespace {
     // A square channel's laminar friction, as GasPipe has it: the drop in pressure per metre is this times
     // mu u / d^2.
     constexpr double ChannelFriction = 28.5;
+    // The share of what would bring a volume to a pipe's face that may flow between them in one step.
+    constexpr double VolumeShare = 0.5;
+    // The least pressure at a pipe's face (Pa).
+    constexpr double MinPressure = 1000;
     // The Fanning friction factor of the walls, as for turbulent flow at a Reynolds number of about 60000.
     constexpr double PipeFanning = 0.005;
     // How often the pipes settle (Hz). What changes then is heard as a line at this rate, however smoothly
@@ -272,6 +276,7 @@ void WaveguidePipe::prepare(double dt, const End &start, const End &end) {
     m_ends[1].end = end;
     for (EndState &e : m_ends) {
         End &x = e.end;
+        e.stiffness = 0;
         if (x.type == End::Type::Open || x.volume == nullptr) {
             x.pressure = m_ambientPressure;
             x.temperature = m_ambientTemperature;
@@ -283,6 +288,8 @@ void WaveguidePipe::prepare(double dt, const End &start, const End &end) {
         x.temperature = x.volume->temperature();
         x.gamma = x.volume->heatCapacityRatio();
         x.enthalpyPerMol = x.volume->enthalpyPerMol();
+        const double mass = x.volume->mass();
+        e.stiffness = (mass > 0) ? x.gamma * x.pressure / mass : 1e30;
     }
     reset();
 }
@@ -313,10 +320,20 @@ double WaveguidePipe::orifice(EndState &e, const SectionState &s, double k, floa
     const double pv = e.end.pressure, Tv = e.end.temperature, gv = e.end.gamma;
     const double Tp = s.stepTemperature, gp = GasSystem::heatCapacityRatioAt(Tp);
     const double fromVolume = M * k * pv / std::sqrt(R * Tv), perPipe = M * k / std::sqrt(R * Tp);
-    const double shut = m_ambientPressure + 2.0 * arriving;
+    // Gas can't be drawn below nothing: a wave of less than that is reflected from what pressure there is,
+    // as from a wall. Only a step too coarse for a small volume behind a valve gets there (the LFA's intake
+    // runners at 25 us), and from below it the flow became no number.
+    const double shut = std::max(m_ambientPressure + 2.0 * arriving, MinPressure);
     const double Y = s.stepAdmittance;
+    // A small volume behind a wide pipe would empty or fill past the face's pressure within one step, worked
+    // out from its pressure as it was at the start (the LFA's 50 cc exhaust runners behind 1 cm primaries, at
+    // 25 us: its pressure fell to nothing). No more passes in a step than half of what would bring the volume
+    // to the face's pressure, so that several pipes into one volume don't take it past either.
+    const double limit = (e.stiffness > 0) ? VolumeShare / (e.stiffness * m_dt) : 1e30;
     const auto g = [&](double p) {
-        const double nozzle = (pv >= p) ? fromVolume * table.psi(p / pv, gv) : -perPipe * p * table.psi(pv / p, gp);
+        const double nozzle = (pv >= p)
+            ? std::min(fromVolume * table.psi(p / pv, gv), limit * (pv - p))
+            : std::max(-perPipe * p * table.psi(pv / p, gp), limit * (pv - p));
         return Y * (p - shut) - nozzle;
     };
 
