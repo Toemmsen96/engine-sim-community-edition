@@ -38,8 +38,8 @@ class WaveguidePipe {
         struct Loss {
             double cutoff = 0, pass = 1, order = 0;
         };
-        // The loss of a section of this kind, as fitted against GasPipe's: only a honeycomb's. A silencer's
-        // packing takes its sound by itself.
+        // The loss of a section of this kind, as fitted against GasPipe's: none so far. A silencer's packing
+        // and a catalyst's channels take their sound by themselves.
         static Loss lossOf(const Section &section);
         static constexpr int MaxLossOrder = 6;
 
@@ -109,6 +109,9 @@ class WaveguidePipe {
             // The gas's temperature, the wall's, and the mean of the mass flow through it (kg/s, towards the
             // end), which carries the sound with it and the heat to the walls.
             double temperature = 298.15, wall = 298.15, meanFlow = 0;
+            // The temperature of its packing's fibres, and of the gas in it: the gas's, as slowly as the walls
+            // follow it (as GasPipe has it).
+            double fibre = 298.15;
             // The speed of sound the delays follow, and the admittance A / c.
             double c = 345, admittance = 0;
             // The temperature and the admittance as each step uses them, gliding to those set as the gas
@@ -126,6 +129,14 @@ class WaveguidePipe {
             int forward = -1, backward = -1;
             // The packing at the junction after it, in m_liners, or -1.
             int liner = -1;
+            // At the junction after it (where there is no packing): the drop in pressure through it per square
+            // of the mass flow (Pa / (kg/s)^2), towards the end and back: the walls' friction over half of each
+            // piece, and the jet's loss where the gas flows into the wider side (Borda-Carnot) or squeezes into
+            // the narrower one.
+            double lossForward = 0, lossBackward = 0;
+            // And what grows with the flow itself (Pa per kg/s): a honeycomb's laminar friction, over half of
+            // each piece.
+            double resistance = 0;
         };
 
         // The packing of a silencer around a junction between two of its pieces: GasPipe's layers, for this
@@ -157,9 +168,8 @@ class WaveguidePipe {
             End end;
             // The face's pressure in the last step, where the next solve starts.
             double guess = 0;
-            // Open: the reflection's low-pass, and the outflow's Mach number, smoothed.
+            // Open: the reflection's low-pass.
             float lowPass = 0, lowPassCoefficient = 1;
-            double mach = 0;
         };
 
         // The wave leaving into the pipe from an end, from the wave arriving there; and the mass flow into
@@ -242,10 +252,11 @@ class WaveguideBank {
         // time, so that a wave steepens by its own pressure. As a time warp of each sample by its own
         // pressure, it brings every pulse's gas whole, however its front steepens.
         std::vector<float> m_travel;
-        // Per line: its delay in steps now and the one it glides to, how many steps a pascal of the wave's
-        // moving part brings it sooner and at most how many; and the arriving wave's slow mean, which the
-        // moving part is taken about.
-        std::vector<float> m_delay, m_targetDelay, m_samplesPerPascal, m_maxShift;
+        // Per line: its delay in steps now and the one it glides to; how many steps a pascal of the wave's
+        // moving part brings it sooner, the number it glides to and by how much each step (a jump at every
+        // settling would buzz at its rate); and the arriving wave's slow mean, which the moving part is taken
+        // about.
+        std::vector<float> m_delay, m_targetDelay, m_samplesPerPascal, m_targetSamplesPerPascal, m_steepGlide;
         std::vector<float> m_mean;
         // Per line: the loss, its low-passes' coefficient, the share of the highs that passes them and how many
         // there are; their states, MaxLossOrder to a line.
@@ -257,17 +268,22 @@ class WaveguideBank {
         // gas the read passed over and didn't give (or gave twice), in steps' worth of pressure: the little
         // that reading between samples misses over a wave, given back slowly.
         std::vector<float> m_readAge, m_lastTravel, m_debt;
-        // Per line: its steady part, added to every sample as it is read (and taken off as it is written),
-        // and how much it rises each step. The samples hold only the moving part about it, so that as the
-        // delay changes, what enters or leaves the line carries none of the steady pressure: under a
-        // runner's vacuum, it would move gas that never moved.
-        std::vector<float> m_level, m_glide;
+        // Per line: its steady part, added to every sample as it is read (and taken off as it is written). The
+        // samples hold only the moving part about it, so that as the delay changes, what enters or leaves the
+        // line carries none of the steady pressure: under a runner's vacuum, it would move gas that never
+        // moved. What it is to rise by, gathered as the gas settles, it rises by over the next two periods
+        // until the gas settles again, faster and then slower (a triangle): so how fast it rises never jumps.
+        // The open end radiates how fast it rises, and a jump at every settling would buzz at its rate.
+        // m_glide is how much it rises in this step, and m_glideStep how much more in each next one.
+        std::vector<float> m_level, m_raise, m_lastRaise, m_glide, m_glideStep;
+        // The last sample written to each line: a front steeper than a few steps is spread over them.
+        std::vector<float> m_written;
         float m_meanCoefficient = 1, m_debtRate = 1;
         // How much of the way to its gas's pressure a section's waves are led each time the gas settles.
         double m_levelRate = 1;
         // How far the smoothed values move towards their target each step, or each time the temperatures are
-        // worked out: the open ends' Mach number, the mean flow and the speed of sound.
-        double m_machRate = 1, m_flowRate = 1, m_speedRate = 1;
+        // worked out: the mean flow and the speed of sound.
+        double m_flowRate = 1, m_speedRate = 1;
 };
 
 #endif /* ATG_ENGINE_SIM_WAVEGUIDE_PIPE_H */
