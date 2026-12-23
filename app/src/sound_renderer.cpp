@@ -14,10 +14,16 @@ namespace fs = std::filesystem;
 
 std::vector<int16_t> Recording::mix(const SoundMix &mix) const {
     std::vector<int16_t> result(exhaust.size());
+    // Peaks above 3/4 of full scale are rounded off, as the synthesizer does.
+    constexpr float knee = 24576.0f, headroom = 32767.0f - knee;
+    // The automatic level already brings the louder of the two to levelerTarget. Turned up from there, every pulse of
+    // the exhaust went 40 % over full scale and was squashed flat, so the louder one stays below the rounding: more
+    // of either changes the balance, and only less of both the loudness.
+    const float most = std::max({ mix.exhaust, mix.engineBay, 1.0f });
+    const float room =
+        mix.automaticLevel ? knee / (Synthesizer::AudioParameters().levelerTarget * most) : 1.0f;
     for (size_t i = 0; i < result.size(); ++i) {
-        const float sample = mix.exhaust * exhaust[i] + mix.engineBay * engineBay[i];
-        // Peaks above 3/4 of full scale are rounded off, as the synthesizer does.
-        constexpr float knee = 24576.0f, headroom = 32767.0f - knee;
+        const float sample = room * (mix.exhaust * exhaust[i] + mix.engineBay * engineBay[i]);
         const float a = std::abs(sample);
         const float y = (a <= knee) ? a : knee + headroom * std::tanh((a - knee) / headroom);
         result[i] = (int16_t)std::lround(std::copysign(y, sample));
