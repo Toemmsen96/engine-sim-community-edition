@@ -218,6 +218,8 @@ class WaveguidePipe {
             double stiffness = 0;
             // The volume's place in the bank's m_taken, or -1 for none.
             int group = -1;
+            // What it took from its volume in the last step (kg).
+            double taken = 0;
             // Open: the reflection's low-pass.
             float lowPass = 0, lowPassCoefficient = 1;
         };
@@ -232,7 +234,7 @@ class WaveguidePipe {
         static void enter(SectionState &s, int side, double mass, double T);
         static double leave(SectionState &s, int side, double mass);
         // Counts what an end took from its volume in this step (kg).
-        void take(const EndState &e, double mass);
+        void take(EndState &e, double mass);
         // The face's pressure at a restriction into a volume, solved with the wave arriving.
         double orifice(EndState &e, const SectionState &s, double k, float arriving) const;
         // One step's scattering of the waves arriving at every junction and end into those leaving.
@@ -320,8 +322,9 @@ class WaveguideBank {
         // about.
         std::vector<float> m_delay, m_targetDelay, m_delayGlide, m_samplesPerPascal, m_targetSamplesPerPascal, m_steepGlide;
         // What the pipes have taken from each volume in this step so far (kg): the ends worked out later see
-        // its pressure after that. Its volumes, in the same order.
-        std::vector<double> m_taken;
+        // its pressure after that, and after what those still to come took in the last step (m_expected). Its
+        // volumes, in the same order.
+        std::vector<double> m_taken, m_expected;
         std::vector<const GasSystem *> m_volumes;
         std::vector<float> m_mean;
         // Per line: how far its level glided since the last settling (the rise and the lead, not the waves).

@@ -3,6 +3,7 @@
 #include "../include/waveguide_pipe.h"
 #include "../include/constants.h"
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -381,4 +382,47 @@ TEST(WaveguidePipeTests, ASwingingPlenumWarmsItsTubeAsGasPipes) {
     const double waveBox = temperatureOf(wave, [](const WaveguidePipe &p) { return p.temperature(1); });
     const double gasBox = temperatureOf(gas, [](const GasPipe &p) { return p.temperature(p.cellCount() * 11 / 18); });
     EXPECT_NEAR(waveBox, gasBox, 10.0);
+}
+
+// Pipes that share a plenum are worked out one after the other in a step. None may gain by its place in that order.
+TEST(WaveguidePipeTests, RunnersOnAPlenumShareItsAirEvenly) {
+    constexpr double FluidStep = 25e-6, Frequency = 50.0;
+    constexpr int Runners = 6, Steps = 24000;
+    GasSystem plenum;
+    plenum.initialize(Atmosphere, 1e-3, 298.0);
+    std::vector<GasSystem> cylinders(Runners);
+    std::vector<WaveguidePipe> runners(Runners);
+    WaveguideBank bank;
+    WaveguidePipe::Parameters params;
+    params.sections = { plain(0.5, 0.04) };
+    params.temperature = params.wallTemperature = 298.0;
+    for (WaveguidePipe &runner : runners) {
+        runner.initialize(params);
+        bank.add(&runner);
+    }
+    std::vector<double> air(Runners);
+    for (int k = 0; k < Steps; ++k) {
+        plenum.initialize(plenum.pressure(), 1e-3, 298.0);
+        plenum.gainN((Atmosphere - plenum.pressure()) * 2e-7, plenum.kineticEnergyPerMol());
+        for (int i = 0; i < Runners; ++i) {
+            // Each draws in its turn.
+            const double phase = 2 * constants::pi * (Frequency * k * FluidStep + i / static_cast<double>(Runners));
+            cylinders[i].initialize(Atmosphere - 15000.0 * std::max(0.0, std::sin(phase)), 1.0, 298.0);
+            WaveguidePipe::End start, end;
+            start.type = end.type = WaveguidePipe::End::Type::Orifice;
+            start.volume = &plenum;
+            start.flowK = GasSystem::k_carb(200.0);
+            end.volume = &cylinders[i];
+            end.flowK = GasSystem::k_carb(100.0);
+            runners[i].prepare(FluidStep, start, end);
+        }
+        bank.run();
+        for (int i = 0; i < Runners; ++i) {
+            runners[i].finish();
+            if (k >= Steps / 2) air[i] += runners[i].endMass();
+        }
+    }
+    const auto [least, most] = std::minmax_element(air.begin(), air.end());
+    EXPECT_GT(*least, 0.0);
+    EXPECT_LT(*most / *least - 1, 0.002);
 }

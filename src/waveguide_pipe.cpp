@@ -309,11 +309,18 @@ void WaveguidePipe::runAlone() {
 
 double WaveguidePipe::volumePressure(const EndState &e) const {
     if (e.group < 0 || m_bank == nullptr) return e.end.pressure;
-    return std::max(e.end.pressure - e.stiffness * m_bank->m_taken[e.group], MinPressure);
+    // What the ends before this one took in this step, and what those after it took in the last one: counting the
+    // first alone, the first pipe on a plenum always found it a little fuller than the last. The 2JZ's cylinders
+    // got up to 1.3 % more or less air than each other, and its intake sounded at half its firing rate.
+    const double others = m_bank->m_taken[e.group] + m_bank->m_expected[e.group] - e.taken;
+    return std::max(e.end.pressure - e.stiffness * others, MinPressure);
 }
 
-void WaveguidePipe::take(const EndState &e, double mass) {
-    if (e.group >= 0 && m_bank != nullptr) m_bank->m_taken[e.group] += mass;
+void WaveguidePipe::take(EndState &e, double mass) {
+    if (e.group < 0 || m_bank == nullptr) return;
+    m_bank->m_taken[e.group] += mass;
+    m_bank->m_expected[e.group] -= e.taken;
+    e.taken = mass;
 }
 
 void WaveguidePipe::prepare(double dt, const End &start, const End &end) {
@@ -1032,6 +1039,8 @@ void WaveguideBank::build(double dt) {
         }
     }
     m_taken.assign(m_volumes.size(), 0.0);
+    m_expected.assign(m_volumes.size(), 0.0);
+    for (WaveguidePipe *pipe : m_pipes) pipe->m_ends[0].taken = pipe->m_ends[1].taken = 0;
     int lines = 0;
     for (WaveguidePipe *pipe : m_pipes) lines += 2 * pipe->pieceCount();
     for (auto *v : { &m_start, &m_mask, &m_write, &m_lossOrder }) v->assign(lines, 0);
@@ -1177,6 +1186,7 @@ void WaveguideBank::run() {
         m_arriving[l] = low + m_lossShelf[l] * (x - low);
     }
 
+    m_expected.swap(m_taken);
     std::fill(m_taken.begin(), m_taken.end(), 0.0);
     for (WaveguidePipe *pipe : m_pipes) pipe->scatter(m_arriving.data(), m_leaving.data());
 
