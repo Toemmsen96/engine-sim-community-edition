@@ -1,6 +1,7 @@
 #include "../include/engine_sim_application.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -77,6 +78,13 @@ namespace {
     }
 }
 
+// The whole of the text as a number.
+static bool readNumber(const char *text, double *number) {
+    char *end = nullptr;
+    *number = strtod(text, &end);
+    return end != text && *end == '\0' && std::isfinite(*number);
+}
+
 int main(int argc, char **argv) {
     std::string engine;
     SoundRenderer::Job job;
@@ -109,6 +117,8 @@ int main(int argc, char **argv) {
         bool known = value != nullptr;
         if (known) {
             ++i;
+            double number = 0;
+            const bool isNumber = readNumber(value, &number);
             if (argument == "--render") {
                 rendering = true;
                 known = false;
@@ -119,21 +129,26 @@ int main(int argc, char **argv) {
                 }
             }
             else if (argument == "--out") job.folder = value;
-            else if (argument == "--seconds") job.seconds = std::max(0.1, atof(value));
-            else if (argument == "--rpm") { job.rpm = std::max(100.0, atof(value)); rpmSet = true; }
-            else if (argument == "--end-rpm") { job.endRpm = std::max(100.0, atof(value)); endRpmSet = true; }
-            else if (argument == "--throttle") job.throttle = std::clamp(atof(value), 0.0, 1.0);
-            else if (argument == "--gain") { job.mix.automaticLevel = false; job.mix.gain = (float)atof(value); }
+            else if (argument == "--seconds") { job.seconds = std::max(0.1, number); known = isNumber; }
+            else if (argument == "--rpm") { job.rpm = std::max(100.0, number); known = rpmSet = isNumber; }
+            else if (argument == "--end-rpm") { job.endRpm = std::max(100.0, number); known = endRpmSet = isNumber; }
+            else if (argument == "--throttle") { job.throttle = std::clamp(number, 0.0, 1.0); known = isNumber; }
+            else if (argument == "--gain") {
+                job.mix.automaticLevel = false;
+                job.mix.gain = (float)number;
+                known = isNumber;
+            }
             else if (argument == "--pipes") {
                 known = job.simulation.setsPipes = pipe_model::fromName(value, &job.simulation.pipes);
             }
-            else if (argument == "--frequency") known = (job.simulation.frequency = atof(value)) >= 1000;
+            else if (argument == "--frequency") known = isNumber && (job.simulation.frequency = number) >= 1000;
             else if (argument == "--fluid-steps") known = (job.simulation.fluidSteps = atoi(value)) > 0;
             else if (argument == "--threads") known = (job.threads = atoi(value)) > 0;
             else known = false;
         }
         if (!known) {
             fputs(Usage, stderr);
+            fprintf(stderr, "\nCan't use %s%s%s.\n", argument.c_str(), value != nullptr ? " " : "", value != nullptr ? value : "");
             return 2;
         }
     }
