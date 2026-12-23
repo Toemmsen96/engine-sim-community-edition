@@ -128,6 +128,9 @@ void CombustionChamber::initializePipes() {
     const double overallExhaustRunnerLength = m_exhaustRunnerLength;
     const double exhaustRunnerCrossSection = m_head->getExhaustRunnerCrossSectionArea();
 
+    // The loader refuses such an engine (see LongestPipe).
+    if (std::max(overallIntakeRunnerLength, overallExhaustRunnerLength) > ExhaustSystem::LongestPipe) return;
+
     m_pipedRunner = intake->simulatesPipes();
     m_wavedRunner = intake->getPipeModel() == PipeModel::Waveguide;
     if (m_wavedRunner) {
