@@ -209,6 +209,12 @@ void GasPipe::initialize(const Parameters &params) {
         m_fromRight[1][j] = weight(j, { j, j - 1, j - 2 }, 1);
         m_fromRight[2][j] = weight(j, { j + 2, j + 1, j }, 2);
         m_fromRight[3][j] = weight(j, { j, j - 1, j - 2, j - 3 }, 3);
+        // The four cells lean ahead of the flow, and only count where the three behind the face do to balance them. Without
+        // those, in the second cell from an end or from a change of width, sound grew there out of nothing: a 4AGE's
+        // runner chattered by 20 kPa at 8 kHz whenever hot gas lay at its valve.
+        for (auto *w : { m_fromLeft, m_fromRight }) {
+            if (w[2][j] == 0) w[3][j] = 0;
+        }
     }
     m_faceArea.assign(n + 1, 0.0);
     m_faceArea[0] = m_area[0];

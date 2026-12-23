@@ -286,6 +286,35 @@ TEST(GasPipeTests, AnExhaustDoesNotHiss) {
     EXPECT_LT(std::sqrt(treble) / level(cycles), 1e-4);
 }
 
+// Hot gas blown back from a cylinder lies in the last cells of a runner, at the open valve. The stencils there leaned
+// ahead of the flow with nothing behind them, and the pressure chattered from step to step, by 20 kPa in a 4AGE.
+TEST(GasPipeTests, HotGasAtAnOpenValveDoesNotChatter) {
+    constexpr double Frequency = 150.0;
+    GasPipe runner = pipe({ plain(0.3, 0.04) });
+    GasSystem plenum, cylinder;
+    plenum.initialize(Atmosphere, 1000.0, Room);
+    GasPipe::End start, end;
+    start.type = GasPipe::End::Type::Volume;
+    start.volume = &plenum;
+    end.type = GasPipe::End::Type::Orifice;
+    end.volume = &cylinder;
+    end.flowK = 0.4 * plain(1, 0.04).area / std::sqrt(GasPipe::molarMass());
+    // How much the pressure at the valve zigzags: its fourth difference over 50 microseconds, which leaves out what
+    // the swing of the cylinder's makes of it.
+    std::vector<double> p;
+    for (int k = 0; k < 4000; ++k) {
+        cylinder.initialize(Atmosphere + 20000.0 * std::sin(2 * constants::pi * Frequency * k * Step), 1000.0, 1500.0);
+        runner.step(Step, start, end);
+        if (k % 4 == 0) p.push_back(runner.pressure(runner.cellCount() - 1));
+    }
+    double most = 0;
+    for (size_t k = 100; k + 4 < p.size(); ++k) {
+        most = std::max(most, std::abs(p[k] - 4 * p[k + 1] + 6 * p[k + 2] - 4 * p[k + 3] + p[k + 4]) / 16);
+    }
+    // 110 Pa; 2200 with those stencils.
+    EXPECT_LT(most, 400);
+}
+
 TEST(GasPipeTests, ANarrowingCostsOnlyWhatTheAirGainsInSpeed) {
     // Air drawn from the open end of a wide box through a narrow tube into a tank below the atmosphere.
     GasPipe p = pipe({ plain(0.4, 0.07), plain(0.3, 0.19) });
