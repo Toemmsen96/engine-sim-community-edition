@@ -353,7 +353,8 @@ void CombustionChamber::beginFlow(double dt) {
 
     double intakeFlow;
     if (m_pipedRunner) {
-        // The runner opens from the plenum and ends at the valve. The charge in it is the plenum's.
+        // The runner opens from the plenum and ends at the valve. The charge in it is the plenum's, but what the cylinder
+        // pushed back into it lies at the valve and is drawn in first.
         GasPipe::End plenum;
         plenum.type = GasPipe::End::Type::Volume;
         plenum.volume = &intake->m_system;
@@ -362,7 +363,7 @@ void CombustionChamber::beginFlow(double dt) {
         valve.type = GasPipe::End::Type::Orifice;
         valve.volume = &m_system;
         valve.flowK = m_intakeFlowRate;
-        valve.mix = plenum.mix;
+        valve.mix = (m_blownBack.moles > 0) ? m_blownBack.mix : plenum.mix;
         if (m_wavedRunner) m_runnerWave.prepare(dt, plenum, valve);
         else m_intakeRunner.prepare(dt, plenum, valve);
         intakeFlow = 0.0;
@@ -469,11 +470,13 @@ void CombustionChamber::endFlow(double dt) {
     if (m_wavedRunner) {
         m_runnerWave.finish();
         intakeFlow = m_runnerWave.endMass() / GasPipe::molarMass();
+        m_blownBack.count(intakeFlow, m_system.mix(), m_runnerWave.totalMass() / GasPipe::molarMass());
         m_system.dissipateExcessVelocity();
     }
     else if (m_pipedRunner) {
         m_intakeRunner.finish();
         intakeFlow = m_intakeRunner.endMass() / GasPipe::molarMass();
+        m_blownBack.count(intakeFlow, m_system.mix(), m_intakeRunner.totalMass() / GasPipe::molarMass());
         m_system.dissipateExcessVelocity();
     }
     if (m_pipedPrimary) {
@@ -485,6 +488,21 @@ void CombustionChamber::endFlow(double dt) {
         m_system.dissipateExcessVelocity();
     }
     finishFlow(dt, intakeFlow, exhaustFlow, m_pendingVolume);
+}
+
+void CombustionChamber::BlownBack::count(double flow, const GasSystem::Mix &cylinder, double room) {
+    if (flow >= 0) {
+        // The step that draws in the last of it takes a little more of its mix.
+        moles = std::max(moles - flow, 0.0);
+        return;
+    }
+    const double share = moles / (moles - flow);
+    moles -= flow;
+    mix.p_fuel = cylinder.p_fuel + share * (mix.p_fuel - cylinder.p_fuel);
+    mix.p_inert = cylinder.p_inert + share * (mix.p_inert - cylinder.p_inert);
+    mix.p_o2 = cylinder.p_o2 + share * (mix.p_o2 - cylinder.p_o2);
+    // The rest has gone on into the plenum.
+    moles = std::min(moles, std::max(room, 0.0));
 }
 
 // After the gas has moved: the flame, and what each step reports.

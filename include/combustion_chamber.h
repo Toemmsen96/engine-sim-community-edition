@@ -117,6 +117,14 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         // Likewise the intake runner and port, from the plenum to the valve (Intake::isPiped).
         GasPipe m_intakeRunner;
         bool m_pipedRunner = false;
+        // What the cylinder has pushed back into a piped runner and not drawn in again (moles), and its mix.
+        struct BlownBack {
+            double moles = 0.0;
+            GasSystem::Mix mix = { 0.0, 1.0, 0.0 };
+            // Counts what went through the valve into the cylinder (moles, less than 0 out of it), the cylinder's mix and
+            // how much the runner holds.
+            void count(double flow, const GasSystem::Mix &cylinder, double room);
+        } m_blownBack;
         // In the waveguide model the runner and the primary are these, and m_pipedRunner and m_pipedPrimary
         // say that they are pipes at all.
         WaveguidePipe m_runnerWave, m_primaryWave;

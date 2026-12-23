@@ -122,6 +122,7 @@ find_package(GTest QUIET)
 if (GTest_FOUND)
     enable_testing()
     add_executable(engine-sim-test
+        test/combustion_chamber_tests.cpp
         test/gas_system_tests.cpp
         test/gas_pipe_tests.cpp
         test/waveguide_pipe_tests.cpp
