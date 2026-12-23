@@ -907,7 +907,10 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
             // sign.
             // Without a loss that is p = 2 (Yl a + Yr b) / (Yl + Yr) on both sides.
             // The loss is a pressure, over dp/dx = y^6 in x.
-            const double y6 = y5 * y, resistance = l.resistance / y6;
+            // A honeycomb's goes with the gas's speed, so with q over the density it has now. Over the mean density, a pulse
+            // was held back too much, and an M42's exhaust was 1 to 5 dB too dull from 500 Hz on.
+            const double thin = 0.5 * (l.ratio + r.ratio) / y, thin2 = thin * thin;
+            const double y6 = y5 * y, resistance = l.resistance * std::clamp(thin2 * thin2 * thin, 0.25, 4.0) / y6;
             const double d = 2.0 * (static_cast<double>(a) - b);
             double k = ((d >= 0) ? l.lossForward : l.lossBackward) / y6;
             double Gl = y5 * Yl, Gr = y5 * Yr;

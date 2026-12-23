@@ -667,6 +667,43 @@ TEST(WaveguidePipeTests, HotGasBlownBackPushesTheChargeOut) {
     EXPECT_GT(plainly.net, 1.25 * expected.net);
 }
 
+// What a catalyst's channels take goes with the speed of the gas. Taken from its mass flow at the mean density, a pulse was
+// held back as if it were as thin as the gas between the pulses: the flow was 4.8 % off, against 2.9.
+TEST(WaveguidePipeTests, StrongPulsesPassACatalystAsInGasPipes) {
+    constexpr double T = 700.0;
+    constexpr int Cycle = 2400;
+    const auto flowOf = [&](auto pipe) {
+        using Pipe = decltype(pipe);
+        GasPipe::Section catalyst = plain(0.3, 0.1);
+        catalyst.kind = GasPipe::Kind::Honeycomb;
+        catalyst.channelDiameter = 0.0011;
+        typename Pipe::Parameters params;
+        params.sections = { plain(0.4, 0.05), catalyst, plain(0.6, 0.05) };
+        params.temperature = params.wallTemperature = params.ambientTemperature = T;
+        pipe.initialize(params);
+        GasSystem collector;
+        typename Pipe::End start, end;
+        start.type = Pipe::End::Type::Volume;
+        start.volume = &collector;
+        end.type = Pipe::End::Type::Open;
+        std::vector<double> flow;
+        for (int k = 0; k < 6 * Cycle; ++k) {
+            const double pulse = std::pow(0.5 + 0.5 * std::sin(2 * constants::pi * k / Cycle), 4);
+            collector.initialize(Atmosphere * (1.02 + pulse), 1000.0, T);
+            pipe.step(Step, start, end);
+            if (k >= 5 * Cycle) flow.push_back(pipe.endMassFlow());
+        }
+        return flow;
+    };
+    const std::vector<double> expected = flowOf(GasPipe()), flow = flowOf(WaveguidePipe());
+    double off = 0, all = 0;
+    for (size_t i = 0; i < flow.size(); ++i) {
+        off += (flow[i] - expected[i]) * (flow[i] - expected[i]);
+        all += expected[i] * expected[i];
+    }
+    EXPECT_LT(std::sqrt(off / all), 0.038);
+}
+
 // At high revs the wave that the piston's suction sends up a runner comes back to fill the cylinder before the valve shuts,
 // and what it meets on its way sets when. In a single piece the waves met each other too late: this runner's flow was 16 %
 // off, and a 4AGE at 7500 rpm made 15 % too much torque.
