@@ -68,6 +68,10 @@ class WaveguidePipe {
             // 4 kHz, much as with those. In exhausts it hardly matters to the sound, but strong pulses blow more of
             // them up with less.
             double jumpLoss = 1.0;
+            // Whether the outside air that its open end draws in between the pulses is followed: an exhaust's. It is
+            // three times as dense as the gas, and the next pulse has to push it out first. Mixed into the sections'
+            // gas instead, exhausts were up to 13 dB off at 500 Hz to 1 kHz at 2500 rpm.
+            bool drawsAir = false;
             // For tests: a silencer's packing left out.
             bool packing = true;
         };
@@ -182,6 +186,14 @@ class WaveguidePipe {
             int forward = -1, backward = -1;
             // The packing at the junction after it, in m_liners, or -1.
             int liner = -1;
+            // The temperature of what is in it over its hot gas's, for the outside air among it.
+            double cool = 1;
+            Glide stepCool;
+            // The waves' gamma of 1.4 over that of what is in it: how much faster than they say it moves.
+            Glide stepPerAir;
+            // The two together as the last step had them, and the admittance in this step.
+            double pace = 1, airAdmittance = 0;
+            bool hasAir() const { return cool < 1 || stepCool < 1 - 1e-9; }
             // At the junction after it (where there is no packing): the drop in pressure through it per square
             // of the mass flow (Pa / (kg/s)^2), towards the end and back: the walls' friction over half of each
             // piece, and at a change of width Bernoulli's, less the jet's loss into a wider side (Borda-Carnot):
@@ -279,6 +291,11 @@ class WaveguidePipe {
 
         // The pieces, and where each section's first is among them.
         std::vector<SectionState> m_sections;
+        // The outside air drawn into the open end: how many of the last pieces it may reach, how long they are together,
+        // how far in it is (m) and its temperature.
+        int m_airPieces = 0;
+        double m_airRoom = 0, m_airDrawn = 0, m_airBefore = 0, m_airTemperature = 298.15;
+        void drawAir(const float *arriving, const float *leaving);
         std::vector<int> m_firstPiece;
         std::vector<LinerState> m_liners;
         bool m_linersSettled = false;
@@ -349,6 +366,8 @@ class WaveguideBank {
         // Raises every sample of a line, and what its filters hold, gliding there over the steps until the
         // next settle: a step every few samples would buzz at their rate.
         void raise(int line, float by);
+        // What it raises at once, with what arrives in this step.
+        void raiseNow(int line, float by);
 
         std::vector<WaveguidePipe *> m_pipes;
         double m_dt = 0;
@@ -369,6 +388,8 @@ class WaveguideBank {
         // settling would buzz at its rate); and the arriving wave's slow mean, which the moving part is taken
         // about.
         std::vector<float> m_delay, m_targetDelay, m_delayGlide, m_samplesPerPascal, m_targetSamplesPerPascal, m_steepGlide;
+        // And where outside air comes and goes, the delay's glide along a curve, as the levels'.
+        std::vector<float> m_delayGlideStep, m_aimedDelay, m_lastDelayChange;
         // What the pipes have taken from each volume in this step so far (kg): the ends worked out later see
         // its pressure after that, and after what those still to come took in the last step (m_expected). Its
         // volumes, in the same order.

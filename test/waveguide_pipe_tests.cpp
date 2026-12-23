@@ -340,6 +340,65 @@ TEST(WaveguidePipeTests, ASilencerInAFlowTakesAsMuchAsGasPipes) {
     EXPECT_NEAR(levelOf(wave), levelOf(gas), 2.5);
 }
 
+// An exhaust that draws in cold air between its pulses has to push it out with the next one, three times as dense as its
+// gas. Mixed into the sections' gas instead, the air made harmonics of its own.
+TEST(WaveguidePipeTests, AirDrawnIntoAnExhaustSoundsAsInGasPipes) {
+    constexpr double Frequency = 50.0, T = 1000.0, FluidStep = 12.5e-6;
+    constexpr int Harmonics = 8, Period = 1600;
+    const auto levels = [&](auto &pipe) {
+        GasSystem tank;
+        WaveguidePipe::End start, end;
+        start.type = WaveguidePipe::End::Type::Volume;
+        start.volume = &tank;
+        end.type = WaveguidePipe::End::Type::Open;
+        std::vector<double> flow;
+        for (int k = 0; k < 20 * Period; ++k) {
+            const double phase = 2 * constants::pi * Frequency * k * FluidStep;
+            tank.initialize(Atmosphere + 2500.0 * (std::sin(phase) + 0.5 * std::sin(2 * phase)), 1000.0, T);
+            pipe.step(FluidStep, start, end);
+            if (k >= 16 * Period) flow.push_back(pipe.endDisplaced());
+        }
+        std::vector<double> result;
+        for (int h = 1; h <= Harmonics; ++h) {
+            double re = 0, im = 0;
+            for (size_t k = 0; k < flow.size(); ++k) {
+                const double phase = 2 * constants::pi * h * static_cast<double>(k) / Period;
+                re += flow[k] * std::cos(phase);
+                im += flow[k] * std::sin(phase);
+            }
+            result.push_back(20 * std::log10(std::hypot(re, im)));
+        }
+        return result;
+    };
+    const std::vector<WaveguidePipe::Section> sections = { plain(0.6, 0.05), plain(0.25, 0.05) };
+    const auto wave = [&](bool drawsAir) {
+        WaveguidePipe pipe;
+        WaveguidePipe::Parameters params;
+        params.sections = sections;
+        params.temperature = params.wallTemperature = T;
+        params.drawsAir = drawsAir;
+        pipe.initialize(params);
+        return levels(pipe);
+    };
+    GasPipe gas;
+    GasPipe::Parameters params;
+    params.sections = sections;
+    params.sections.back().length += 0.3 * 0.05;   // the air just outside, which moves with the gas
+    params.temperature = params.wallTemperature = T;
+    gas.initialize(params);
+    const std::vector<double> right = levels(gas), with = wave(true), without = wave(false);
+    double off = 0, offWithout = 0;
+    for (int h = 0; h < Harmonics; ++h) {
+        off += std::abs(with[h] - right[h]) / Harmonics;
+        offWithout += std::abs(without[h] - right[h]) / Harmonics;
+    }
+    EXPECT_NEAR(with[0], right[0], 2.5);
+    EXPECT_NEAR(with[1], right[1], 2.5);
+    // 6.5 dB, and 16 without following it, the seventh 39 dB too loud.
+    EXPECT_LT(off, 8.0);
+    EXPECT_GT(offWithout, 12.0);
+}
+
 // A plenum that swings pushes warm gas a short way into its tube and draws the same gas back out, and air that is
 // drawn in fast is cold while it is fast. With what came in mixed at once with all of a section, and counted as warm
 // at speed as it was at rest, the tubes and what the engines breathed from them were tens of kelvin too warm.

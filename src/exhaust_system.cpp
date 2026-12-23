@@ -148,6 +148,7 @@ void ExhaustSystem::initialize(const Parameters &params) {
             waveParams.sections = pipe;
             waveParams.temperature = units::celcius(25.0);
             waveParams.wallTemperature = 600.0;
+            waveParams.drawsAir = true;
             m_wave.initialize(waveParams);
             return;
         }
