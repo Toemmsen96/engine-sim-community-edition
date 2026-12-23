@@ -63,7 +63,9 @@ namespace {
     constexpr double PipeFanning = 0.005;
     // How often the pipes settle (Hz). What changes then is heard as a line at this rate, however smoothly
     // it is spread: every 16 steps at 40 kHz it screeched at 2.5 kHz, every 8 it stood 11 dB out at 5 kHz.
-    // At 10 kHz it is at the top of what the synthesizer passes, 7 dB out, for 0.1 s more a second of sound.
+    // At 10 kHz it is at the top of what the synthesizer passes, for 0.1 s more a second of sound. Most of it was the
+    // junctions' losses, which jumped: since they don't, an F20C's stands 4 dB out instead of 8 there, but at 5 kHz
+    // still 12.
     constexpr double SettleRate = 10000;
     // How long it takes a pipe's waves to come to the gas it holds, when they stray (s).
     constexpr double LevelTime = 0.03;
@@ -179,6 +181,7 @@ WaveguidePipe::Loss WaveguidePipe::lossOf(const Section &) {
 // 4.1 dB at 3.2 kHz, and about half of that at 700 K. A pole at 21.3 c / sqrt(ln ratio) Hz at each change
 // gives those within about 1 dB to 3.2 kHz. Without it, the tube between a shut throttle and the airbox rang on
 // for a second at 1-5 kHz, where GasPipe's died away in a tenth to a fifth of that.
+// Most of it is the cells' loss, not the pipe's: see Parameters::jumpLoss.
 WaveguidePipe::Loss WaveguidePipe::jumpLoss(double area, double nextArea, double c) {
     constexpr double PerSpeed = 21.3;
     const double ratio = std::max(area, nextArea) / std::max(std::min(area, nextArea), 1e-9);
@@ -202,6 +205,7 @@ void WaveguidePipe::initialize(const Parameters &params) {
     m_ambientPressure = params.ambientPressure;
     m_initialPressure = params.pressure;
     m_ambientTemperature = params.ambientTemperature;
+    m_jumpLoss = params.jumpLoss;
     m_ambientDensity = params.ambientPressure * molarMass() / (R * params.ambientTemperature);
     m_heatTransfer = params.heatTransfer;
     m_outsideHeat = params.outsideHeat;
@@ -610,6 +614,7 @@ void WaveguidePipe::meetEnds(const float *arriving, float *leaving) {
         s.stepTemperature.step();
         s.stepAdmittance.step();
         s.stepSpeed.step();
+        for (Ramp *x : { &s.lossForward, &s.lossBackward, &s.speedForward, &s.speedBackward, &s.resistance }) x->step();
     }
     const SectionState &first = m_sections.front(), &last = m_sections.back();
     for (int i = 0; i < 2; ++i) {
@@ -654,9 +659,9 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
             // momentum across the junction.
             // No faster than Mach 0.4: at 0.5 silencers blew up under pulses of 10 bar, and at 0.3 they took up to 7 dB
             // too much of what is above 1 kHz where the gas flows fast. And less where the pressure is high, from
-            // 1.6 bar on and none at 2.2: with such pulses their waves lost gas, half of what was counted, and the lead
+            // 1.4 bar on and none at 1.8: with such pulses their waves lost gas, half of what was counted, and the lead
             // that made up for it pumped them up without end.
-            const double fastest = std::clamp(0.4 - 8 * (std::max({ l.ratio, r.ratio, y }) - 1.07), 0.0, 0.4);
+            const double fastest = std::clamp(0.4 - 12 * (std::max({ l.ratio, r.ratio, y }) - 1.05), 0.0, 0.4);
             const double mach = std::clamp(
                 liner.carried * 5 * (static_cast<double>(a) - b) / (WaveExponent * m_ambientPressure * y), -fastest, fastest);
             // And the walls' friction and the change of speed, as below, from the flow there is without them.
@@ -947,10 +952,10 @@ void WaveguidePipe::settle(double dt, int steps) {
             const double mu = 1.8e-5 * std::pow(std::max(s.temperature, 200.0) / 300.0, 0.7);
             return ChannelFriction * mu * 0.5 * s.length / (channel * channel * density * s.area);
         };
-        l.resistance = (l.liner >= 0) ? 0 : channels(l, densityL) + channels(r, densityR);
+        l.resistance.aim((l.liner >= 0) ? 0 : channels(l, densityL) + channels(r, densityR), steps);
         const double walls = friction(l, densityL) + friction(r, densityR);
-        l.lossForward = walls + jump(l.area, r.area, densityL);
-        l.lossBackward = walls + jump(r.area, l.area, densityR);
+        l.lossForward.aim(walls + jump(l.area, r.area, densityL), steps);
+        l.lossBackward.aim(walls + jump(r.area, l.area, densityR), steps);
         const auto jet = [](double from, double to, double density) {
             const double ratio = from / to;
             return (ratio < 1) ? (1 - ratio) * (1 - ratio) / (2 * density * from * from) : 0.0;
@@ -959,8 +964,8 @@ void WaveguidePipe::settle(double dt, int steps) {
         l.heatBackward = walls + jet(r.area, l.area, densityR);
         // The part of that which is the speed behind a narrowing, 1/2 rho u^2 there. Where it widens the gas grows
         // denser, and counting that gave back more pressure than there was from Mach 0.4 on.
-        l.speedForward = (r.area < l.area) ? 1 / (2 * densityL * r.area * r.area) : 0;
-        l.speedBackward = (l.area < r.area) ? 1 / (2 * densityR * l.area * l.area) : 0;
+        l.speedForward.aim((r.area < l.area) ? 1 / (2 * densityL * r.area * r.area) : 0, steps);
+        l.speedBackward.aim((l.area < r.area) ? 1 / (2 * densityR * l.area * l.area) : 0, steps);
     }
 
     // What each section's waves hold, led to the gas that flowed in and out of it, slowly, so that no wave's own
@@ -1196,9 +1201,9 @@ void WaveguideBank::build(double dt) {
             // next piece, backwards at the one before.
             const WaveguidePipe::Loss losses[2] = {
                 (s.loss.cutoff > 0 || i + 1 >= pieces) ? s.loss
-                    : WaveguidePipe::jumpLoss(s.area, pipe->m_sections[i + 1].area, s.c),
+                    : WaveguidePipe::jumpLoss(s.area, pipe->m_sections[i + 1].area, s.c / pipe->m_jumpLoss),
                 (s.loss.cutoff > 0 || i == 0) ? s.loss
-                    : WaveguidePipe::jumpLoss(s.area, pipe->m_sections[i - 1].area, s.c) };
+                    : WaveguidePipe::jumpLoss(s.area, pipe->m_sections[i - 1].area, s.c / pipe->m_jumpLoss) };
             const double gamma = GasSystem::heatCapacityRatioAt(s.temperature);
             // Gas at rest: half its pressure in each wave.
             const float rest = static_cast<float>(0.5 * invariantOf(pipe->m_initialPressure, pipe->m_ambientPressure));

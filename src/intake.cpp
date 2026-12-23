@@ -82,6 +82,7 @@ void Intake::initialize(Parameters &params) {
         pipe.sections = { tube, airbox, snorkel };
         pipe.temperature = units::celcius(25.0);
         pipe.wallTemperature = units::celcius(40.0);
+        pipe.jumpLoss = 1.0 / 3;
         m_wave.initialize(pipe);
     }
     if (m_piped) {

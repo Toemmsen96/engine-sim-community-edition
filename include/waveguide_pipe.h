@@ -63,6 +63,11 @@ class WaveguidePipe {
             // Each section's loss over its whole length instead of its kind's: an air filter's, or for fitting.
             // It is spread over the pieces the section is cut into.
             std::vector<Loss> losses;
+            // How much of the highs is lost at sudden changes of width, of what GasPipe's cells of 1 cm lose there
+            // (more than 0). Cells of 5 mm lose far less: with a third, engine bays are up to 10 dB brighter at
+            // 4 kHz, much as with those. In exhausts it hardly matters to the sound, but strong pulses blow more of
+            // them up with less.
+            double jumpLoss = 1.0;
             // For tests: a silencer's packing left out.
             bool packing = true;
         };
@@ -128,6 +133,14 @@ class WaveguidePipe {
             operator double() const { return value; }
         };
 
+        // A value that goes from one settling's to the next in a straight line.
+        struct Ramp {
+            double value = 0, by = 0;
+            void step() { value += by; }
+            void aim(double x, int steps) { by = (x - value) / steps; }
+            operator double() const { return value; }
+        };
+
         struct SectionState {
             double length = 0, area = 0;
             Kind kind = Kind::Plain;
@@ -173,14 +186,15 @@ class WaveguidePipe {
             // of the mass flow (Pa / (kg/s)^2), towards the end and back: the walls' friction over half of each
             // piece, and at a change of width Bernoulli's, less the jet's loss into a wider side (Borda-Carnot):
             // below 0 where slowing down gives back more pressure than the walls take.
-            double lossForward = 0, lossBackward = 0;
+            // They go there step by step: jumping at every settling, they were heard as a line at its 10 kHz.
+            Ramp lossForward, lossBackward;
             // And what of it warms the gas: the friction and the jet's loss, not the change of speed.
             double heatForward = 0, heatBackward = 0;
             // The part of it that goes with the density behind a narrowing.
-            double speedForward = 0, speedBackward = 0;
+            Ramp speedForward, speedBackward;
             // And what grows with the flow itself (Pa per kg/s): a honeycomb's laminar friction, over half of
             // each piece.
-            double resistance = 0;
+            Ramp resistance;
         };
 
         // The packing of a silencer around a junction between two of its pieces: GasPipe's layers, for this
@@ -270,6 +284,7 @@ class WaveguidePipe {
         bool m_linersSettled = false;
         EndState m_ends[2];
         double m_ambientPressure = 101325.0, m_ambientTemperature = 298.15;
+        double m_jumpLoss = 1;
         double m_initialPressure = 101325.0;
         double m_ambientDensity = 1.18;
         // Whether it has written that its ends gave no number (once).
