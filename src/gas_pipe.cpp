@@ -1041,8 +1041,9 @@ void GasPipe::packing(double dt, int from, int to) {
         const double fibre = packingTemperature(i, T);
         const int at = i * PackingLayers;
         const double flow = packingFlow(&m_packingMass[at], &m_packingFlow[at], &m_packingResistance[at],
-                                        &m_packingInertance[at], &m_packingVolume[at], w.p, R * T / M / m_area[i],
-                                        R * fibre / M, m_viscosity[i] / (ColdViscosity * w.rho), dt);
+                                        &m_packingInertance[at], &m_packingVolume[at], w.p,
+                                        w.gamma * R * T / M / m_area[i], R * fibre / M,
+                                        m_viscosity[i] / (ColdViscosity * w.rho), dt);
         if (flow > 0) {
             m_momentum[i] -= flow * w.u;
             m_energy[i] -= flow * ((GasSystem::internalEnergyPerMol(T) + R * T) / M + 0.5 * w.u * w.u);
@@ -1064,8 +1065,9 @@ double GasPipe::packingTemperature(int cell, double core) const {
 // node k + 1 layer k, and link k joins nodes k and k + 1, carrying flows[k] kg/s per metre outwards. Along
 // a link, the drop in pressure is resistance[k] * scale (Darcy's law) times the flow, plus inertance[k]
 // times how fast the flow changes (the mass of the gas that moves). `layers` are the layers' masses per
-// metre; `perCoreMass` is how the core's pressure rises per kg/m, and `perMass` over a layer's volume how a
-// layer's does. Returns the mass per metre that left the core.
+// metre; `perCoreMass` is how the core's pressure rises per kg/m, with the heat that the gas brings (at an even
+// temperature, 1.4 times too little, narrow cores with a thick, light packing blew up), and `perMass` over a layer's
+// volume how a layer's does. Returns the mass per metre that left the core.
 double GasPipe::packingFlow(
     double *layers, double *flows, const double *resistance, const double *inertance, const double *volume,
     double pressure, double perCoreMass, double perMass, double scale, double dt)

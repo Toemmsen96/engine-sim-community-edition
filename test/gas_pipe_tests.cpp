@@ -5,6 +5,7 @@
 #include "../include/constants.h"
 #include "../include/units.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <thread>
@@ -279,4 +280,38 @@ TEST(GasPipeTests, ThreadsGiveTheSameGasToTheBit) {
     EXPECT_EQ(boxes[0].mass(), boxes[1].mass());
     // And something happened.
     EXPECT_GT(alone[0].temperature(alone[0].cellCount() / 2), Room + 50);
+}
+
+// A narrow core with a thick, light packing around it: 16 times the pipe's gas a hand's breadth away. The packing's
+// solve took the core's pressure to change as at an even temperature, and it blew up.
+TEST(GasPipeTests, AThickLightPackingStaysCalm) {
+    constexpr double T = 500.0, FluidStep = 25e-6, Peak = 10000.0;
+    GasPipe::Section packed = plain(0.5, 0.022);
+    packed.kind = GasPipe::Kind::Packed;
+    packed.packingArea = constants::pi * (0.088 * 0.088 - 0.022 * 0.022) / 4;
+    packed.packing = 0.05;
+    GasPipe pipe;
+    GasPipe::Parameters params;
+    params.sections = { plain(0.3, 0.022), packed, plain(0.3, 0.022) };
+    params.temperature = params.wallTemperature = T;
+    params.heatTransfer = 0;
+    pipe.initialize(params);
+    GasSystem cylinder;
+    GasPipe::End start, end;
+    start.type = GasPipe::End::Type::Orifice;
+    start.volume = &cylinder;
+    end.type = GasPipe::End::Type::Open;
+    double highest = 0;
+    for (int k = 0; k < 6000; ++k) {
+        const double cycle = std::fmod(k * FluidStep * 41, 1.0);
+        cylinder.initialize(Atmosphere + Peak * std::exp(-cycle / 0.2), 1000.0, T);
+        start.flowK = (cycle < 0.35)
+            ? 0.3 * std::sin(constants::pi * cycle / 0.35) * packed.area / std::sqrt(GasPipe::molarMass()) : 0.0;
+        pipe.step(FluidStep, start, end);
+        for (int i = 0; i < pipe.cellCount(); ++i) {
+            ASSERT_TRUE(std::isfinite(pipe.pressure(i))) << "step " << k << " cell " << i;
+            highest = std::max(highest, pipe.pressure(i));
+        }
+    }
+    EXPECT_LT(highest, Atmosphere + 2 * Peak);
 }

@@ -687,8 +687,8 @@ namespace {
                 // At the fibres' temperature (GasPipe::packingTemperature).
                 const float iH = st[InsideHeat * n + i];
                 const float fibre = iH > 0 ? fmaxf(st[InsideHeatT * n + i] / iH, MinTemperature) : T;
-                const float flow = packingFlow(st, cellG, n, i, w.d, PA, (R / Molar) * T * inv, (R / Molar) * fibre,
-                                               mu / (ColdViscosity * w.rho), h);
+                const float flow = packingFlow(st, cellG, n, i, w.d, PA, w.gamma * (R / Molar) * T * inv,
+                                               (R / Molar) * fibre, mu / (ColdViscosity * w.rho), h);
                 if (flow > 0) {
                     addTo(pHi, pLo, -flow * w.u);
                     addTo(eHi, eLo, -flow * (R * T * (CvA + 0.5f * CvB * T + 1) / Molar + 0.5f * w.u * w.u));
