@@ -20,7 +20,11 @@ public:
 
 protected:
     double m_gamma;
+    // How far the plate is shut, where the lever wants it, and halfway between them: the plate has a mass and a
+    // cable or a motor to move it.
     double m_throttlePosition;
+    double m_target;
+    double m_lever;
 };
 
 #endif /* ATG_ENGINE_SIM_DIRECT_THROTTLE_LINKAGE_H */

@@ -126,7 +126,8 @@ if (GTest_FOUND)
         test/gas_pipe_tests.cpp
         test/waveguide_pipe_tests.cpp
         test/function_test.cpp
-        test/synthesizer_tests.cpp)
+        test/synthesizer_tests.cpp
+        test/throttle_tests.cpp)
     target_link_libraries(engine-sim-test GTest::gtest_main engine-sim)
     include(GoogleTest)
     gtest_discover_tests(engine-sim-test)
