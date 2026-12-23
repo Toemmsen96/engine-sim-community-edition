@@ -1,6 +1,7 @@
 #ifndef ATG_ENGINE_SIM_EDITOR_PANEL_H
 #define ATG_ENGINE_SIM_EDITOR_PANEL_H
 
+#include "file_browser.h"
 #include "sound_renderer.h"
 
 #include <string>
@@ -42,6 +43,7 @@ class EditorPanel {
         void updateEstimate();
 
         void open(const std::string &path);
+        void browse();
         void save();
         std::string shorten(const std::string &path) const;
 
@@ -51,6 +53,8 @@ class EditorPanel {
         std::vector<EngineFile> m_engines;
         bool m_open = true;
         bool m_fullSound = true;
+
+        FileBrowser m_browser;
 
         std::string m_search, m_enginePath, m_saveAsPath, m_message;
         std::string m_pendingPath;      // to open once the user has decided about the changes

@@ -8,6 +8,10 @@
 #include "imgui/misc/cpp/imgui_stdlib.h"
 
 #include <SDL.h>
+#if defined(SDL_VIDEO_DRIVER_X11) && __has_include(<X11/Xlib.h>)
+#include <SDL_syswm.h>
+#define ENGINE_SIM_X11
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -195,6 +199,7 @@ void EditorPanel::initialize(EngineSimApplication *app) {
 }
 
 void EditorPanel::destroy() {
+    m_browser.close();
     if (m_app == nullptr) return;
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL2_Shutdown();
@@ -238,8 +243,9 @@ std::string EditorPanel::shorten(const std::string &path) const {
     for (const EngineFile &file : m_engines) {
         if (file.path == path) return file.label;
     }
-
-    return path;
+    // One from elsewhere: its name first, as the list is too narrow for a whole path.
+    const fs::path from = path;
+    return from.has_parent_path() ? from.stem().string() + " (" + from.parent_path().string() + ")" : path;
 }
 
 void EditorPanel::update() {
@@ -284,8 +290,15 @@ void EditorPanel::update() {
         ImGui::End();
     }
 
+    std::string picked, failure;
+    if (m_browser.take(&picked, &failure)) {
+        if (!failure.empty()) m_message = failure;
+        if (!picked.empty()) open(picked);
+    }
+
     const ImGuiIO &io = ImGui::GetIO();
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) save();
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_O, false)) browse();
     if (io.KeyCtrl && !io.WantTextInput) {
         const bool redo = ImGui::IsKeyPressed(ImGuiKey_Y) || (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z));
         EngineDocument &document = m_app->getDocument();
@@ -305,7 +318,8 @@ void EditorPanel::update() {
 
 void EditorPanel::updateFile() {
     EngineDocument &document = m_app->getDocument();
-    ImGui::SetNextItemWidth(-1);
+    const float browseWidth = 90;
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - browseWidth - ImGui::GetStyle().ItemSpacing.x);
     if (ImGui::BeginCombo("##engine", shorten(document.getPath()).c_str(), ImGuiComboFlags_HeightLarge)) {
         if (ImGui::IsWindowAppearing()) findEngines();
         ImGui::SetNextItemWidth(-1);
@@ -320,6 +334,11 @@ void EditorPanel::updateFile() {
         }
         ImGui::EndCombo();
     }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(m_browser.isOpen());
+    if (ImGui::Button("Browse...", ImVec2(browseWidth, 0))) browse();
+    ImGui::EndDisabled();
+    tip("Open any engine's script, with the desktop's file browser (Ctrl+O).");
 
     const float width = columnWidth(5);
     ImGui::BeginDisabled(!document.canUndo());
@@ -717,6 +736,21 @@ void EditorPanel::open(const std::string &path) {
     else if (!m_app->openEngine(path)) {
         m_message = "Can't read " + path;
     }
+}
+
+void EditorPanel::browse() {
+    if (m_browser.isOpen()) return;
+    m_message.clear();
+    unsigned long window = 0;
+#ifdef ENGINE_SIM_X11
+    // So that the dialog stays in front of it.
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    if (SDL_GetWindowWMInfo(m_app->getEngine()->GetWindow(), &info) && info.subsystem == SDL_SYSWM_X11) {
+        window = info.info.x11.window;
+    }
+#endif
+    m_browser.open(m_app->getDocument().getPath(), window);
 }
 
 void EditorPanel::save() {

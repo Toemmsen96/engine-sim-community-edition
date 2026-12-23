@@ -23,9 +23,11 @@ cmake --build build --parallel
 
 It needs OpenGL 3.3. Give it a script to open that one: `./build/engine-sim-app my_engine.mr`. Without SDL2 and OpenGL only the library is built; `-DENGINE_SIM_BUILD_APP=OFF` leaves the app out.
 
+*Browse...* opens the desktop's own file browser, through its portal (`xdg-desktop-portal`), `kdialog` or `zenity`: one of them comes with nearly every desktop.
+
 The panel on the right (F4 hides it) is the editor:
 
-- **Pick an engine** at the top, then **Start**. *Dyno* and *Hold rpm* keep it at one speed while you listen.
+- **Pick an engine** at the top, or any other script with **Browse...** (Ctrl+O), then **Start**. *Dyno* and *Hold rpm* keep it at one speed while you listen.
 - **Tune** has a slider for every number in the script. The running engine is replaced with the changed one a moment after you let go, at the same speed, gear and throttle.
 - **Script** is the script itself. If it has a mistake, the errors are shown and the last engine that worked runs on.
 - **Mix** balances the exhaust against the engine bay (intake and mechanical sound).
