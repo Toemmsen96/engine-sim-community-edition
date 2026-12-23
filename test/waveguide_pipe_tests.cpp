@@ -426,3 +426,45 @@ TEST(WaveguidePipeTests, RunnersOnAPlenumShareItsAirEvenly) {
     EXPECT_GT(*least, 0.0);
     EXPECT_LT(*most / *least - 1, 0.002);
 }
+
+// Pulses of several bars through a pipe that gets narrow, and through a narrow silencer: no faster than its sound, and
+// as much gas out as in. Both blew up, with hundreds of kg/s and more.
+TEST(WaveguidePipeTests, StrongPulsesThroughANarrowPipeStayWithinTheSpeedOfSound) {
+    constexpr double T = 900.0, FluidStep = 25e-6, Frequency = 217.0;
+    WaveguidePipe::Section packed = plain(1.5, 0.03);
+    packed.kind = GasPipe::Kind::Packed;
+    packed.packingArea = constants::pi * (0.1 * 0.1 - 0.03 * 0.03) / 4;
+    packed.packing = 0.3;
+    const std::vector<std::vector<WaveguidePipe::Section>> pipes = {
+        { plain(2.0, 0.1), plain(1.0, 0.04) }, { plain(0.5, 0.03), packed, plain(0.3, 0.03) } };
+    for (const auto &sections : pipes) {
+        WaveguidePipe pipe;
+        WaveguidePipe::Parameters params;
+        params.sections = sections;
+        params.temperature = params.wallTemperature = T;
+        pipe.initialize(params);
+        GasSystem cylinder;
+        WaveguidePipe::End start, end;
+        start.type = WaveguidePipe::End::Type::Orifice;
+        start.volume = &cylinder;
+        end.type = WaveguidePipe::End::Type::Open;
+        constexpr double Peak = 600000.0;
+        double in = 0, out = 0, fastest = 0;
+        // The packing takes a second to fill.
+        constexpr int Steps = 60000, Kept = 20000;
+        for (int k = 0; k < Steps; ++k) {
+            const double cycle = std::fmod(k * FluidStep * Frequency, 1.0);
+            cylinder.initialize(Atmosphere + Peak * std::exp(-cycle / 0.2), 1000.0, T);
+            start.flowK = (cycle < 0.35)
+                ? std::sin(constants::pi * cycle / 0.35) * sections[0].area / std::sqrt(WaveguidePipe::molarMass()) : 0.0;
+            pipe.step(FluidStep, start, end);
+            fastest = std::max(fastest, std::abs(pipe.endMassFlow()));
+            if (k >= Steps - Kept) in -= pipe.startMass(), out += pipe.endMass();
+        }
+        // What the cylinder's highest pressure would push through the end at the speed of sound, cooled to 400 K.
+        const double choked = 0.685 * (Atmosphere + Peak) * sections.back().area
+            * std::sqrt(WaveguidePipe::molarMass() / (constants::R * 400.0));
+        EXPECT_LT(fastest, choked);
+        EXPECT_NEAR(out / in, 1.0, 0.1);
+    }
+}

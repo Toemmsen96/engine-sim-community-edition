@@ -85,6 +85,12 @@ namespace {
     // and waves of either sign carry it by y = a / a0 = 1 + x / (7 pa) (2 gamma / (gamma - 1) = 7, for air's
     // gamma of 1.4): p = pa y^7, its density against that at pa y^5. The least y is that of MinPressure.
     constexpr double WaveExponent = 7.0;
+    // The most that a settling moves a section's waves for the gas missing in them, in shares of the outside air's
+    // pressure. Near a vacuum it takes ever more of it to bring a little gas, and without a limit it ran away.
+    constexpr double LeadLimit = 0.01;
+    // How closely the flows at a junction must agree (kg/s). A tolerance of a thousandth of the flow hissed: whether
+    // they were corrected once more changed from step to step.
+    constexpr double FlowTolerance = 1e-8;
     double ratioOf(double x, double pa) {
         return std::max(1 + x / (WaveExponent * pa), 0.5172);
     }
@@ -468,6 +474,42 @@ double WaveguidePipe::orifice(EndState &e, const SectionState &s, double k, floa
     return x;
 }
 
+// The wave that comes back at least where one of x flows out of a pipe, for the gas to go no faster than its own sound:
+// with u / a0 = 5 (x - b) / (7 pa) and c / a0 = y, u = c gives b = (4 x - 7 pa) / 6. Without it, strong pulses through
+// a narrow pipe left at up to Mach 3, sucked it down to 1 kPa and blew it up.
+double WaveguidePipe::slowestBack(double x, double pa) {
+    return (4.0 * x - WaveExponent * pa) / 6;
+}
+
+// The same for a wave going in: the strongest that may meet one of x coming back.
+double WaveguidePipe::fastestOn(double x, double pa) {
+    return (6.0 * x + WaveExponent * pa) / 4;
+}
+
+// The mass flow out of a section, through a face where a wave of a arrives and one of x leaves.
+double WaveguidePipe::flowOf(double admittance, double a, double x, double pa) {
+    return admittance * densityRatio(a + x, pa) * (a - x);
+}
+
+// How much less that is for each pascal more of x: nothing where the gas reaches the speed of sound, so no less than
+// three tenths of what it is for gas at rest.
+double WaveguidePipe::flowSlope(double admittance, double a, double x, double pa) {
+    const double y = ratioOf(a + x, pa);
+    return admittance * std::max(densityRatio(a + x, pa) * (1 - 5 * (a - x) / (WaveExponent * pa * y)), 0.3);
+}
+
+// The wave that leaves where one of a arrives and q flows out, close to x: by Newton's method, mostly in one step.
+double WaveguidePipe::leavingWave(double admittance, double a, double q, double x, double pa) {
+    const double least = slowestBack(a, pa), most = fastestOn(a, pa);
+    x = std::clamp(x, least, most);
+    for (int pass = 0; pass < 6; ++pass) {
+        const double missing = flowOf(admittance, a, x, pa) - q;
+        if (std::abs(missing) <= FlowTolerance) break;
+        x = std::clamp(x + missing / flowSlope(admittance, a, x, pa), least, most);
+    }
+    return x;
+}
+
 float WaveguidePipe::endWave(EndState &e, const SectionState &s, float arriving, double *flowIn, double *face) const {
     const End &end = e.end;
     const double pa = m_ambientPressure;
@@ -494,7 +536,9 @@ float WaveguidePipe::endWave(EndState &e, const SectionState &s, float arriving,
             const double choked = impedance * std::sqrt(Gamma * 2 / (Gamma + 1) * pa / m_ambientDensity);
             x = std::max(scale * (1 - std::sqrt(1 - 4 * w / scale)), -choked);
         }
-        const float reflected = static_cast<float>(2 * w - x - w);
+        // Flowing out, it reaches the speed of sound at the mouth at most, and what presses harder than that leaves it
+        // above the outside air's pressure.
+        const float reflected = static_cast<float>(std::max(w - x, slowestBack(arriving, pa)));
         const double at = static_cast<double>(arriving) + reflected;
         *flowIn = -s.stepAdmittance * densityRatio(at, pa) * (arriving - reflected);
         *face = pressureOf(at, pa) - pa;
@@ -583,22 +627,43 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
             // No faster than Mach 0.3, where the junction's pressure changes by a fifth more than the liner's solve
             // counts on. At Mach 0.5 it would be two thirds more, and silencers blew up.
             const double mach = std::clamp(5 * (static_cast<double>(a) - b) / (WaveExponent * m_ambientPressure * y), -0.3, 0.3);
-            const double drop = into / (y5 * (Yl + Yr));
             // And the walls' friction and the change of speed, as below, from the flow there is without them.
             const double y6 = y5 * y, sum = (1 / Yl + 1 / Yr) / y5, d = 2.0 * (static_cast<double>(a) - b);
             const double k = ((d >= 0) ? l.lossForward : l.lossBackward) / y6;
             const double q = 2 * d / (sum + std::sqrt(std::max(sum * sum + 4 * k * std::abs(d), 0.0)));
             const double lost = k * q * std::abs(q) / (Yl + Yr);
+            // Those alone first, as exactly as at a junction without a packing: left to the pressure drop below, they
+            // made it jump whenever the flow into the packing turned, and an exhaust hissed at full throttle.
+            const double pa = m_ambientPressure;
+            const double freeL = flowOf(Yl, a, p0 - a + lost * Yr, pa), freeR = -flowOf(Yr, b, p0 - b - lost * Yl, pa);
+            double free = 0.5 * (freeL + freeR);
+            free = std::clamp(free, std::max(flowOf(Yl, a, fastestOn(a, pa), pa), -flowOf(Yr, b, slowestBack(b, pa), pa)),
+                std::min(flowOf(Yl, a, slowestBack(a, pa), pa), -flowOf(Yr, b, fastestOn(b, pa), pa)));
+            const double freeBackward = leavingWave(Yl, a, free, p0 - a + lost * Yr, pa);
+            const double freeForward = leavingWave(Yr, b, -free, p0 - b - lost * Yl, pa);
             const double back = (into < 0) ? mach : 0.0;
-            const double forward = p0 - b - drop * (1 - back) / (1 + mach) - lost * Yl;
-            const double backward = p0 - a - drop * (1 + back) / (1 - mach) + lost * Yr;
+            // Each side counts its flow as dense as at its own face. How far the pressure drops is what makes the two
+            // flows differ by what the packing takes: from its slope at p0, corrected until it does, mostly once. What
+            // was wrong with it, the pieces gained or lost, and strong pulses in a silencer blew it up.
+            double drop = into / (y5 * (Yl + Yr)), forward = 0, backward = 0, flowL = 0, flowR = 0;
+            for (int pass = 0;; ++pass) {
+                forward = freeForward - drop * (1 - back) / (1 + mach);
+                backward = freeBackward - drop * (1 + back) / (1 - mach);
+                // No faster than its sound, as below.
+                forward = std::clamp(forward, slowestBack(b, pa), fastestOn(b, pa));
+                backward = std::clamp(backward, slowestBack(a, pa), fastestOn(a, pa));
+                flowL = flowOf(Yl, a, backward, pa);
+                flowR = -flowOf(Yr, b, forward, pa);
+                const double missing = into - (flowL - flowR);
+                if (pass == 5 || std::abs(missing) <= FlowTolerance) break;
+                drop += missing / (flowSlope(Yl, a, backward, pa) * (1 + back) / (1 - mach)
+                    + flowSlope(Yr, b, forward, pa) * (1 - back) / (1 + mach));
+            }
             leaving[r.forward] = static_cast<float>(forward);
             leaving[l.backward] = static_cast<float>(backward);
             // Through the end of the one and the start of the other, towards the pipe's end: the same but for
             // what went into the packing.
-            const double perPascal = 5 / (WaveExponent * m_ambientPressure * y);
-            const double denseL = 1 + perPascal * (a + backward - p0), denseR = 1 + perPascal * (b + forward - p0);
-            const double through = 0.5 * y5 * (denseL * Yl * (a - backward) + denseR * Yr * (forward - b));
+            const double through = 0.5 * (flowL + flowR);
             out = through + 0.5 * into;
             in = through - 0.5 * into;
         }
@@ -628,8 +693,15 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
             // Thinner behind the step, the gas has to go faster still.
             k += ((d >= 0) ? l.speedForward * (denseL / denseR - 1) : l.speedBackward * (denseR / denseL - 1)) / y6;
             q = flow();
-            leaving[l.backward] = static_cast<float>(a - q / Gl);
-            leaving[r.forward] = static_cast<float>(b + q / Gr);
+            // Through neither side faster than its sound: the rest is thrown back at the side it comes from. And the
+            // waves that leave carry just that flow, as dense as each side's face then is: what was wrong with it, the
+            // one section gained and the other lost.
+            const double pa = m_ambientPressure;
+            if (q > 0) q = std::min({ q, flowOf(Yl, a, slowestBack(a, pa), pa), -flowOf(Yr, b, fastestOn(b, pa), pa) });
+            else q = std::max({ q, flowOf(Yl, a, fastestOn(a, pa), pa), -flowOf(Yr, b, slowestBack(b, pa), pa) });
+            const double back = leavingWave(Yl, a, q, a - q / Gl, pa), on = leavingWave(Yr, b, -q, b + q / Gr, pa);
+            leaving[l.backward] = static_cast<float>(back);
+            leaving[r.forward] = static_cast<float>(on);
             out = in = q;
         }
         l.gas -= out * dt;
@@ -848,11 +920,13 @@ void WaveguidePipe::settle(double dt, int steps) {
     // swing is pushed. Reading between samples, the waves riding on the mean flow and passing through each other
     // as if they were small each lose or make a little gas; this gives it back, where it went missing.
     for (SectionState &s : m_sections) {
-        const double y = s.ratio, y2 = y * y;
+        const double y = std::max(s.ratio, 0.9), y2 = y * y;
         // How much more gas a pascal more of x holds: Gamma pa A L / a0^2 times d(y^5)/dx.
         const double delay = 0.5 * (bank.m_delay[s.forward] + bank.m_delay[s.backward]) * dt;
         const double perPascal = s.area * delay * y2 * y2 * y2 / s.c;
-        const float lead = static_cast<float>(0.5 * bank.m_levelRate * (s.gas - heldGas(s)) / perPascal);
+        const double limit = LeadLimit * m_ambientPressure;
+        const float lead = static_cast<float>(
+            std::clamp(0.5 * bank.m_levelRate * (s.gas - heldGas(s)) / perPascal, -limit, limit));
         bank.raise(s.forward, lead), bank.raise(s.backward, lead);
     }
 }

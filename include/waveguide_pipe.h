@@ -235,6 +235,10 @@ class WaveguidePipe {
         static double leave(SectionState &s, int side, double mass);
         // Counts what an end took from its volume in this step (kg).
         void take(EndState &e, double mass);
+        static double slowestBack(double x, double pa), fastestOn(double x, double pa);
+        static double flowOf(double admittance, double a, double x, double pa);
+        static double flowSlope(double admittance, double a, double x, double pa);
+        static double leavingWave(double admittance, double a, double q, double x, double pa);
         // The face's pressure at a restriction into a volume, solved with the wave arriving.
         double orifice(EndState &e, const SectionState &s, double k, float arriving) const;
         // One step's scattering of the waves arriving at every junction and end into those leaving.
