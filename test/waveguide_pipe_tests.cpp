@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -790,6 +791,67 @@ TEST(WaveguidePipeTests, ARunnerFillsTheCylinderInTimeAtHighRevs) {
         all += expected[i] * expected[i];
     }
     EXPECT_LT(std::sqrt(off / all), 0.1);
+}
+
+// The gas a cylinder draws through a long runner without any heat, at 4500 rpm: how warm it comes in (K), at rest.
+template <typename Pipe>
+static double arrivingThroughARunner() {
+    GasPipe::Section runner;
+    runner.length = 1.0;
+    runner.area = constants::pi * 0.045 * 0.045 / 4;
+    typename Pipe::Parameters params;
+    params.sections = { runner };
+    params.heatTransfer = 0;
+    if constexpr (std::is_same_v<Pipe, WaveguidePipe>) params.followsHotGas = true;
+    Pipe pipe;
+    pipe.initialize(params);
+
+    constexpr double Dt = 1 / 40000.0, Clearance = 50e-6, Stroke = 500e-6, Cv = 2.5 * constants::R;
+    const double opens = -15 * constants::pi / 180, closes = 230 * constants::pi / 180;
+    GasSystem plenum, cylinder;
+    cylinder.initialize(101325, Clearance, 298.15);
+    typename Pipe::End start, end;
+    start.type = Pipe::End::Type::Volume;
+    start.volume = &plenum;
+    end.type = Pipe::End::Type::Orifice;
+    end.volume = &cylinder;
+
+    double volume = Clearance, energy = 0, moles = 0, work = 0, sum = 0;
+    bool open = false;
+    int cycles = 0;
+    for (double angle = -0.35; cycles < 12;) {
+        plenum.initialize(101325, 1000, 298.15);
+        angle += 4500 * 2 * constants::pi / 60 * Dt;
+        const double x = std::fmod(angle + 4 * constants::pi + 1, 4 * constants::pi) - 1;
+        const double next = Clearance + Stroke * 0.5 * (1 - std::cos(x));
+        const bool in = x > opens && x < closes;
+        if (in && !open) {
+            cylinder.initialize(101325, next, 298.15);
+            volume = next, work = 0, moles = cylinder.n(), energy = Cv * moles * cylinder.temperature();
+        }
+        else if (open) {
+            const double before = cylinder.pressure();
+            cylinder.changeVolume(next - volume);
+            work += 0.5 * (before + cylinder.pressure()) * (next - volume);
+            volume = next;
+        }
+        if (open && !in && ++cycles > 6) {
+            sum += (Cv * cylinder.n() * cylinder.temperature() - energy + work)
+                / ((Cv + constants::R) * (cylinder.n() - moles));
+        }
+        open = in;
+        const double lift = in ? std::sin((x - opens) / (closes - opens) * constants::pi) : 0.0;
+        end.flowK = GasSystem::k_28inH2O(200) * lift * lift * (2 - lift * lift);
+        pipe.step(Dt, start, end);
+    }
+    return sum / 6;
+}
+
+// Its waves made a little gas as they passed through each other, and the pipe warmed as it was taken back: 304 K.
+TEST(WaveguidePipeTests, ALongRunnerDoesNotWarmItsGas) {
+    const double euler = arrivingThroughARunner<GasPipe>();
+    EXPECT_LT(euler, 295);
+    EXPECT_NEAR(arrivingThroughARunner<WaveguidePipe>(), euler, 4);
 }
 
 // A runner's mouth radiates short waves into the plenum. Reflected in full, they rang on between it and the shut valve,

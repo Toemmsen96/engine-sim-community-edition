@@ -79,7 +79,7 @@ namespace {
     // Such a pipe is one piece up to the first length (m). A longer one is cut in two, so that waves meet each other about
     // where they do: in one piece, the wave that fills the cylinder came too late, and a 4AGE at 7500 rpm made 15 % too
     // much torque. The piece at the valve is this share of it, for the hot gas to stay within, but no longer than that.
-    constexpr double HotWholeLength = 0.24, HotValveShare = 0.8, HotPieceLength = 0.6;
+    constexpr double HotWholeLength = 0.24, HotValveShare = 0.8, HotPieceLength = 0.45;
     // How fast a delay glides to where the temperature and the flow put it, in steps per step: the 0.2 % it
     // bends the pitch while it moves is below hearing, and a cold exhaust warms in about half a second.
     constexpr float DelayGlide = 0.002f;
@@ -1102,11 +1102,11 @@ void WaveguidePipe::settle(double dt, int steps) {
 
     for (int i = 0; i < n; ++i) {
         SectionState &s = m_sections[i];
-        // The gas the waves compressed or let expand since the last settling (not the rise and the lead, which
-        // glided the level) warmed or cooled with it: its speed of sound goes with y. Its mass is
-        // Gamma pa A L y^5 / a0^2, for the speed of sound a0 it would have at pa; kept at the temperature it
-        // had, a0 fell as y rose, the count of its gas jumped at every settling, and the lead pulled the waves
-        // after it without end.
+        // The gas the waves compressed or let expand since the last settling (not the rise, which is its heat, nor the
+        // lead, whose share it has had already: they glided the level) warmed or cooled with it: its speed of sound
+        // goes with y. Its mass is Gamma pa A L y^5 / a0^2, for the speed of sound a0 it would have at pa; kept at the
+        // temperature it had, a0 fell as y rose, the count of its gas jumped at every settling, and the lead pulled the
+        // waves after it without end.
         const double mean = bank.m_mean[s.forward] + bank.m_mean[s.backward];
         const double before = s.meanInvariant + bank.m_glided[s.forward] + bank.m_glided[s.backward];
         const double ratio = ratioOf(mean, m_ambientPressure) / ratioOf(before, m_ambientPressure);
@@ -1292,6 +1292,14 @@ void WaveguidePipe::settle(double dt, int steps) {
         const float lead = static_cast<float>(
             std::clamp(0.5 * rate * (s.gas - heldGas(s)) / perPascal, -limit, limit));
         bank.raise(s.forward, lead), bank.raise(s.backward, lead);
+        // The gas's temperature went with what the waves had made or lost, and goes back with it. Left as it was, each
+        // swing warmed a runner's gas a little: from 1 m of pipe without any heat it came into the cylinder up to 17 K
+        // warmer than from GasPipe, and a 2JZ got 5 % less of it.
+        const double back = ratioOf(s.meanInvariant + 2.0 * lead, m_ambientPressure) / s.ratio;
+        s.temperature = std::clamp(s.temperature * back * back, MinTemperature, MaxTemperature);
+        s.restTemperature *= back * back;
+        s.c *= back;
+        for (SectionState::Slug &slug : s.slugs) slug.scale(back * back);
     }
 }
 
