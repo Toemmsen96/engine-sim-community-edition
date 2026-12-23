@@ -189,6 +189,8 @@ class WaveguidePipe {
         struct LinerState {
             static constexpr int Layers = GasPipe::PackingLayers;
             double length = 0;
+            // How much more the flow past it counts than at a junction (see Gathered in waveguide_pipe.cpp).
+            double carried = 1;
             double resistance[Layers] = {}, inertance[Layers] = {}, volume[Layers] = {};
             // The gas in each layer and flowing into it, per metre of pipe, and the junction's pressure
             // (absolute) in the last step.

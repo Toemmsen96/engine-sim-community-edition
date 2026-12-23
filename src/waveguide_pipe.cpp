@@ -27,6 +27,9 @@ namespace {
     // A silencer is cut into pieces about this long (m), at least 2 and at most MaxPieces.
     constexpr double LinerSpacing = 0.04;
     constexpr int MaxPieces = 16;
+    // How much more the flow past a silencer's packing counts for being gathered at the junctions between its pieces,
+    // where nearly all of the silencer's width is packing.
+    constexpr double Gathered = 0.12;
     // How much a silencer's pieces differ in length from their mean, at most (a share of it).
     constexpr double PieceSpread = 0.35;
     // The longest piece of any other section (m).
@@ -290,6 +293,11 @@ void WaveguidePipe::initialize(const Parameters &params) {
         // inertance less d^2 / (12 A) makes up for it; not all of it is there to take where d is long.
         const double pipeArea = params.sections[linerFrom[j]].area;
         liner.inertance[0] -= std::min(liner.length * liner.length / (12 * pipeArea), 0.6 * liner.inertance[0]);
+        // With gas flowing past it, it still took 1 dB more at 1 kHz and 2 dB at 2 kHz, from Mach 0.1 to 0.4. The flow
+        // counted this much more makes up for most of that. In a resonator hardly wider than its pipe there is nothing to
+        // make up for, and it would whistle.
+        const double packingArea = params.sections[linerFrom[j]].packingArea;
+        liner.carried = 1 + Gathered * packingArea / (pipeArea + packingArea);
         // The packing at the pressure of the gas, and at its temperature.
         for (int k = 0; k < GasPipe::PackingLayers; ++k) {
             liner.layers[k] = params.pressure * molarMass() / (R * params.temperature) * liner.volume[k];
@@ -644,13 +652,13 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
             // its speed along the pipe, but comes back with none: what has to be set moving again pushes the wave
             // that rides the flow less, by 1 - M, and the one against it more. From the balance of mass and
             // momentum across the junction.
-            // No faster than Mach 0.3, where the junction's pressure changes by a fifth more than the liner's solve
-            // counts on. At Mach 0.5 it would be two thirds more, and silencers blew up.
-            // Less in a silencer that stands under pressure, from 2 bar on and none at 6: with pulses of 10 bar and more
-            // its waves lost gas, half of what was counted, and the lead that made up for it pumped it up without end.
-            const double fastest = std::clamp(0.3 - 1.5 * (std::max(l.ratio, r.ratio) - 1.1), 0.0, 0.3);
+            // No faster than Mach 0.4: at 0.5 silencers blew up under pulses of 10 bar, and at 0.3 they took up to 7 dB
+            // too much of what is above 1 kHz where the gas flows fast. And less where the pressure is high, from
+            // 1.6 bar on and none at 2.2: with such pulses their waves lost gas, half of what was counted, and the lead
+            // that made up for it pumped them up without end.
+            const double fastest = std::clamp(0.4 - 8 * (std::max({ l.ratio, r.ratio, y }) - 1.07), 0.0, 0.4);
             const double mach = std::clamp(
-                5 * (static_cast<double>(a) - b) / (WaveExponent * m_ambientPressure * y), -fastest, fastest);
+                liner.carried * 5 * (static_cast<double>(a) - b) / (WaveExponent * m_ambientPressure * y), -fastest, fastest);
             // And the walls' friction and the change of speed, as below, from the flow there is without them.
             const double y6 = y5 * y, sum = (1 / Yl + 1 / Yr) / y5, d = 2.0 * (static_cast<double>(a) - b);
             const double k = ((d >= 0) ? l.lossForward : l.lossBackward) / y6;
