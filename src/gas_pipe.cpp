@@ -62,6 +62,12 @@ namespace {
     // power is needed.
     const double TenoCutoffRoot = std::pow(1e-7, 1.0 / 6);
 
+    // The central interpolation carries a zigzag from cell to cell as it is, forever: what the packing's edges and
+    // steep fronts leave of it built up into a hiss, half of all there is above 3 kHz in a tailpipe. So each side
+    // of a face takes this share of the fifth difference that a fifth-order upwind scheme would, which stills a
+    // zigzag in some 10 cells' travel and takes a wave of 6 kHz another 0.3 dB over that tailpipe.
+    constexpr double Damping = 0.1;
+
     // The weights of the four stencils at a face, from their smoothness b and their linear weights d (0 where
     // a stencil leaves the pipe or crosses a change of width). Into w go the weights of the stencils' values
     // times 6 (the first three) and 12 (the fourth); into own, 1 if no stencil is left and the face takes
@@ -637,6 +643,10 @@ void GasPipe::blockStage(int k, int a, int b) {
                  c0[j], c1[j], c2[j], c3[j], c4[j]);
         }
     };
+    // How much of the fifth difference across the face each side takes (Damping): only where all six cells count.
+    alignas(64) double dampedAt[Faces];
+    double *__restrict damped = dampedAt - a;
+    for (int j = ja; j <= jb; ++j) damped[j] = m_fromLeft[2][j] > 0 && m_fromLeft[3][j] > 0 ? Damping / 60 : 0.0;
     // One quantity at both sides of every inner face, with the stencils chosen: `toLeft[j]` is its value at
     // face j seen from the cell before it, `toRight[j]` seen from the cell after it.
     const auto reconstruct = [&](const double *__restrict v, double *__restrict toLeft, double *__restrict toRight) {
@@ -646,6 +656,9 @@ void GasPipe::blockStage(int k, int a, int b) {
                 + a3[j] * (3 * c + 13 * d - 5 * e + f) + a4[j] * c;
             toRight[j] = c0[j] * (-e + 5 * d + 2 * c) + c1[j] * (2 * d + 5 * c - b) + c2[j] * (2 * f - 7 * e + 11 * d)
                 + c3[j] * (3 * d + 13 * c - 5 * b + a) + c4[j] * d;
+            const double zigzag = damped[j] * (a - 5 * b + 10 * c - 10 * d + 5 * e - f);
+            toLeft[j] += zigzag;
+            toRight[j] -= zigzag;
         }
     };
 

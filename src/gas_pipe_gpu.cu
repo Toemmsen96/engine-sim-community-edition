@@ -39,6 +39,8 @@ namespace {
     // Viscosity of cold air, at which the packing's resistance holds.
     constexpr float ColdViscosity = 1.8e-5f;
     constexpr float WallInterval = 25e-6f;
+    // A little of the fifth difference across each face, as gas_pipe.cpp takes it (Damping).
+    constexpr float Damping = 0.1f / 60;
     // TENO6's linear weights.
     constexpr float Teno0 = 0.45f, Teno1 = 0.30f, Teno2 = 0.05f, Teno3 = 0.20f;
 
@@ -162,9 +164,8 @@ namespace {
         return { fb.m + sr * br * q, fb.p + sr * br * sr * q, fb.e + sr * q * (hb + br * (sr - bu) * s) };
     }
 
-    // The weights of TENO6's four stencils (times 6, and 12 for the fourth) and of the cell's own value; and
-    // which stencils it kept, one bit each.
-    __device__ __forceinline__ int teno(float b0, float b1, float b2, float b3, int valid, float w[5]) {
+    // The weights of TENO6's four stencils (times 6, and 12 for the fourth) and of the cell's own value.
+    __device__ __forceinline__ void teno(float b0, float b1, float b2, float b3, int valid, float w[5]) {
         const float tau = fabsf(b3 - (b0 + b2 + 4 * b1) * (1.0f / 6));
         constexpr float eps = 1e-30f;
         const float g0 = 1 + tau / (b0 + eps), g1 = 1 + tau / (b1 + eps);
@@ -181,7 +182,6 @@ namespace {
         w[2] = k2 * scale;
         w[3] = 0.5f * k3 * scale;
         w[4] = sum > 0 ? 0.0f : 1.0f;
-        return (k0 > 0) | (k1 > 0) << 1 | (k2 > 0) << 2 | (k3 > 0) << 3;
     }
 
     __device__ __forceinline__ float fromLeft(const float w[5], float a, float b, float c, float d, float e, float f) {
@@ -630,37 +630,26 @@ namespace {
                         const float rwBehind = j >= 2 ? sRw[tid - 2] : 0.0f;
                         const float lwAheadR = j + 1 < n ? rLw[tid + 1] : 0.0f;
                         const float rwBehindR = j >= 2 ? rRw[tid - 2] : 0.0f;
-                        const int keptLeft = teno(sCen[il], sLw[ir], rwBehind, sFw[il], mask & 15, wl)
-                            & teno(rCen[il], rLw[ir], rwBehindR, rFw[il], mask & 15, vl);
-                        const int keptRight = teno(sCen[ir], sRw[il], lwAhead, sBw[ir], (mask >> 4) & 15, wr)
-                            & teno(rCen[ir], rRw[il], lwAheadR, rBw[ir], (mask >> 4) & 15, vr);
+                        teno(sCen[il], sLw[ir], rwBehind, sFw[il], mask & 15, wl);
+                        teno(rCen[il], rLw[ir], rwBehindR, rFw[il], mask & 15, vl);
+                        teno(sCen[ir], sRw[il], lwAhead, sBw[ir], (mask >> 4) & 15, wr);
+                        teno(rCen[ir], rRw[il], lwAheadR, rBw[ir], (mask >> 4) & 15, vr);
                         const float r0 = at(sRho, j - 3), r1 = at(sRho, j - 2), r2 = sRho[il], r3 = sRho[ir], r4 = at(sRho, j + 1), r5 = at(sRho, j + 2);
                         const float u0 = at(sU, j - 3), u1 = at(sU, j - 2), u2 = sU[il], u3 = sU[ir], u4 = at(sU, j + 1), u5 = at(sU, j + 2);
                         const float d0 = at(sD, j - 3), d1 = at(sD, j - 2), d2 = sD[il], d3 = sD[ir], d4 = at(sD, j + 1), d5 = at(sD, j + 2);
-                        Flux f;
-                        if (keptLeft == 15 && keptRight == 15) {
-                            // Every stencil counts on both sides: the face has one state, and its flux is that state's.
-                            const float rho = fromLeft(vl, r0, r1, r2, r3, r4, r5);
-                            const float u = fromLeft(wl, u0, u1, u2, u3, u4, u5);
-                            const float d = fromLeft(wl, d0, d1, d2, d3, d4, d5);
-                            if (rho > 0 && PA + d > 0) {
-                                f = { rho * u, rho * u * u + d, u * energyPlusPressure(rho, u, PA + d) };
-                            }
-                            else {
-                                f = hllc(r2, u2, d2, sC[il], r3, u3, d3, sC[ir], PA);
-                            }
+                        const float damped = (mask & 12) == 12 ? Damping : 0.0f;
+                        const float zr = damped * (r0 - 5 * r1 + 10 * r2 - 10 * r3 + 5 * r4 - r5);
+                        const float zu = damped * (u0 - 5 * u1 + 10 * u2 - 10 * u3 + 5 * u4 - u5);
+                        const float zd = damped * (d0 - 5 * d1 + 10 * d2 - 10 * d3 + 5 * d4 - d5);
+                        float ar = fromLeft(vl, r0, r1, r2, r3, r4, r5) + zr, au = fromLeft(wl, u0, u1, u2, u3, u4, u5) + zu;
+                        float ad = fromLeft(wl, d0, d1, d2, d3, d4, d5) + zd;
+                        float br = fromRight(vr, r0, r1, r2, r3, r4, r5) - zr, bu = fromRight(wr, u0, u1, u2, u3, u4, u5) - zu;
+                        float bd = fromRight(wr, d0, d1, d2, d3, d4, d5) - zd;
+                        if (ar <= 0 || br <= 0 || PA + ad <= 0 || PA + bd <= 0) {
+                            ar = r2; au = u2; ad = d2;
+                            br = r3; bu = u3; bd = d3;
                         }
-                        else {
-                            float ar = fromLeft(vl, r0, r1, r2, r3, r4, r5), au = fromLeft(wl, u0, u1, u2, u3, u4, u5);
-                            float ad = fromLeft(wl, d0, d1, d2, d3, d4, d5);
-                            float br = fromRight(vr, r0, r1, r2, r3, r4, r5), bu = fromRight(wr, u0, u1, u2, u3, u4, u5);
-                            float bd = fromRight(wr, d0, d1, d2, d3, d4, d5);
-                            if (ar <= 0 || br <= 0 || PA + ad <= 0 || PA + bd <= 0) {
-                                ar = r2; au = u2; ad = d2;
-                                br = r3; bu = u3; bd = d3;
-                            }
-                            f = hllc(ar, au, ad, sC[il], br, bu, bd, sC[ir], PA);
-                        }
+                        const Flux f = hllc(ar, au, ad, sC[il], br, bu, bd, sC[ir], PA);
                         sFm[tid] = sAm[tid] = f.m;
                         sFp[tid] = sAp[tid] = f.p;
                         sFe[tid] = sAe[tid] = f.e;

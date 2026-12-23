@@ -93,6 +93,30 @@ TEST(GasPipeTests, SoundTravelsAtTheSpeedOfSound) {
     EXPECT_GT(highest, 0.9 * 200.0);
 }
 
+// A pressure that alternates from cell to cell is none of the gas's sounds. On top of a stronger sound every stencil
+// still counts, and the central interpolation alone carried it on as it was: here all of it was left.
+TEST(GasPipeTests, AZigzagBetweenCellsDiesOut) {
+    GasPipe p = pipe({ plain(2.0, 0.05) });
+    const int n = p.cellCount();
+    const double gamma = GasSystem::heatCapacityRatioAt(Room);
+    for (int i = 0; i < n; ++i) {
+        const double dp = 2000 * std::sin(2 * constants::pi * i / 100.0) + ((i % 2 == 0) ? 50.0 : -50.0);
+        p.setState(i, Atmosphere + dp, Room * std::pow(1 + dp / Atmosphere, (gamma - 1) / gamma), 0.0);
+    }
+    const auto zigzag = [&]() {
+        double sum = 0;
+        for (int i = n / 2 - 20; i < n / 2 + 20; ++i) {
+            // The fourth difference, which the sound has next to nothing of.
+            sum += std::abs(p.pressure(i - 2) - 4 * p.pressure(i - 1) + 6 * p.pressure(i) - 4 * p.pressure(i + 1)
+                            + p.pressure(i + 2)) / 16;
+        }
+        return sum / 40;
+    };
+    EXPECT_NEAR(zigzag(), 50.0, 0.1);
+    for (int k = 0; k < 160; ++k) p.step(Step, {}, {});
+    EXPECT_LT(zigzag(), 5.0);
+}
+
 TEST(GasPipeTests, OpenEndSendsBackARarefactionAndAClosedOneACompression) {
     for (bool open : { true, false }) {
         GasPipe p = pipe({ plain(1.0, 0.05) });
