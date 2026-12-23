@@ -105,6 +105,27 @@ class WaveguidePipe {
         static double molarMass() { return GasPipe::molarMass(); }
 
     private:
+        // A value that each step uses, worked out as the gas settles: what it is to change by, it changes by over
+        // the next two periods until the gas settles again, faster and then slower (a triangle, as the waves'
+        // levels rise). A jump at every settling buzzes at their rate, and so does a change of its slope, as the
+        // open end radiates how fast the flow changes.
+        struct Glide {
+            double value = 0, target = 0;
+            double by = 0, more = 0, last = 0;
+            void set(double x) { value = target = x; by = more = last = 0; }
+            void step() { value += by; by += more; }
+            void aim(double x, int steps) {
+                const double change = x - target, weight = 1.0 / (static_cast<double>(steps) * steps);
+                // From where it is, which rounding has moved a little.
+                value = target - 0.5 * last;
+                by = (0.5 * change + (steps - 0.5) * last) * weight;
+                more = (change - last) * weight;
+                last = change;
+                target = x;
+            }
+            operator double() const { return value; }
+        };
+
         struct SectionState {
             double length = 0, area = 0;
             Kind kind = Kind::Plain;
@@ -124,10 +145,8 @@ class WaveguidePipe {
             // y^5, as last settled.
             double meanInvariant = 0, ratio = 1, density = 1;
 
-            // The temperature and the admittance as each step uses them, gliding to those set as the gas
-            // settles over the steps until the next time: a jump every few samples would buzz at their rate.
-            double stepTemperature = 298.15, stepAdmittance = 0;
-            double temperatureGlide = 0, admittanceGlide = 0;
+            // The temperature, the admittance and the speed of sound as each step uses them.
+            Glide stepTemperature, stepAdmittance, stepSpeed;
             // The mean pressure of its waves (absolute), and (gamma - 1) / gamma, by which its gas warms as
             // they compress it: (p / mean)^kappa, or near enough 1 + kappa (p - mean) / mean.
             double pressure = 101325.0, kappa = 0.2857;
@@ -279,7 +298,7 @@ class WaveguideBank {
         // moving part brings it sooner, the number it glides to and by how much each step (a jump at every
         // settling would buzz at its rate); and the arriving wave's slow mean, which the moving part is taken
         // about.
-        std::vector<float> m_delay, m_targetDelay, m_samplesPerPascal, m_targetSamplesPerPascal, m_steepGlide;
+        std::vector<float> m_delay, m_targetDelay, m_delayGlide, m_samplesPerPascal, m_targetSamplesPerPascal, m_steepGlide;
         // What the pipes have taken from each volume in this step so far (kg): the ends worked out later see
         // its pressure after that. Its volumes, in the same order.
         std::vector<double> m_taken;

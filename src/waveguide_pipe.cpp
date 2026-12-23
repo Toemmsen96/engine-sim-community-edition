@@ -210,7 +210,8 @@ void WaveguidePipe::initialize(const Parameters &params) {
         state.ratio = ratioOf(state.meanInvariant, params.ambientPressure);
         state.density = densityRatio(state.meanInvariant, params.ambientPressure);
         state.admittance = state.area * state.ratio / state.c;
-        state.stepTemperature = state.temperature;
+        state.stepTemperature.set(state.temperature);
+        state.stepSpeed.set(state.c);
         // A silencer in short pieces, its packing at the junctions between them: short enough that the
         // sound it takes most of (to 2 kHz) sees it as spread along the pipe. Other sections in pieces no
         // longer than a strong wave can steepen along, at no more than MaxShiftRate a step.
@@ -228,7 +229,8 @@ void WaveguidePipe::initialize(const Parameters &params) {
             state.loss.order /= pieces;
             state.loss.pass = std::pow(state.loss.pass, 1.0 / pieces);
         }
-        state.stepAdmittance = state.admittance = state.area * state.ratio / state.c;
+        state.admittance = state.area * state.ratio / state.c;
+        state.stepAdmittance.set(state.admittance);
         m_firstPiece.push_back(pieceCount());
         // A silencer's pieces are of unequal lengths, up to a third longer or shorter than the mean: packing
         // at equal steps would ring where half a wavelength fits between them (about 5.5 kHz in hot gas).
@@ -432,7 +434,7 @@ float WaveguidePipe::endWave(EndState &e, const SectionState &s, float arriving,
         const double w = e.lowPass;
         double x = 2 * w;
         if (w < 0) {
-            const double impedance = pa * molarMass() / (R * s.stepTemperature) * s.c;
+            const double impedance = pa * molarMass() / (R * s.stepTemperature) * s.stepSpeed;
             const double scale = impedance * impedance / m_ambientDensity;
             // Drawn in from rest, the air reaches the speed of sound at the mouth at most: the root of
             // 2 cp T0 (gamma - 1) / (gamma + 1), as at GasPipe's end, with air's gamma of 1.4.
@@ -460,7 +462,7 @@ float WaveguidePipe::endWave(EndState &e, const SectionState &s, float arriving,
             double outflow = s.stepAdmittance * r * (2.0 * arriving - volume) / (1 + soften);
             double x = volume + soften * outflow / (s.stepAdmittance * r);
             const double density = pressureOf(x, pa) * molarMass() / (R * s.stepTemperature);
-            const double choked = density * s.c * s.area;
+            const double choked = density * s.stepSpeed * s.area;
             if (outflow > choked) {
                 outflow = choked;
                 x = 2.0 * arriving - choked / (s.stepAdmittance * r);
@@ -493,8 +495,9 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
         m_gasCounted = true;
     }
     for (SectionState &s : m_sections) {
-        s.stepTemperature += s.temperatureGlide;
-        s.stepAdmittance += s.admittanceGlide;
+        s.stepTemperature.step();
+        s.stepAdmittance.step();
+        s.stepSpeed.step();
     }
     const double M = molarMass();
 
@@ -676,8 +679,9 @@ void WaveguidePipe::settle(double dt, int steps) {
         if (rise != 0) bank.raise(s.forward, rise), bank.raise(s.backward, rise);
         s.c = c;
         s.admittance = s.area * s.ratio / s.c;
-        s.temperatureGlide = (s.temperature - s.stepTemperature) / steps;
-        s.admittanceGlide = (s.admittance - s.stepAdmittance) / steps;
+        s.stepTemperature.aim(s.temperature, steps);
+        s.stepAdmittance.aim(s.admittance, steps);
+        s.stepSpeed.aim(s.c, steps);
         // The waves ride on the mean flow: downstream faster, upstream slower.
         const double u = std::clamp(s.meanFlow / (density * s.area), -0.5 * s.c, 0.5 * s.c);
         const double gamma = GasSystem::heatCapacityRatioAt(s.temperature);
@@ -924,7 +928,7 @@ void WaveguideBank::build(double dt) {
     for (WaveguidePipe *pipe : m_pipes) lines += 2 * pipe->pieceCount();
     for (auto *v : { &m_start, &m_mask, &m_write, &m_lossOrder }) v->assign(lines, 0);
     m_low.assign(static_cast<size_t>(lines) * WaveguidePipe::MaxLossOrder, 0.0f);
-    for (auto *v : { &m_delay, &m_targetDelay, &m_samplesPerPascal, &m_targetSamplesPerPascal, &m_steepGlide, &m_mean,
+    for (auto *v : { &m_delay, &m_targetDelay, &m_delayGlide, &m_samplesPerPascal, &m_targetSamplesPerPascal, &m_steepGlide, &m_mean,
                      &m_lossCoefficient, &m_lossShelf, &m_lossBlend, &m_arriving, &m_leaving,
                      &m_readAge, &m_lastTravel, &m_level, &m_raise, &m_lastRaise, &m_glide, &m_glideStep,
                      &m_written, &m_owed, &m_glided }) {
@@ -1053,7 +1057,7 @@ void WaveguideBank::run() {
         const float raw = std::clamp(c0 * y0 + c1 * y1 + c2 * y2 + c3 * y3, lowest, highest);
         const float x = raw + level;
         m_mean[l] += (x - m_mean[l]) * m_meanCoefficient;
-        m_delay[l] += std::clamp(m_targetDelay[l] - m_delay[l], -DelayGlide, DelayGlide);
+        m_delay[l] += m_delayGlide[l];
 
         float low = x, before = x;
         float *__restrict poles = m_low.data() + l * WaveguidePipe::MaxLossOrder;
@@ -1081,7 +1085,9 @@ void WaveguideBank::run() {
         const float most = std::max(std::min(MaxShift, m_delay[l] - 3.0f), 0.0f);
         const int other = l ^ 1;
         const float met = 0.5f * (m_arriving[other] + m_leaving[other]) - m_mean[other];
-        const float shift = std::clamp(m_samplesPerPascal[l] * (leaving - m_mean[l] - Crossing * met), -MaxShift, most);
+        // Faster by a share f it takes 1 / (1 + f) of the time: f / (1 + f) of it sooner.
+        const float sooner = m_samplesPerPascal[l] * (leaving - m_mean[l] - Crossing * met);
+        const float shift = std::clamp(sooner / std::max(1 + sooner / m_delay[l], 0.3f), -MaxShift, most);
         m_samplesPerPascal[l] += m_steepGlide[l];
         const float last = m_lastTravel[l];
         const float time = std::clamp(m_delay[l] - shift, std::max(last - MaxShiftRate, 3.0f),
@@ -1116,6 +1122,7 @@ void WaveguideBank::run() {
         }
         for (int l = 0; l < lines; ++l) {
             m_steepGlide[l] = (m_targetSamplesPerPascal[l] - m_samplesPerPascal[l]) * (1.0f / steps);
+            m_delayGlide[l] = std::clamp((m_targetDelay[l] - m_delay[l]) * (1.0f / steps), -DelayGlide, DelayGlide);
         }
     }
 }
