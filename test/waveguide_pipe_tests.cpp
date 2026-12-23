@@ -466,3 +466,46 @@ TEST(WaveguidePipeTests, StrongPulsesThroughANarrowPipeStayWithinTheSpeedOfSound
         EXPECT_NEAR(out / in, 1.0, 0.1);
     }
 }
+
+// Strong pulses through a silencer that ends in a small volume let through as much gas as in GasPipe's. Where the waves
+// had reached the speed of sound, the packing was credited with gas that they never brought: 12 % too little came through.
+TEST(WaveguidePipeTests, StrongPulsesThroughASilencerCarryAsMuchGasAsGasPipes) {
+    constexpr double T = 547.0, FluidStep = 12.5e-6, Rate = 13.0;
+    const auto gasThrough = [&](auto pipe, double peak, double packing) {
+        using Pipe = decltype(pipe);
+        GasPipe::Section silencer = plain(0.22, 0.024);
+        silencer.kind = GasPipe::Kind::Packed;
+        silencer.packingArea = constants::pi * (0.06 * 0.06 - 0.024 * 0.024) / 4;
+        silencer.packing = packing;
+        typename Pipe::Parameters params;
+        params.sections = { silencer };
+        params.temperature = params.wallTemperature = T;
+        pipe.initialize(params);
+        GasSystem cylinder, box;
+        box.initialize(Atmosphere, 0.001, T);
+        typename Pipe::End start, end;
+        start.type = Pipe::End::Type::Orifice;
+        start.volume = &cylinder;
+        end.type = Pipe::End::Type::Volume;
+        end.volume = &box;
+        // Two cycles to fill the packing, and four that count.
+        const int cycle = static_cast<int>(1 / (Rate * FluidStep));
+        double gas = 0;
+        for (int k = 0; k < 6 * cycle; ++k) {
+            const double phase = std::fmod(k * FluidStep * Rate, 1.0);
+            cylinder.initialize(Atmosphere + peak * std::exp(-phase / 0.2), 1000.0, T);
+            start.flowK = (phase < 0.35)
+                ? 0.88 * std::sin(constants::pi * phase / 0.35) * silencer.area / std::sqrt(GasPipe::molarMass()) : 0.0;
+            // The box leaks to the outside.
+            box.initialize(box.pressure() + (Atmosphere - box.pressure()) * FluidStep * 200, 0.001, T);
+            pipe.step(FluidStep, start, end);
+            if (k >= 2 * cycle) gas -= pipe.startMassFlow() * FluidStep;
+        }
+        return gas;
+    };
+    const double cases[][2] = { { 300000.0, 0.15 }, { 600000.0, 0.5 }, { 600000.0, 0.15 } };
+    for (const auto &c : cases) {
+        const double expected = gasThrough(GasPipe(), c[0], c[1]);
+        EXPECT_NEAR(gasThrough(WaveguidePipe(), c[0], c[1]) / expected, 1.0, 0.08) << c[0] << " Pa, packing " << c[1];
+    }
+}

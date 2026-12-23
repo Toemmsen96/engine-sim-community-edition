@@ -619,7 +619,7 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
             // What flows into the packing in this step lowers the junction's pressure, as much as the
             // waves can't bring it: solved together with the layers.
             LinerState &liner = m_liners[l.liner];
-            const double into = liner.length * linerFlow(liner, pressureOf(p0, m_ambientPressure), dt);
+            double into = liner.length * linerFlow(liner, pressureOf(p0, m_ambientPressure), dt);
             // Each wave gives to it for as long as it is beside it: the one that rides the flow passes sooner,
             // and the one against it later. Taking the same from both, silencers took far more of the strong
             // pulses, which bring their flow with them, than GasPipe's (9 dB more at 500 Hz). And gas goes in with
@@ -628,7 +628,11 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
             // momentum across the junction.
             // No faster than Mach 0.3, where the junction's pressure changes by a fifth more than the liner's solve
             // counts on. At Mach 0.5 it would be two thirds more, and silencers blew up.
-            const double mach = std::clamp(5 * (static_cast<double>(a) - b) / (WaveExponent * m_ambientPressure * y), -0.3, 0.3);
+            // Less in a silencer that stands under pressure, from 2 bar on and none at 6: with pulses of 10 bar and more
+            // its waves lost gas, half of what was counted, and the lead that made up for it pumped it up without end.
+            const double fastest = std::clamp(0.3 - 1.5 * (std::max(l.ratio, r.ratio) - 1.1), 0.0, 0.3);
+            const double mach = std::clamp(
+                5 * (static_cast<double>(a) - b) / (WaveExponent * m_ambientPressure * y), -fastest, fastest);
             // And the walls' friction and the change of speed, as below, from the flow there is without them.
             const double y6 = y5 * y, sum = (1 / Yl + 1 / Yr) / y5, d = 2.0 * (static_cast<double>(a) - b);
             const double k = ((d >= 0) ? l.lossForward : l.lossBackward) / y6;
@@ -663,10 +667,21 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
                 const double missing = into - (flowL - flowR);
                 if (std::abs(missing) <= FlowTolerance) break;
                 // As in leavingWave.
-                const double slopeL = Yl * std::max(yL4 * (yL - 5 * scale * (a - backward)), 0.3) * shareL;
-                const double slopeR = Yr * std::max(yR4 * (yR - 5 * scale * (b - forward)), 0.3) * shareR;
+                // A side that has reached the speed of sound gives no more: the other has to.
+                const bool doneL = (missing > 0) ? backward <= leastB : backward >= mostB;
+                const bool doneR = (missing > 0) ? forward <= leastF : forward >= mostF;
+                if (doneL && doneR) break;
+                const double slopeL = doneL ? 0 : Yl * std::max(yL4 * (yL - 5 * scale * (a - backward)), 0.3) * shareL;
+                const double slopeR = doneR ? 0 : Yr * std::max(yR4 * (yR - 5 * scale * (b - forward)), 0.3) * shareR;
                 drop += missing / (slopeL + slopeR);
             }
+            // The packing gets what the waves gave it, and no more: the flow into it as linerFlow left it, and the half
+            // of it that is in its first layer already. Counted in full where the waves had reached the speed of sound,
+            // it filled with gas that never came, until the pieces around it held less than none and blew up.
+            const double tooMuch = (into - (flowL - flowR)) / liner.length;
+            liner.flows[0] -= tooMuch;
+            liner.layers[0] -= 0.5 * dt * tooMuch;
+            into = flowL - flowR;
             leaving[r.forward] = static_cast<float>(forward);
             leaving[l.backward] = static_cast<float>(backward);
             // Through the end of the one and the start of the other, towards the pipe's end: the same but for
