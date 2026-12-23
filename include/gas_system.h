@@ -75,7 +75,6 @@ class GasSystem {
         static double flow(const FlowParameters &params);
         double flow(double k_flow, double dt, double P_env, double T_env, const Mix &mix = Mix{0.0, 1.0, 0.0});
 
-        double pressureEquilibriumMaxFlow(const GasSystem *b) const;
         double pressureEquilibriumMaxFlow(double P_env, double T_env) const;
 
         inline static constexpr double kineticEnergyPerMol(double T, int degreesOfFreedom);

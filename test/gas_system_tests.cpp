@@ -90,37 +90,6 @@ TEST(GasSystemTests, PressureEqualizationEnergyConservation) {
     EXPECT_NEAR(finalSystemEnergy, initialSystemEnergy, 1E-4);
 }
 
-TEST(GasSystemTests, PressureEquilibriumMaxFlow) {
-    GasSystem system1, system2;
-    system1.initialize(
-        units::pressure(1.0, units::atm),
-        units::volume(1.0, units::cc),
-        units::celcius(2500.0)
-    );
-
-    system2.initialize(
-        units::pressure(2.0, units::atm),
-        units::volume(1.0, units::cc),
-        units::celcius(25.0)
-    );
-
-    const double maxFlowIn = system1.pressureEquilibriumMaxFlow(&system2);
-
-    system1.loseN(maxFlowIn, system1.kineticEnergyPerMol());
-    system2.gainN(maxFlowIn, system1.kineticEnergyPerMol(), system1.mix());
-
-    EXPECT_NEAR(system1.pressure(), system2.pressure(), 1E-6);
-
-    system1.changePressure(units::pressure(100.0, units::atm));
-
-    const double maxFlowOut = system1.pressureEquilibriumMaxFlow(&system2);
-
-    system1.loseN(maxFlowIn, system1.kineticEnergyPerMol());
-    system2.gainN(maxFlowIn, system1.kineticEnergyPerMol(), system1.mix());
-
-    EXPECT_NEAR(system1.pressure(), system2.pressure(), 1E-6);
-}
-
 TEST(GasSystemTests, PressureEquilibriumMaxFlowInfinite) {
     GasSystem system1;
     system1.initialize(
@@ -133,9 +102,9 @@ TEST(GasSystemTests, PressureEquilibriumMaxFlowInfinite) {
     constexpr double T_env = units::celcius(25.0);
 
     const double maxFlow = system1.pressureEquilibriumMaxFlow(P_env, T_env);
-    const double E_k_per_mol = GasSystem::kineticEnergyPerMol(T_env, system1.degreesOfFreedom());
+    EXPECT_LT(maxFlow, 0.0);
 
-    system1.gainN(maxFlow, E_k_per_mol);
+    system1.gainN(-maxFlow, GasSystem::internalEnergyPerMol(T_env));
 
     EXPECT_NEAR(system1.pressure(), P_env, 1E-6);
 }
@@ -153,7 +122,10 @@ TEST(GasSystemTests, PressureEquilibriumMaxFlowInfiniteOverpressure) {
 
     const double maxFlow = system1.pressureEquilibriumMaxFlow(P_env, T_env);
 
-    system1.loseN(maxFlow, GasSystem::kineticEnergyPerMol(T_env, 5));
+    EXPECT_GT(maxFlow, 0.0);
+
+    // What leaves has the gas's own energy, so its temperature stays.
+    system1.loseN(maxFlow, system1.kineticEnergyPerMol());
 
     EXPECT_NEAR(system1.pressure(), P_env, 1E-6);
 }

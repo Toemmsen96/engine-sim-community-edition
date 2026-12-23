@@ -596,34 +596,6 @@ double GasSystem::flow(double k_flow, double dt, double P_env, double T_env, con
     return flow;
 }
 
-double GasSystem::pressureEquilibriumMaxFlow(const GasSystem *b) const {
-    // pressure_a = (kineticEnergy() + n * b->kineticEnergyPerMol()) / (0.5 * degreesOfFreedom * volume())
-    // pressure_b = (b->kineticEnergy() - n *  / (0.5 * b->degreesOfFreedom * b->volume())
-    // pressure_a = pressure_b
-
-    // E_a = kineticEnergy()
-    // E_b = b->kineticEnergy()
-    // D_a = E_a / n()
-    // D_b = E_b / b->n()
-    // Q_a = 1 / (0.5 * degreesOfFreedom * volume())
-    // Q_b = 1 / (0.5 * b->degreesOfFreedom * b->volume())
-    // pressure_a = Q_a * (E_a + dn * D_b)
-    // pressure_b = Q_b * (E_b - dn * D_b)
-
-    if (pressure() > b->pressure()) {
-        const double maxFlow =
-                (b->volume() * kineticEnergy() - volume() * b->kineticEnergy()) /
-                (b->volume() * kineticEnergyPerMol() + volume() * kineticEnergyPerMol());
-        return std::fmax(0.0, std::fmin(maxFlow, n()));
-    }
-    else {
-        const double maxFlow =
-                (b->volume() * kineticEnergy() - volume() * b->kineticEnergy()) /
-                (b->volume() * b->kineticEnergyPerMol() + volume() * b->kineticEnergyPerMol());
-        return std::fmin(0.0, std::fmax(maxFlow, -b->n()));
-    }
-}
-
 double GasSystem::pressureEquilibriumMaxFlow(double P_env, double T_env) const {
     // Moles that would bring the pressure to P_env at the temperature the gas has now.
     const double T = (pressure() > P_env) ? temperature() : T_env;

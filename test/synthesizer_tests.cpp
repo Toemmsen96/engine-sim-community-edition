@@ -1,12 +1,12 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <vector>
 
 #include "../include/synthesizer.h"
-
-#include <chrono>
-
-using namespace std::chrono_literals;
 
 void setupStandardSynthesizer(Synthesizer &synth) {
     Synthesizer::Parameters params;
@@ -27,13 +27,14 @@ void setupStandardSynthesizer(Synthesizer &synth) {
     synth.initialize(params);
 }
 
+// One sample of sound for each of input, at the app's rate.
 void setupSynchronizedSynthesizer(Synthesizer &synth) {
     Synthesizer::Parameters params;
-    params.audioBufferSize = 512 * 16;
-    params.audioSampleRate = 32;
-    params.inputBufferSize = 1024;
+    params.audioBufferSize = 44100;
+    params.audioSampleRate = 44100;
+    params.inputBufferSize = 44100;
     params.inputChannelCount = 8;
-    params.inputSampleRate = 32;
+    params.inputSampleRate = 44100;
 
     Synthesizer::AudioParameters audioParams;
     audioParams.airNoise = 0.0;
@@ -41,9 +42,45 @@ void setupSynchronizedSynthesizer(Synthesizer &synth) {
     audioParams.levelerMaxGain = 1.0;
     audioParams.levelerMinGain = 1.0;
     audioParams.dF_F_mix = 0.0;
+    audioParams.convolution = 0.0;
     params.initialAudioParameters = audioParams;
 
     synth.initialize(params);
+}
+
+// A tone on every channel after a silence, a frame at a time as the app does it, and what it sounds like.
+std::vector<int16_t> soundOfTone(bool threaded, double amplitude) {
+    constexpr int Frames = 40, FrameSamples = 256, Silence = 10 * FrameSamples;
+
+    Synthesizer synth;
+    setupSynchronizedSynthesizer(synth);
+    if (threaded) synth.startAudioRenderingThread();
+
+    std::vector<int16_t> output;
+    const auto read = [&] {
+        int16_t block[4 * FrameSamples];
+        const int samples = synth.readAudioOutput(4 * FrameSamples, block);
+        output.insert(output.end(), block, block + samples);
+    };
+    for (int frame = 0; frame < Frames; ++frame) {
+        for (int i = 0; i < FrameSamples; ++i) {
+            const int n = frame * FrameSamples + i;
+            const double v = (n < Silence) ? 0.0 : amplitude * std::sin(2 * 3.14159265358979 * 1000 * (n - Silence) / 44100);
+            const double data[] = { v, v, v, v, v, v, v, v };
+            synth.writeInput(data);
+        }
+
+        synth.endInputBlock();
+        if (threaded) synth.waitProcessed();
+        else synth.renderAudio();
+        read();
+    }
+
+    // The thread makes a block's sound after it has said that it took it.
+    if (threaded) synth.endAudioRenderingThread();
+    read();
+    synth.destroy();
+    return output;
 }
 
 TEST(SynthesizerTests, SynthesizerSanityCheck) {
@@ -51,141 +88,21 @@ TEST(SynthesizerTests, SynthesizerSanityCheck) {
     setupStandardSynthesizer(synth);
     synth.destroy();
 }
-/*
-TEST(SynthesizerTests, SynthesizerConversionTest) {
-    Synthesizer synth;
-    setupStandardSynthesizer(synth);
-
-    EXPECT_NEAR(synth.inputSampleToTimeOffset(0.0), 0.0, 1E-6);
-    EXPECT_NEAR(synth.inputSampleToTimeOffset(1.0), 1 / 32.0, 1E-6);
-
-    EXPECT_NEAR(synth.audioSampleToTimeOffset(0), -0.5, 1E-6);
-
-    synth.destroy();
-}
-
-TEST(SynthesizerTests, SynthesizerTrimTest) {
-    Synthesizer synth;
-    setupStandardSynthesizer(synth);
-
-    const double timeOffset0 = synth.audioSampleToTimeOffset(0);
-
-    synth.trimInput(0.5, false);
-
-    const double timeOffset1 = synth.audioSampleToTimeOffset(8);
-
-    EXPECT_NEAR(timeOffset1, timeOffset0, 1E-6);
-
-    synth.destroy();
-}
-
-TEST(SynthesizerTests, SynthesizerSampleTest) {
-    Synthesizer synth;
-    setupStandardSynthesizer(synth);
-
-    for (int i = 0; i < 1024; ++i) {
-        const double v = (double)i;
-        const double data[] = { v, v, v, v, v, v, v, v };
-        synth.writeInput(data);
-    }
-
-    const double end_t = 1023 / 32.0;
-
-    const double v0 = synth.sampleInput(end_t, 0);
-    const double v1 = synth.sampleInput(end_t - 1 / 64.0, 0);
-
-    EXPECT_NEAR(v0, 1023.0, 1E-6);
-    EXPECT_NEAR(v1, 1022.5, 1E-6);
-
-    synth.trimInput(0.5);
-
-    const double v0_trim = synth.sampleInput(end_t, 0);
-    const double v1_trim = synth.sampleInput(end_t - 1 / 64.0, 0);
-
-    EXPECT_NEAR(v0, v0_trim, 1E-6);
-    EXPECT_NEAR(v1, v1_trim, 1E-6);
-
-    synth.destroy();
-}
-*/
-
 TEST(SynthesizerTests, SynthesizerSystemTestSingleThread) {
-    constexpr int inputSamples = 64;
-    constexpr int outputSamples = 63;
+    const std::vector<int16_t> output = soundOfTone(false, 500.0);
+    // The first sample of input is written at both ends of its step.
+    ASSERT_EQ(output.size(), 40u * 256u + 1u);
 
-    Synthesizer synth;
-    setupSynchronizedSynthesizer(synth);
+    // Silence stays silent.
+    for (int i = 0; i < 2560; ++i) EXPECT_EQ(output[i], 0);
 
-    int16_t *output = new int16_t[outputSamples];
-    int totalSamples = 0;
-
-    for (int i = 0; i < inputSamples;) {
-        for (int j = 0; j < 16; ++j, ++i) {
-            const double v = (double)i;
-            const double data[] = { v, v, v, v, v, v, v, v };
-            synth.writeInput(data);
-        }
-
-        synth.endInputBlock();
-        synth.renderAudio();
-
-        totalSamples += synth.readAudioOutput(std::min(16, outputSamples - totalSamples), output + totalSamples);
-    }
-
-    const int rem = synth.readAudioOutput(outputSamples - totalSamples, output + totalSamples);
-
-    EXPECT_EQ(rem, outputSamples - totalSamples);
-
-    for (int i = 0; i < 16; ++i) {
-        EXPECT_EQ(output[i], 0);
-    }
-
-    for (int i = 16; i < outputSamples; ++i) {
-        EXPECT_EQ(output[i], (i - 16) * 10 * 8);
-    }
-
-    synth.destroy();
-    delete[] output;
+    // The eight channels add up, at a gain of one.
+    int peak = 0;
+    for (size_t i = output.size() - 2000; i < output.size(); ++i) peak = std::max(peak, std::abs(static_cast<int>(output[i])));
+    EXPECT_NEAR(peak, 8 * 500, 0.1 * 8 * 500);
 }
 
 TEST(SynthesizerTests, SynthesizerSystemTest) {
-    constexpr int inputSamples = 1024;
-    constexpr int outputSamples = 1023;
-
-    Synthesizer synth;
-    setupSynchronizedSynthesizer(synth);
-    synth.startAudioRenderingThread();
-
-    int16_t *output = new int16_t[outputSamples];
-    int totalSamples = 0;
-
-    for (int i = 0; i < inputSamples;) {
-        for (int j = 0; j < 16; ++j, ++i) {
-            const double v = (double)i;
-            const double data[] = { v, v, v, v, v, v, v, v };
-            synth.writeInput(data);
-        }
-
-        const int samplesReturned = synth.readAudioOutput(8, output + totalSamples);
-        totalSamples += samplesReturned;
-    }
-
-    synth.endInputBlock();
-    synth.waitProcessed();
-
-    const int rem = synth.readAudioOutput(outputSamples - totalSamples, output + totalSamples);
-    EXPECT_EQ(rem, outputSamples - totalSamples);
-
-    for (int i = 0; i < 16; ++i) {
-        EXPECT_EQ(output[i], 0);
-    }
-
-    for (int i = 16; i < outputSamples; ++i) {
-        EXPECT_EQ(output[i], std::min(32767, (i - 16) * 10 * 8));
-    }
-
-    synth.endAudioRenderingThread();
-    synth.destroy();
-
-    delete[] output;
+    // In its own thread it makes the same sound.
+    EXPECT_EQ(soundOfTone(true, 500.0), soundOfTone(false, 500.0));
 }

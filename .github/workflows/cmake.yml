@@ -25,9 +25,4 @@ jobs:
 
     - name: Test
       working-directory: ${{github.workspace}}/build
-      # Left out: these already failed upstream, before the fork changed anything (the two system
-      # tests crashed there). The system tests also expect the synthesizer to pass its input through
-      # unfiltered, which the fork's filters, ducts and leveller no longer do.
-      run: >
-        ctest --output-on-failure -E
-        "PressureEquilibriumMaxFlow|FunctionGaussianTest|SynthesizerSystemTest"
+      run: ctest --output-on-failure

@@ -257,7 +257,10 @@ void Synthesizer::writeInput(const double *data) {
 }
 
 void Synthesizer::endInputBlock() {
-    std::unique_lock<std::mutex> lk(m_inputLock); 
+    // The lock that the rendering thread checks for work and takes its input under. With another one, a wake-up could
+    // come between its check and its sleep and be lost (the thread was then never joined), and a block it had read
+    // but not yet marked as read was played again.
+    std::unique_lock<std::mutex> lk(m_lock0);
 
     for (int i = 0; i < m_inputChannelCount; ++i) {
         m_inputChannels[i].data.removeBeginning(m_inputSamplesRead);

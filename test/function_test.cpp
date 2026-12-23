@@ -77,14 +77,22 @@ TEST(FunctionTests, FunctionGaussianTest) {
     f.addSample(5.0, 10.0);
     f.addSample(4.0, 9.0);
 
-    EXPECT_NEAR(f.sampleGaussian(2.0), 1.0, 0.1);
-    EXPECT_NEAR(f.sampleGaussian(4.0), 9.0, 0.3);
+    // Past its ends it keeps their values.
     EXPECT_NEAR(f.sampleGaussian(100.0), 10.0, 1E-3);
     EXPECT_NEAR(f.sampleGaussian(-100.0), 1.0, 1E-3);
 
-    for (double s = 2.0; s <= 3.0; s += 0.001) {
+    // Between them it is a mean of the samples around, which takes the corners off: it lies above the corner at 2
+    // and below the one at 4, and rises all the way between.
+    EXPECT_GT(f.sampleGaussian(2.0), 1.0);
+    EXPECT_LT(f.sampleGaussian(2.0), 3.0);
+    EXPECT_LT(f.sampleGaussian(4.0), 9.0);
+    EXPECT_GT(f.sampleGaussian(4.0), 7.0);
+    double last = f.sampleGaussian(1.0);
+    for (double s = 1.01; s <= 4.0; s += 0.01) {
         const double v = f.sampleGaussian(s);
-        std::cerr << v << "\n";
+        EXPECT_GE(v, last);
+        EXPECT_LT(v - last, 0.1);
+        last = v;
     }
 
     f.destroy();
