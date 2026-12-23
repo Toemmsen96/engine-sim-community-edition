@@ -28,6 +28,9 @@ namespace {
     constexpr double OwedTime = 0.005;
     // The most of that, as a share of what the piece holds.
     constexpr double MostOwed = 0.5;
+    // How much of the delay of an intake runner's mouth is taken off the way there. 0.8 fits GasPipe as well over all, but
+    // a runner of a metre, as a 2JZ has, worse.
+    constexpr double MouthDelay = 0.65;
     // What each sample counts for in a shock's speed beside how much the wave changes there (Pa).
     constexpr float LeastChange = 0.1f;
     // How far what is read between samples may lie outside them (Pa).
@@ -1190,12 +1193,19 @@ void WaveguidePipe::settle(double dt, int steps) {
         s.kappa = (gamma - 1) / gamma;
         // A wave of x travels (gamma + 1) / (2 gamma) x / pa faster than the gas's sound at pa, a0 = c / y: sooner by
         // L / v^2 of that, for v = c + u or c - u.
-        const double perPascal = s.length * (gamma + 1) / (2 * gamma) * fs / (s.c * s.ratio * m_ambientPressure);
+        // Hot gas blown back into a runner lies at its valve, where what rings behind the shut valve hardly moves: its
+        // waves are as fast as in the rest of its gas. At the mean temperature they were 3 % too fast.
+        const double sound = m_followsHotGas ? s.c * std::sqrt(std::min(s.restTemperature / s.temperature, 1.0)) : s.c;
+        const double perPascal = s.length * (gamma + 1) / (2 * gamma) * fs / (sound * s.ratio * m_ambientPressure);
         for (const int line : { s.forward, s.backward }) {
-            const double speed = (line == s.forward) ? s.c + u : s.c - u;
+            const double speed = (line == s.forward) ? sound + u : sound - u;
             const double room = bank.m_mask[line] + 1 - mostLate() - 4;
-            bank.m_targetDelay[line] = static_cast<float>(std::clamp(s.length * fs / speed, 3.0, room));
-            bank.m_targetSamplesPerPascal[line] = static_cast<float>(perPascal * (s.c / speed) * (s.c / speed));
+            // The mouth's low-pass (see endWave) holds a wave back by the mouth's radius over c, which GasPipe's doesn't:
+            // with it, a wide, short runner rang 4 % too low, and an S65 or an F136 was out of tune.
+            const bool toMouth = m_followsHotGas && line == m_sections.front().backward && m_ends[0].end.type == End::Type::Volume;
+            const double held = toMouth ? MouthDelay * 0.5 * s.diameter / sound : 0.0;
+            bank.m_targetDelay[line] = static_cast<float>(std::clamp((s.length / speed - held) * fs, 3.0, room));
+            bank.m_targetSamplesPerPascal[line] = static_cast<float>(perPascal * (sound / speed) * (sound / speed));
         }
     }
     settleLiners(dt);

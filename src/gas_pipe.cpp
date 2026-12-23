@@ -115,7 +115,6 @@ double GasPipe::molarMass() {
 }
 
 void GasPipe::initialize(const Parameters &params) {
-    m_dx = params.cellLength;
     m_heatTransfer = params.heatTransfer;
     m_ambientPressure = params.ambientPressure;
     m_ambientTemperature = params.ambientTemperature;
@@ -128,8 +127,20 @@ void GasPipe::initialize(const Parameters &params) {
     m_packingInertance.clear();
     m_packingVolume.clear();
     m_honeycomb.clear();
+    // Whole cells, about as long as asked for and together just as long as the pipe: at that very length, a 35.5 cm
+    // runner was 36 cm long, and out of tune by 1.3 %.
+    double length = 0;
+    int cells = 0;
+    std::vector<int> sectionCells;
     for (const Section &s : params.sections) {
-        const int n = std::max(1, static_cast<int>(std::lround(s.length / m_dx)));
+        length += s.length;
+        sectionCells.push_back(std::max(1, static_cast<int>(std::lround(length / params.cellLength)) - cells));
+        cells += sectionCells.back();
+    }
+    m_dx = std::clamp(length / std::max(cells, 1), 0.5 * params.cellLength, 2 * params.cellLength);
+    for (size_t section = 0; section < params.sections.size(); ++section) {
+        const Section &s = params.sections[section];
+        const int n = sectionCells[section];
         // A honeycomb's channels take only part of its face.
         const double area = (s.kind == Kind::Honeycomb) ? s.area * ChannelOpenShare : s.area;
         const double diameter = std::sqrt(4 * s.area / constants::pi);

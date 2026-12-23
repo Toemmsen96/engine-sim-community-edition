@@ -81,6 +81,16 @@ TEST(GasPipeTests, ClosedPipeKeepsItsMassAndEnergy) {
     EXPECT_NEAR(p.totalEnergy() / energy, 1.0, 1e-12);
 }
 
+// Made of cells of just 1 cm, a 35.5 cm runner was 36 cm long and out of tune.
+TEST(GasPipeTests, APipeIsAsLongAsAskedFor) {
+    for (const double length : { 0.355, 0.3527, 0.2449, 1.0 }) {
+        const GasPipe one = pipe({ plain(length, 0.05) });
+        EXPECT_NEAR(one.cellCount() * one.cellLength(), length, 1e-9);
+        const GasPipe three = pipe({ plain(0.3 * length, 0.05), plain(0.144, 0.1), plain(length, 0.05) });
+        EXPECT_NEAR(three.cellCount() * three.cellLength(), 1.3 * length + 0.144, 1e-9);
+    }
+}
+
 TEST(GasPipeTests, SoundTravelsAtTheSpeedOfSound) {
     GasPipe p = pipe({ plain(3.0, 0.05) });
     pulse(p, 50, 200.0);
