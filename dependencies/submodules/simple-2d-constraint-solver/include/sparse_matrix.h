@@ -165,6 +165,29 @@ namespace atg_scs {
                 }
             }
 
+            // The blocks (T_Entries to a row) that the rows hold, 0xFF for none.
+            const uint8_t *blocks() const { return m_blockData; }
+
+            // One value of multiplyTranspose(): row i of this one by row j of the other.
+            double dotRows(int i, const SparseMatrix<T_Stride, T_Entries> &b_T, int j) const {
+                double dot = 0;
+                for (int k = 0; k < T_Entries; ++k) {
+                    const uint8_t block0 = m_blockData[i * T_Entries + k];
+                    if (block0 == 0xFF) continue;
+
+                    for (int l = 0; l < T_Entries; ++l) {
+                        if (block0 != b_T.m_blockData[j * T_Entries + l]) continue;
+                        for (int m = 0; m < T_Stride; ++m) {
+                            dot +=
+                                m_matrix[i][k * T_Stride + m]
+                                * b_T.m_matrix[j][l * T_Stride + m];
+                        }
+                    }
+                }
+
+                return dot;
+            }
+
             void transposeMultiplyVector(Matrix &b, Matrix *target) const {
                 const int b_w = b.getWidth();
                 const int b_h = b.getHeight();
