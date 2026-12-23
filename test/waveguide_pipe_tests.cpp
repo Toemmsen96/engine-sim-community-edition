@@ -400,6 +400,54 @@ TEST(WaveguidePipeTests, AirDrawnIntoAnExhaustSoundsAsInGasPipes) {
     EXPECT_GT(offWithout, 7.0);
 }
 
+// As the last of the air drawn in leaves again, the flow jumps: most of what an exhaust sounds of above 1 kHz at low
+// speeds. With the front of it 4 cm wide at the open end, it left without a sound.
+TEST(WaveguidePipeTests, TheAirLeavingAnExhaustClicksAsInGasPipes) {
+    constexpr double Frequency = 50.0, T = 900.0, FluidStep = 12.5e-6;
+    constexpr int Period = 1600, Cycles = 4;
+    const auto level = [&](auto &pipe) {
+        GasSystem tank;
+        WaveguidePipe::End start, end;
+        start.type = WaveguidePipe::End::Type::Volume;
+        start.volume = &tank;
+        end.type = WaveguidePipe::End::Type::Open;
+        std::vector<double> flow;
+        for (int k = 0; k < 16 * Period; ++k) {
+            const double phase = 2 * constants::pi * Frequency * k * FluidStep;
+            tank.initialize(Atmosphere + 9000.0 * (0.15 + std::sin(phase) + 0.4 * std::sin(2 * phase)), 1000.0, T);
+            pipe.step(FluidStep, start, end);
+            if (k >= (16 - Cycles) * Period) flow.push_back(pipe.endDisplaced());
+        }
+        // The power from 2 to 5 kHz.
+        double power = 0;
+        for (int h = 40; h <= 100; ++h) {
+            double re = 0, im = 0;
+            for (size_t k = 0; k < flow.size(); ++k) {
+                const double phase = 2 * constants::pi * h * static_cast<double>(k) / Period;
+                re += flow[k] * std::cos(phase);
+                im += flow[k] * std::sin(phase);
+            }
+            power += re * re + im * im;
+        }
+        return 10 * std::log10(power);
+    };
+    const std::vector<WaveguidePipe::Section> sections = { plain(1.3, 0.05) };
+    WaveguidePipe wave;
+    WaveguidePipe::Parameters waveParams;
+    waveParams.sections = sections;
+    waveParams.temperature = waveParams.wallTemperature = T;
+    waveParams.drawsAir = true;
+    wave.initialize(waveParams);
+    GasPipe gas;
+    GasPipe::Parameters params;
+    params.sections = sections;
+    params.sections.back().length += 0.3 * 0.05;   // the air just outside, which moves with the gas
+    params.temperature = params.wallTemperature = T;
+    gas.initialize(params);
+    // 8 dB below; 20 with its front 4 cm wide.
+    EXPECT_NEAR(level(wave), level(gas), 12);
+}
+
 // A plenum that swings pushes warm gas a short way into its tube and draws the same gas back out, and air that is
 // drawn in fast is cold while it is fast. With what came in mixed at once with all of a section, and counted as warm
 // at speed as it was at rest, the tubes and what the engines breathed from them were tens of kelvin too warm.

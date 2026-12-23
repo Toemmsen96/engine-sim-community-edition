@@ -48,8 +48,13 @@ namespace {
     // where nearly all of the silencer's width is packing.
     constexpr double Gathered = 0.12;
     // The outside air drawn into an exhaust (Parameters::drawsAir): how far its front is mixed with the gas on either
-    // side of it (m). Sharper, each piece it passes is heard (5 dB too much at 2 kHz with 0.012); softer, it is duller.
-    constexpr double AirMixed = 0.02;
+    // side of it (m): at the open end, how much wider with each metre it has come in, and at most. As it leaves, the flow
+    // jumps, which is most of what an exhaust sounds of above 1 kHz at low speeds: with 2 cm there it was 10 to 20 dB too
+    // quiet. Further in, a sharp front is heard at each piece it passes (6 dB too much at 2 kHz in a VTEC).
+    constexpr double AirMixed = 0.003, AirMixing = 0.3, AirMixedMost = 0.03;
+    // How far it may move from one settling to the next before its front is widened (m), by twice what is above it: as
+    // sharp at several hundred m/s, twice as many extreme exhausts blew up.
+    constexpr double AirAtOnce = 0.008;
     // The longest pieces of the section it comes in through, and how far in it is followed (m).
     constexpr double AirPiece = 0.065, AirReach = 1.0;
     // How fast the delays may glide where it comes and goes, in steps a step.
@@ -1081,16 +1086,18 @@ void WaveguidePipe::settle(double dt, int steps) {
     const double followChannels = std::min(
         interval / (bank.m_wallFollowTime * std::min(bank.m_wallFollowTime / GasPipe::WallFollowTime, 1.0)), 1.0);
     double airFrom = m_airRoom, airWarmed = 0;
+    const double grown = m_airDrawn - m_airBefore;
     if (m_airPieces > 0) {
-        const double grown = m_airDrawn - m_airBefore;
         if (m_airDrawn <= -AirMixed) m_airTemperature = m_ambientTemperature;
         else if (grown > 0) m_airTemperature += (m_ambientTemperature - m_airTemperature) * std::min(grown / (m_airDrawn + AirMixed), 1.0);
         m_airBefore = m_airDrawn;
     }
     // How much of the air is further in than x: its front is mixed with the gas over a length on either side.
+    const double mixed = std::max(
+        std::min(AirMixed + AirMixing * std::max(m_airDrawn, 0.0), AirMixedMost), 2 * (std::abs(grown) - AirAtOnce));
     const auto airPast = [&](double x) {
-        const double u = std::clamp((m_airDrawn + AirMixed - x) / (2 * AirMixed), 0.0, 1.0);
-        return AirMixed * u * u + std::max(m_airDrawn - AirMixed - x, 0.0);
+        const double u = std::clamp((m_airDrawn + mixed - x) / (2 * mixed), 0.0, 1.0);
+        return mixed * u * u + std::max(m_airDrawn - mixed - x, 0.0);
     };
 
     for (int i = 0; i < n; ++i) {
