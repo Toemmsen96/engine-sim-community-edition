@@ -245,6 +245,14 @@ std::unique_ptr<LoadedEngine> engine_loader::load(
         return loaded;
     }
 
+    for (int i = 0; i < engine->getCylinderCount(); ++i) {
+        const ConnectingRod *rod = engine->getConnectingRod(i);
+        if (rod->getMasterRod() != nullptr || rod->getCrankshaft() != nullptr) continue;
+        loaded->errors = "The connecting rod of cylinder " + std::to_string(i + 1)
+            + " is on a rod journal that no crankshaft has: add it with add_rod_journal.";
+        return loaded;
+    }
+
     if (!engine->getUnknownPipeModel().empty()) {
         loaded->warnings += "There is no pipe model \"" + engine->getUnknownPipeModel()
             + "\": the pipes are \"euler\". The models are \"euler\", \"waveguide\" and \"lumped\".\n";
@@ -252,7 +260,7 @@ std::unique_ptr<LoadedEngine> engine_loader::load(
     for (int i = 0; i < engine->getCylinderCount(); ++i) {
         // A slave rod turns with its master rod, not with the crankshaft alone.
         const ConnectingRod *rod = engine->getConnectingRod(i);
-        if (rod == nullptr || rod->getMasterRod() != nullptr || rod->getCrankshaft() == nullptr) continue;
+        if (rod->getMasterRod() != nullptr) continue;
         if (rod->getLength() <= rod->getCrankshaft()->getThrow()) {
             loaded->warnings += "The connecting rod of cylinder " + std::to_string(i + 1)
                 + " is shorter than its crankshaft's throw: the engine can't turn.\n";
