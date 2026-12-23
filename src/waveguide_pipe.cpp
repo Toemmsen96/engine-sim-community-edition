@@ -34,6 +34,14 @@ namespace {
     // and not its hiss, and less its mean below the other. A steady pressure doesn't speed sound up: gas at the
     // same temperature carries it as fast at any pressure, so a runner's vacuum must not slow its waves.
     constexpr double MeanCutoffHz = 10.0;
+    // How many times as hot gas gets as its pressure rises to `ratio` times what it was, ratio^kappa: within 1 % from a
+    // quarter to four times.
+    double adiabatic(double ratio, double kappa) {
+        return (2 + (1 + kappa) * (ratio - 1)) / (2 + (1 - kappa) * (ratio - 1));
+    }
+
+    // The most of a section's gas that is told apart as having come in last through either of its faces.
+    constexpr double SlugShare = 0.4;
     // How fast a delay glides to where the temperature and the flow put it, in steps per step: the 0.2 % it
     // bends the pitch while it moves is below hearing, and a cold exhaust warms in about half a second.
     constexpr float DelayGlide = 0.002f;
@@ -210,6 +218,7 @@ void WaveguidePipe::initialize(const Parameters &params) {
         state.density = densityRatio(state.meanInvariant, params.ambientPressure);
         state.admittance = state.area * state.ratio / state.c;
         state.stepTemperature.set(state.temperature);
+        state.restTemperature = state.temperature;
         state.stepSpeed.set(state.c);
         // A silencer in short pieces, its packing at the junctions between them: short enough that the
         // sound it takes most of (to 2 kHz) sees it as spread along the pipe. Other sections in pieces no
@@ -345,6 +354,39 @@ void WaveguidePipe::finish() {
             end.volume->loseN(-moles, m_leftEnergy[i] / moles);
         }
     }
+}
+
+void WaveguidePipe::enter(SectionState &s, int side, double mass, double T) {
+    s.massIn += mass;
+    s.heatIn += mass * T;
+    SectionState::Slug &slug = s.slugs[side];
+    slug.mass += mass;
+    slug.heat += mass * T;
+    // What has come further in than that is the rest's.
+    if (slug.mass > s.slugRoom) {
+        slug.heat *= s.slugRoom / slug.mass;
+        slug.mass = s.slugRoom;
+    }
+}
+
+// Mixed with all of a section's gas at once, what a swinging plenum pushed a few centimetres into its tube
+// and drew back out left its heat behind all along it: with the airbox at its resonance the tube was 40 K
+// too warm and the next section 35 K, which moved the resonance and cost the engine air.
+double WaveguidePipe::leave(SectionState &s, int side, double mass) {
+    SectionState::Slug &slug = s.slugs[side];
+    double T = s.restTemperature;
+    if (mass < slug.mass) {
+        T = slug.heat / slug.mass;
+        slug.heat -= mass * T;
+        slug.mass -= mass;
+    }
+    else if (slug.mass > 0) {
+        T += (slug.heat - slug.mass * T) / mass;
+        slug.mass = slug.heat = 0;
+    }
+    // Its own temperature stands for all of its gas: it moves by how far this gas was from it.
+    s.heatIn -= mass * (T - s.temperature);
+    return T;
 }
 
 // The face where the pipe meets a volume through a restriction of flow constant k, as x (see invariantOf):
@@ -589,14 +631,15 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
         r.flowIn += in;
         // The gas that crosses, brought from the mean pressure of the one section to that of the other. Gas
         // back from the packing comes at about the temperature of the pieces around it.
-        if (in > 0) {
-            r.massIn += in * dt;
-            r.heatIn += in * dt * l.temperature * (1 + l.kappa * (r.pressure - l.pressure) / l.pressure);
-        }
-        if (out < 0) {
-            l.massIn -= out * dt;
-            l.heatIn -= out * dt * r.temperature * (1 + r.kappa * (l.pressure - r.pressure) / r.pressure);
-        }
+        const double fromL = (out > 0) ? leave(l, 1, out * dt) : l.temperature;
+        const double fromR = (in < 0) ? leave(r, 0, -in * dt) : r.temperature;
+        // What the friction and the jet took from its pressure warms it where it goes: v dp / cp = kappa T dp / p.
+        // Without that, an exhaust's gas cooled on its way out as if it had pushed a piston with it.
+        const double lostTo = (in > 0) ? l.heatForward * in + l.resistance : l.resistance - l.heatBackward * in;
+        if (in > 0) r.heatIn += l.kappa * fromL * lostTo * in * in * dt / r.pressure;
+        else l.heatIn += r.kappa * fromR * lostTo * in * in * dt / l.pressure;
+        if (in > 0) enter(r, 0, in * dt, fromL * adiabatic(r.pressure / l.pressure, l.kappa));
+        if (out < 0) enter(l, 1, -out * dt, fromR * adiabatic(l.pressure / r.pressure, r.kappa));
     }
     leaving[last.backward] = endWave(m_ends[1], last, arriving[last.forward], &flowIn[1], &face[1]);
     take(m_ends[1], flowIn[1] * dt);
@@ -620,15 +663,22 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
     for (int i = 0; i < 2; ++i) {
         const double in = flowIn[i] * dt;
         SectionState &s = (i == 0) ? first : last;
-        const double p = m_ambientPressure + face[i];
+        const double p = std::max(m_ambientPressure + face[i], MinPressure);
+        // u = m' R T / (p M A), and u^2 / (2 cp) = speed T^2.
+        const double perKelvin = flowIn[i] * R / (p * M * s.area);
+        const double speed = s.kappa * M / (2 * R) * perKelvin * perKelvin;
         if (in > 0) {
-            const double T = (m_ends[i].end.type == End::Type::Open) ? m_ambientTemperature : m_ends[i].end.temperature;
-            s.massIn += in;
-            s.heatIn += in * T * (1 + s.kappa * (s.pressure - p) / p);
+            // What it takes to get to its speed there cools it: its enthalpy and 1/2 u^2 make up what it had at rest.
+            // Counted as warm as at rest, the air drawn into a runner at 65 kPa was 12 % too hot when the
+            // pressure came back, and an F20C at 7500 rpm got 9 % less of it.
+            const double rest = (m_ends[i].end.type == End::Type::Open) ? m_ambientTemperature : m_ends[i].end.temperature;
+            const double T = 2 * rest / (1 + std::sqrt(1 + 4 * speed * rest));
+            enter(s, i, in, T * adiabatic(s.pressure / p, s.kappa));
             m_leftEnergy[i] -= in * m_ends[i].end.enthalpyPerMol / M;
         }
         else {
-            const double T = s.stepTemperature * (1 + s.kappa * (p - s.pressure) / s.pressure);
+            const double moving = leave(s, i, -in) * adiabatic(p / s.pressure, s.kappa);
+            const double T = moving * (1 + speed * moving);
             m_leftEnergy[i] -= in * (GasSystem::internalEnergyPerMol(T) + R * T) / M;
         }
         m_leftMass[i] -= in;
@@ -665,6 +715,7 @@ void WaveguidePipe::settle(double dt, int steps) {
         const double ratio = ratioOf(mean, m_ambientPressure) / ratioOf(before, m_ambientPressure);
         s.temperature = std::clamp(s.temperature * ratio * ratio, MinTemperature, MaxTemperature);
         s.c *= ratio;
+        for (SectionState::Slug &slug : s.slugs) slug.heat *= ratio * ratio;
         bank.m_glided[s.forward] = bank.m_glided[s.backward] = 0;
         const double in = s.flowIn / steps, out = s.flowOut / steps;
         s.flowIn = s.flowOut = 0;
@@ -675,7 +726,7 @@ void WaveguidePipe::settle(double dt, int steps) {
         // the gas that flowed in has been brought to it the same way.
         const double density = std::max(s.pressure, 1000.0) * M / (R * s.temperature);
         const double mass = density * s.area * s.length;
-        if (s.massIn > 0) s.temperature += (s.heatIn - s.massIn * s.temperature) / std::max(mass, s.massIn);
+        s.temperature += (s.heatIn - s.massIn * s.temperature) / std::max(mass, s.massIn);
         s.massIn = s.heatIn = 0;
 
         // The walls: turbulent friction's heat (Colburn), with a floor for still gas.
@@ -695,9 +746,18 @@ void WaveguidePipe::settle(double dt, int steps) {
             // A step of the gas towards the wall, never past it.
             const double share = inside * s.length * interval / (mass * cp);
             s.temperature += (s.wall - T) * share / (1 + share);
+            for (SectionState::Slug &slug : s.slugs) {
+                slug.heat += (s.wall * slug.mass - slug.heat) * share / (1 + share);
+            }
             s.wall += follow * ((inside * T + outside * m_ambientTemperature) / (inside + outside) - s.wall);
         }
         s.temperature = std::clamp(s.temperature, MinTemperature, MaxTemperature);
+        s.slugRoom = SlugShare * mass;
+        double slugMass = 0, slugHeat = 0;
+        for (const SectionState::Slug &slug : s.slugs) slugMass += slug.mass, slugHeat += slug.heat;
+        s.restTemperature = (slugMass < 0.9 * mass)
+            ? std::clamp((s.temperature * mass - slugHeat) / (mass - slugMass), MinTemperature, MaxTemperature)
+            : s.temperature;
         s.fibre += follow * (s.temperature - s.fibre);
 
         // Gas that warms in its section presses harder, and keeps its mass: the waves rise with c^2 (which
@@ -765,6 +825,12 @@ void WaveguidePipe::settle(double dt, int steps) {
         const double walls = friction(l, densityL) + friction(r, densityR);
         l.lossForward = walls + jump(l.area, r.area, densityL);
         l.lossBackward = walls + jump(r.area, l.area, densityR);
+        const auto jet = [](double from, double to, double density) {
+            const double ratio = from / to;
+            return (ratio < 1) ? (1 - ratio) * (1 - ratio) / (2 * density * from * from) : 0.0;
+        };
+        l.heatForward = walls + jet(l.area, r.area, densityL);
+        l.heatBackward = walls + jet(r.area, l.area, densityR);
         // The part of that which is the speed behind a narrowing, 1/2 rho u^2 there. Where it widens the gas grows
         // denser, and counting that gave back more pressure than there was from Mach 0.4 on.
         l.speedForward = (r.area < l.area) ? 1 / (2 * densityL * r.area * r.area) : 0;

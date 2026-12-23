@@ -154,6 +154,12 @@ class WaveguidePipe {
             // and its end (kg/s), and the gas that flowed in (kg) and that times its temperature, brought to
             // the section's mean pressure.
             double flowIn = 0, flowOut = 0, massIn = 0, heatIn = 0;
+            // The gas that came in last through its start and its end (kg, and that times its temperature at the
+            // section's mean pressure), which leaves first when the flow turns round; and the temperature of the
+            // rest of its gas. The section's own temperature is the mean of all three.
+            struct Slug { double mass = 0, heat = 0; };
+            Slug slugs[2];
+            double slugRoom = 0, restTemperature = 298.15;
             // The gas in it (kg), counted from what has crossed its faces since it was laid out: its waves are led
             // to it, so that over time a pipe gives what it took and no more.
             double gas = 0;
@@ -166,6 +172,8 @@ class WaveguidePipe {
             // piece, and at a change of width Bernoulli's, less the jet's loss into a wider side (Borda-Carnot):
             // below 0 where slowing down gives back more pressure than the walls take.
             double lossForward = 0, lossBackward = 0;
+            // And what of it warms the gas: the friction and the jet's loss, not the change of speed.
+            double heatForward = 0, heatBackward = 0;
             // The part of it that goes with the density behind a narrowing.
             double speedForward = 0, speedBackward = 0;
             // And what grows with the flow itself (Pa per kg/s): a honeycomb's laminar friction, over half of
@@ -219,6 +227,10 @@ class WaveguidePipe {
         float endWave(EndState &e, const SectionState &s, float arriving, double *flowIn, double *face) const;
         // The pressure of an end's volume after what the ends worked out before it in this step took from it.
         double volumePressure(const EndState &e) const;
+        // Gas flowing into a section through its start (0) or end (1), T its temperature at the section's mean
+        // pressure; and gas flowing out there: its temperature.
+        static void enter(SectionState &s, int side, double mass, double T);
+        static double leave(SectionState &s, int side, double mass);
         // Counts what an end took from its volume in this step (kg).
         void take(const EndState &e, double mass);
         // The face's pressure at a restriction into a volume, solved with the wave arriving.

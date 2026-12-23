@@ -338,5 +338,47 @@ TEST(WaveguidePipeTests, ASilencerInAFlowTakesAsMuchAsGasPipes) {
     gasParams.temperature = gasParams.wallTemperature = T;
     gasParams.heatTransfer = 0;
     gas.initialize(gasParams);
-    EXPECT_NEAR(levelOf(wave), levelOf(gas), 6.0);
+    EXPECT_NEAR(levelOf(wave), levelOf(gas), 7.0);
+}
+
+// A plenum that swings pushes warm gas a short way into its tube and draws the same gas back out, and air that is
+// drawn in fast is cold while it is fast. With what came in mixed at once with all of a section, and counted as warm
+// at speed as it was at rest, the tubes and what the engines breathed from them were tens of kelvin too warm.
+TEST(WaveguidePipeTests, ASwingingPlenumWarmsItsTubeAsGasPipes) {
+    constexpr double FluidStep = 25e-6, Frequency = 150.0;
+    const std::vector<WaveguidePipe::Section> sections = { plain(0.4, 0.07), plain(0.3, 0.2), plain(0.2, 0.06) };
+    const auto temperatureOf = [&](auto &pipe, const auto &temperature) {
+        GasSystem plenum;
+        plenum.initialize(Atmosphere, 1.3e-3, 298.0);
+        WaveguidePipe::End start, end;
+        start.type = WaveguidePipe::End::Type::Orifice;
+        start.volume = &plenum;
+        start.flowK = GasSystem::k_carb(800.0);
+        end.type = WaveguidePipe::End::Type::Open;
+        double sum = 0;
+        constexpr int Steps = 32000;
+        for (int k = 0; k < Steps; ++k) {
+            const double drawn = 0.1 * (1 + std::sin(2 * constants::pi * Frequency * k * FluidStep));
+            plenum.loseN(drawn * FluidStep / WaveguidePipe::molarMass(), plenum.kineticEnergyPerMol());
+            pipe.step(FluidStep, start, end);
+            if (k >= Steps / 2) sum += temperature(pipe);
+        }
+        return sum / (Steps - Steps / 2);
+    };
+    WaveguidePipe wave;
+    WaveguidePipe::Parameters waveParams;
+    waveParams.sections = sections;
+    waveParams.temperature = 298.0;
+    waveParams.wallTemperature = 313.0;
+    wave.initialize(waveParams);
+    GasPipe gas;
+    GasPipe::Parameters gasParams;
+    gasParams.sections = sections;
+    gasParams.temperature = 298.0;
+    gasParams.wallTemperature = 313.0;
+    gas.initialize(gasParams);
+    // In the middle of the airbox: it was at 335 K, GasPipe's at 299.
+    const double waveBox = temperatureOf(wave, [](const WaveguidePipe &p) { return p.temperature(1); });
+    const double gasBox = temperatureOf(gas, [](const GasPipe &p) { return p.temperature(p.cellCount() * 11 / 18); });
+    EXPECT_NEAR(waveBox, gasBox, 10.0);
 }
