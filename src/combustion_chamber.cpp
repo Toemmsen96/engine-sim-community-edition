@@ -138,6 +138,7 @@ void CombustionChamber::initializePipes() {
         params.sections = { runner };
         params.temperature = units::celcius(25.0);
         params.wallTemperature = units::celcius(60.0);
+        params.followsHotGas = true;
         m_runnerWave.initialize(params);
     }
     else if (m_pipedRunner) {

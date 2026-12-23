@@ -341,10 +341,11 @@ TEST(WaveguidePipeTests, ASilencerInAFlowTakesAsMuchAsGasPipes) {
 }
 
 // An exhaust that draws in cold air between its pulses has to push it out with the next one, three times as dense as its
-// gas. Mixed into the sections' gas instead, the air made harmonics of its own.
+// gas. Mixed into the sections' gas instead, the air made harmonics of its own; and with the waves' means turned as the
+// air came in, they passed it in a third of their time.
 TEST(WaveguidePipeTests, AirDrawnIntoAnExhaustSoundsAsInGasPipes) {
-    constexpr double Frequency = 50.0, T = 1000.0, FluidStep = 12.5e-6;
-    constexpr int Harmonics = 8, Period = 1600;
+    constexpr double Frequency = 100.0, T = 1000.0, FluidStep = 12.5e-6;
+    constexpr int Harmonics = 12, Period = 800;
     const auto levels = [&](auto &pipe) {
         GasSystem tank;
         WaveguidePipe::End start, end;
@@ -354,7 +355,7 @@ TEST(WaveguidePipeTests, AirDrawnIntoAnExhaustSoundsAsInGasPipes) {
         std::vector<double> flow;
         for (int k = 0; k < 20 * Period; ++k) {
             const double phase = 2 * constants::pi * Frequency * k * FluidStep;
-            tank.initialize(Atmosphere + 2500.0 * (std::sin(phase) + 0.5 * std::sin(2 * phase)), 1000.0, T);
+            tank.initialize(Atmosphere + 30000.0 * (0.2 + std::sin(phase) + 0.5 * std::sin(2 * phase)), 1000.0, T);
             pipe.step(FluidStep, start, end);
             if (k >= 16 * Period) flow.push_back(pipe.endDisplaced());
         }
@@ -394,9 +395,9 @@ TEST(WaveguidePipeTests, AirDrawnIntoAnExhaustSoundsAsInGasPipes) {
     }
     EXPECT_NEAR(with[0], right[0], 2.5);
     EXPECT_NEAR(with[1], right[1], 2.5);
-    // 6.5 dB, and 16 without following it, the seventh 39 dB too loud.
-    EXPECT_LT(off, 8.0);
-    EXPECT_GT(offWithout, 12.0);
+    // 3.8 dB, 5.7 with the means turned as the waves, and 8.8 without following it.
+    EXPECT_LT(off, 4.7);
+    EXPECT_GT(offWithout, 7.0);
 }
 
 // A plenum that swings pushes warm gas a short way into its tube and draws the same gas back out, and air that is
@@ -588,11 +589,136 @@ TEST(WaveguidePipeTests, StrongPulsesThroughANarrowPipeStayWithinTheSpeedOfSound
     }
 }
 
+// A strong suction and then as much pressure: the crest travels at twice the trough's speed and catches up with it, and
+// the shock between them goes as fast as the mean of the two. Held to the trough's speed, it came 0.9 ms late.
+TEST(WaveguidePipeTests, AShockBehindASuctionArrivesAsInGasPipes) {
+    constexpr double T = 1229.0, FluidStep = 12.5e-6;
+    const auto arrivalOf = [&](auto pipe) {
+        using Pipe = decltype(pipe);
+        typename Pipe::Parameters params;
+        params.sections = { plain(1.67, 0.057) };
+        params.temperature = params.wallTemperature = params.ambientTemperature = T;
+        params.heatTransfer = 0;
+        pipe.initialize(params);
+        GasSystem tank;
+        typename Pipe::End start, end;
+        start.type = Pipe::End::Type::Volume;
+        start.volume = &tank;
+        end.type = Pipe::End::Type::Open;
+        // When the flow at the open end turns outwards.
+        for (int k = 0; k < 1000; ++k) {
+            const double t = (k * FluidStep - 0.001) / 0.004;
+            const double swing = (t > 0 && t < 1) ? std::sin(2 * constants::pi * t) : 0.0;
+            tank.initialize(Atmosphere * (1 - 0.4 * swing), 1000.0, T);
+            pipe.step(FluidStep, start, end);
+            if (k * FluidStep > 0.004 && pipe.endDisplaced() > 0) return 1000 * k * FluidStep;
+        }
+        return 0.0;
+    };
+    const double expected = arrivalOf(GasPipe());
+    EXPECT_GT(expected, 5.0);
+    EXPECT_NEAR(arrivalOf(WaveguidePipe()), expected, 0.15);
+}
+
+// While both valves are open, burnt gas blows back into the runner. It is a quarter as dense as the charge there, takes four
+// times the room and pushes that much of it back into the plenum; then the piston draws it out again first. A waveguide
+// that counted it as dense as the charge pushed far less out, and gave the cylinder a third too much gas (a sixth with it).
+TEST(WaveguidePipeTests, HotGasBlownBackPushesTheChargeOut) {
+    constexpr double FluidStep = 12.5e-6, Cycle = 0.017;
+    struct Result { double pushed = 0, net = 0; };
+    const auto run = [&](auto pipe, bool follows) {
+        using Pipe = decltype(pipe);
+        typename Pipe::Parameters params;
+        params.sections = { plain(0.29, 0.0508) };
+        params.temperature = 300.0;
+        params.wallTemperature = 313.0;
+        if constexpr (std::is_same_v<Pipe, WaveguidePipe>) params.followsHotGas = follows;
+        pipe.initialize(params);
+        GasSystem plenum, cylinder;
+        plenum.initialize(0.97 * Atmosphere, 1000.0, 300.0);
+        typename Pipe::End start, end;
+        start.type = Pipe::End::Type::Volume;
+        start.volume = &plenum;
+        end.type = Pipe::End::Type::Orifice;
+        end.volume = &cylinder;
+        Result result;
+        const int cycle = static_cast<int>(std::lround(Cycle / FluidStep));
+        for (int k = 0; k < 4 * cycle; ++k) {
+            const double t = (k % cycle) * FluidStep - 0.001;
+            const double lift = (t > 0 && t < 0.0065) ? std::sin(constants::pi * t / 0.0065) : 0.0;
+            // 1100 K at up to 1.2 bar for 1.2 ms, then down to 0.6 bar as the piston goes.
+            const double stroke = std::clamp((t - 0.0012) / 0.0036, 0.0, 1.0);
+            const double pressure = 1 + 0.2 * std::sin(constants::pi * std::clamp(t / 0.0012, 0.0, 1.0))
+                - 0.4 * std::sin(constants::pi * stroke) + 0.25 * stroke * stroke;
+            cylinder.initialize(pressure * Atmosphere, 1000.0, 1100 - 620 * std::min(2 * stroke, 1.0));
+            end.flowK = 0.9 * lift * plain(1, 0.0508).area / std::sqrt(GasPipe::molarMass());
+            pipe.step(FluidStep, start, end);
+            if (k < 3 * cycle) continue;
+            result.net += pipe.endMass();
+            result.pushed = std::max(result.pushed, pipe.startMass() / FluidStep);
+        }
+        return result;
+    };
+    const Result expected = run(GasPipe(), false), followed = run(WaveguidePipe(), true), plainly = run(WaveguidePipe(), false);
+    EXPECT_NEAR(followed.pushed / expected.pushed, 1.0, 0.05);
+    EXPECT_LT(plainly.pushed, 0.75 * expected.pushed);
+    EXPECT_NEAR(followed.net / expected.net, 1.0, 0.2);
+    EXPECT_GT(plainly.net, 1.25 * expected.net);
+}
+
+// With the throttle shut, a runner holds a sixth of its usual gas, and what blows back into it is as much again. What the
+// waves gave back for the room it had taken was more than the runner held, and an F136 blew up at 8500 rpm.
+TEST(WaveguidePipeTests, HotGasBlownBackAtAShutThrottleKeepsTheRunnerFilled) {
+    constexpr double FluidStep = 12.5e-6, Cycle = 0.014;
+    struct Result { double net = 0, least = 1e9, most = 0; };
+    const auto run = [&](auto pipe) {
+        using Pipe = decltype(pipe);
+        typename Pipe::Parameters params;
+        params.sections = { plain(0.35, 0.063) };
+        params.pressure = 0.15 * Atmosphere;
+        params.temperature = 400.0;
+        params.wallTemperature = 330.0;
+        if constexpr (std::is_same_v<Pipe, WaveguidePipe>) params.followsHotGas = true;
+        pipe.initialize(params);
+        GasSystem plenum, cylinder;
+        plenum.initialize(0.15 * Atmosphere, 1000.0, 450.0);
+        typename Pipe::End start, end;
+        start.type = Pipe::End::Type::Volume;
+        start.volume = &plenum;
+        end.type = Pipe::End::Type::Orifice;
+        end.volume = &cylinder;
+        Result result;
+        const int cycle = static_cast<int>(std::lround(Cycle / FluidStep));
+        for (int k = 0; k < 12 * cycle; ++k) {
+            const double t = (k % cycle) * FluidStep - 0.001;
+            const double lift = (t > 0 && t < 0.0055) ? std::sin(constants::pi * t / 0.0055) : 0.0;
+            // From 1.2 bar and 1200 K down to 0.1 bar.
+            const double stroke = std::clamp(t / 0.002, 0.0, 1.0);
+            cylinder.initialize((1.2 - 1.1 * stroke) * Atmosphere, 1000.0, 1200 - 600 * stroke);
+            end.flowK = 0.7 * lift * plain(1, 0.063).area / std::sqrt(GasPipe::molarMass());
+            pipe.step(FluidStep, start, end);
+            if (k < 6 * cycle) continue;
+            result.net += pipe.endMass() / 6;
+            double p = 0;
+            if constexpr (std::is_same_v<Pipe, WaveguidePipe>) p = pipe.pressureAt(0);
+            else p = pipe.pressure(pipe.cellCount() / 2);
+            result.least = std::min(result.least, p);
+            result.most = std::max(result.most, p);
+        }
+        return result;
+    };
+    const Result expected = run(GasPipe()), found = run(WaveguidePipe());
+    EXPECT_NEAR(found.net, expected.net, 6e-5);
+    EXPECT_GT(found.least, 0.05 * Atmosphere);
+    EXPECT_LT(found.most, 0.5 * Atmosphere);
+}
+
 // Behind a restriction with many bars before it, all that the choked nozzle lets through goes through the pipe, whatever
-// is in it. A waveguide's flow stuck where its open end first reached the speed of sound, at 0.4 of that with 14 bar.
+// is in it. A waveguide's flow stuck where its open end first reached the speed of sound, at 0.4 of that with 14 bar;
+// and where it ends in a volume, the gas that leaves it at the speed of sound counted only as dense as the volume's.
 TEST(WaveguidePipeTests, AChokedRestrictionSetsTheFlow) {
     constexpr double T = 900.0, FluidStep = 12.5e-6;
-    const auto flowOf = [&](auto pipe, double pressure, bool isPacked) {
+    const auto flowOf = [&](auto pipe, double pressure, bool isPacked, bool isOpen) {
         using Pipe = decltype(pipe);
         GasPipe::Section section = plain(0.45, 0.05);
         if (isPacked) {
@@ -611,7 +737,10 @@ TEST(WaveguidePipeTests, AChokedRestrictionSetsTheFlow) {
         start.type = Pipe::End::Type::Orifice;
         start.volume = &tank;
         start.flowK = 0.4 * section.area / std::sqrt(GasPipe::molarMass());
-        end.type = Pipe::End::Type::Open;
+        GasSystem collector;
+        collector.initialize(Atmosphere, 1000.0, T);
+        end.type = isOpen ? Pipe::End::Type::Open : Pipe::End::Type::Volume;
+        end.volume = &collector;
         constexpr int Steps = 12000;
         double gas = 0;
         for (int k = 0; k < Steps; ++k) {
@@ -625,8 +754,12 @@ TEST(WaveguidePipeTests, AChokedRestrictionSetsTheFlow) {
     };
     for (const double pressure : { 5e5, 9e5, 15e5 }) {
         for (const bool isPacked : { false, true }) {
-            EXPECT_NEAR(flowOf(WaveguidePipe(), pressure, isPacked), 1.0, 0.03) << pressure << " Pa, packed: " << isPacked;
-            EXPECT_NEAR(flowOf(GasPipe(), pressure, isPacked), 1.0, 0.03) << pressure << " Pa, GasPipe, packed: " << isPacked;
+            for (const bool isOpen : { false, true }) {
+                EXPECT_NEAR(flowOf(WaveguidePipe(), pressure, isPacked, isOpen), 1.0, 0.03)
+                    << pressure << " Pa, packed: " << isPacked << ", open: " << isOpen;
+                EXPECT_NEAR(flowOf(GasPipe(), pressure, isPacked, isOpen), 1.0, 0.03)
+                    << pressure << " Pa, GasPipe, packed: " << isPacked << ", open: " << isOpen;
+            }
         }
     }
 }

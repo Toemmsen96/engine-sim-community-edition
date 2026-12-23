@@ -68,6 +68,10 @@ class WaveguidePipe {
             // 4 kHz, much as with those. In exhausts it hardly matters to the sound, but strong pulses blow more of
             // them up with less.
             double jumpLoss = 1.0;
+            // Whether gas far hotter than the pipe's own is blown back into it: an intake runner's, from a cylinder whose
+            // valves are both open. Three to four times as thin as the charge, it pushes as much more of it out, and
+            // leaves again first and as easily.
+            bool followsHotGas = false;
             // Whether the outside air that its open end draws in between the pulses is followed: an exhaust's. It is
             // three times as dense as the gas, and the next pulse has to push it out first. Mixed into the sections'
             // gas instead, exhausts were up to 13 dB off at 500 Hz to 1 kHz at 2500 rpm.
@@ -153,10 +157,10 @@ class WaveguidePipe {
             double perimeter = 0, diameter = 0;
             // The gas's temperature, the wall's, and the mean of the mass flow through it (kg/s, towards the
             // end), which carries the sound with it and the heat to the walls.
-            double temperature = 298.15, wall = 298.15, meanFlow = 0;
-            // The temperature of its packing's fibres, and of the gas in it: the gas's, as slowly as the walls
-            // follow it (as GasPipe has it).
-            double fibre = 298.15;
+            double temperature = 298.15, wall = 298.15;
+            // The temperature of its packing's fibres, and of the gas in it, and what they and the walls follow: how
+            // much heat the gas gives (W/(m K)), and that times its temperature (as GasPipe has it).
+            double fibre = 298.15, insideHeat = 0, insideHeatTemperature = 0;
             // The speed of sound the delays follow, and the admittance A y / c (A over the speed of sound its gas
             // would have at the outside air's pressure, the invariants' reference).
             double c = 345, admittance = 0;
@@ -176,7 +180,23 @@ class WaveguidePipe {
             // The gas that came in last through its start and its end (kg, and that times its temperature at the
             // section's mean pressure), which leaves first when the flow turns round; and the temperature of the
             // rest of its gas. The section's own temperature is the mean of all three.
-            struct Slug { double mass = 0, heat = 0; };
+            // In layers, the last one outermost: what came in last leaves first. (A cylinder's burnt gas blown back into
+            // a runner lies behind the charge it pushed out at the end of the last intake stroke, twice as hot.)
+            struct Slug {
+                struct Layer { double mass = 0, heat = 0; };
+                static constexpr int MostLayers = 6;
+                Layer layers[MostLayers];
+                int count = 0;
+                void add(double mass, double T, double room);
+                // Takes the mass from the outermost ones, and gives the heat in it: `restT` past them.
+                double take(double mass, double restT);
+                // The mean temperature of the outermost gas of this mass.
+                double temperature(double mass, double restT) const;
+                void warm(double to, double share);
+                void scale(double by) { for (int i = 0; i < count; ++i) layers[i].heat *= by; }
+                double mass() const { double sum = 0; for (int i = 0; i < count; ++i) sum += layers[i].mass; return sum; }
+                double heat() const { double sum = 0; for (int i = 0; i < count; ++i) sum += layers[i].heat; return sum; }
+            };
             Slug slugs[2];
             double slugRoom = 0, restTemperature = 298.15;
             // The gas in it (kg), counted from what has crossed its faces since it was laid out: its waves are led
@@ -252,6 +272,11 @@ class WaveguidePipe {
             int turn = 0;
             // What it took from its volume in the last step (kg).
             double taken = 0;
+            // How much more room than the section's gas what flows takes, and how much of that the waves still hold (kg of
+            // the section's gas).
+            double hotness = 1, owed = 0;
+            // How much less room it takes at its speed and pressure at the face than at rest at the section's.
+            double cooling = 1;
             // Open: the reflection's low-pass.
             float lowPass = 0, lowPassCoefficient = 1;
         };
@@ -271,7 +296,7 @@ class WaveguidePipe {
         static double flowOf(double admittance, double a, double x, double pa);
         static double leavingWave(double admittance, double a, double q, double x, double pa);
         // The face's pressure at a restriction into a volume, solved with the wave arriving.
-        double orifice(EndState &e, const SectionState &s, double k, float arriving) const;
+        double orifice(EndState &e, const SectionState &s, double k, float arriving, double *hotness) const;
         // One step's scattering of the waves arriving into those leaving, once what glides between two settlings has
         // gone on by the step: at the ends, each in its turn at its volume (false while it isn't its turn yet: call it
         // again), and at every junction between, before that or after it. Then what crossed the ends is counted.
@@ -305,6 +330,9 @@ class WaveguidePipe {
         std::vector<LinerState> m_liners;
         bool m_linersSettled = false;
         EndState m_ends[2];
+        // The most a part of a wave may arrive later than its time, in steps.
+        float mostLate() const;
+        bool m_followsHotGas = false;
         double m_ambientPressure = 101325.0, m_ambientTemperature = 298.15;
         double m_jumpLoss = 1;
         double m_initialPressure = 101325.0;
@@ -372,7 +400,7 @@ class WaveguideBank {
         // next settle: a step every few samples would buzz at their rate.
         void raise(int line, float by);
         // What it raises at once, with what arrives in this step.
-        void raiseNow(int line, float by);
+        void raiseNow(int line, float by, float byMean);
 
         std::vector<WaveguidePipe *> m_pipes;
         double m_dt = 0;
@@ -388,6 +416,12 @@ class WaveguideBank {
         // time, so that a wave steepens by its own pressure. As a time warp of each sample by its own
         // pressure, it brings every pulse's gas whole, however its front steepens.
         std::vector<float> m_travel;
+        // How much the wave changes at each sample, half of it to each side (Pa).
+        std::vector<float> m_changes;
+        // The samples written last that go as one shock: how many before the last, the sum of their changes, and of
+        // those times when each would have the last arrive; and when the last itself would arrive.
+        struct Front { float weight = 0, sum = 0, wanted = 0; int length = 0; };
+        std::vector<Front> m_front;
         // Per line: its delay in steps now and the one it glides to; how many steps a pascal of the wave's
         // moving part brings it sooner, the number it glides to and by how much each step (a jump at every
         // settling would buzz at its rate); and the arriving wave's slow mean, which the moving part is taken
@@ -431,7 +465,7 @@ class WaveguideBank {
         double m_levelRate = 1;
         // How far the smoothed values move towards their target each step, or each time the temperatures are
         // worked out: the mean flow and the speed of sound.
-        double m_flowRate = 1, m_speedRate = 1;
+        double m_speedRate = 1;
 
         int m_threadsAllowed = 1;
         // Whether the gas settles in this step.
