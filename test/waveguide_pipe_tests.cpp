@@ -291,3 +291,52 @@ TEST(WaveguidePipeTests, ASteadyFlowPassesAChangeOfWidthAsGasPipesDoes) {
         EXPECT_NEAR(byWave / byGas, 1.0, 0.05) << (widens ? "widens" : "narrows");
     }
 }
+
+// A silencer with a strong flow through it (about Mach 0.2) takes as much of a tone as GasPipe's: the gas that comes
+// back out of the packing has no speed along the pipe, and a wave that rides the flow loses less by that. Without
+// it, half a metre took 41 dB of 1 kHz instead of 29, and exhausts at full load were dull.
+TEST(WaveguidePipeTests, ASilencerInAFlowTakesAsMuchAsGasPipes) {
+    constexpr double Frequency = 1000.0, T = 600.0, FluidStep = 25e-6;
+    WaveguidePipe::Section packed = plain(0.4, 0.05);
+    packed.kind = GasPipe::Kind::Packed;
+    packed.packingArea = constants::pi * (0.14 * 0.14 - 0.05 * 0.05) / 4;
+    packed.packing = 0.5;
+    const std::vector<WaveguidePipe::Section> sections = { plain(0.5, 0.05), packed, plain(0.5, 0.05) };
+    const auto levelOf = [&](auto &pipe) {
+        GasSystem tank;
+        WaveguidePipe::End start, end;
+        start.type = WaveguidePipe::End::Type::Orifice;
+        start.volume = &tank;
+        start.flowK = 0.4 * packed.area / std::sqrt(WaveguidePipe::molarMass());
+        end.type = WaveguidePipe::End::Type::Open;
+        std::vector<double> flow;
+        constexpr int Steps = 10000, Kept = 4000;
+        for (int k = 0; k < Steps; ++k) {
+            const double t = k * FluidStep;
+            tank.initialize(
+                Atmosphere + 20000.0 + 200.0 * std::sin(2 * constants::pi * Frequency * t), 1000.0, T);
+            pipe.step(FluidStep, start, end);
+            if (k >= Steps - Kept) flow.push_back(pipe.endDisplaced() / FluidStep);
+        }
+        double re = 0, im = 0;
+        for (int k = 0; k < Kept; ++k) {
+            const double window = 1 - std::cos(2 * constants::pi * k / Kept);
+            re += window * flow[k] * std::cos(2 * constants::pi * Frequency * k * FluidStep);
+            im += window * flow[k] * std::sin(2 * constants::pi * Frequency * k * FluidStep);
+        }
+        return 10 * std::log10(re * re + im * im);
+    };
+    WaveguidePipe wave;
+    WaveguidePipe::Parameters waveParams;
+    waveParams.sections = sections;
+    waveParams.temperature = waveParams.wallTemperature = T;
+    waveParams.heatTransfer = 0;
+    wave.initialize(waveParams);
+    GasPipe gas;
+    GasPipe::Parameters gasParams;
+    gasParams.sections = sections;
+    gasParams.temperature = gasParams.wallTemperature = T;
+    gasParams.heatTransfer = 0;
+    gas.initialize(gasParams);
+    EXPECT_NEAR(levelOf(wave), levelOf(gas), 6.0);
+}

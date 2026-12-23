@@ -261,6 +261,11 @@ void WaveguidePipe::initialize(const Parameters &params) {
         LinerState liner;
         liner.length = linerLength[j];
         GasPipe::packingLayers(params.sections[linerFrom[j]], liner.resistance, liner.inertance, liner.volume);
+        // Packing gathered at junctions a distance d apart takes more of a wave than the same spread along the
+        // pipe, 5 dB more in half a metre at 1 kHz. Expanding what a piece of the spread one does, the holes'
+        // inertance less d^2 / (12 A) makes up for it; not all of it is there to take where d is long.
+        const double pipeArea = params.sections[linerFrom[j]].area;
+        liner.inertance[0] -= std::min(liner.length * liner.length / (12 * pipeArea), 0.6 * liner.inertance[0]);
         // The packing at the pressure of the gas, and at its temperature.
         for (int k = 0; k < GasPipe::PackingLayers; ++k) {
             liner.layers[k] = params.pressure * molarMass() / (R * params.temperature) * liner.volume[k];
@@ -522,16 +527,22 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
             const double into = liner.length * linerFlow(liner, pressureOf(p0, m_ambientPressure), dt);
             // Each wave gives to it for as long as it is beside it: the one that rides the flow passes sooner,
             // and the one against it later. Taking the same from both, silencers took far more of the strong
-            // pulses, which bring their flow with them, than GasPipe's (9 dB more at 500 Hz).
-            const double mach = std::clamp(5 * (static_cast<double>(a) - b) / (WaveExponent * m_ambientPressure * y), -0.5, 0.5);
+            // pulses, which bring their flow with them, than GasPipe's (9 dB more at 500 Hz). And gas goes in with
+            // its speed along the pipe, but comes back with none: what has to be set moving again pushes the wave
+            // that rides the flow less, by 1 - M, and the one against it more. From the balance of mass and
+            // momentum across the junction.
+            // No faster than Mach 0.3, where the junction's pressure changes by a fifth more than the liner's solve
+            // counts on. At Mach 0.5 it would be two thirds more, and silencers blew up.
+            const double mach = std::clamp(5 * (static_cast<double>(a) - b) / (WaveExponent * m_ambientPressure * y), -0.3, 0.3);
             const double drop = into / (y5 * (Yl + Yr));
             // And the walls' friction and the change of speed, as below, from the flow there is without them.
             const double y6 = y5 * y, sum = (1 / Yl + 1 / Yr) / y5, d = 2.0 * (static_cast<double>(a) - b);
             const double k = ((d >= 0) ? l.lossForward : l.lossBackward) / y6;
             const double q = 2 * d / (sum + std::sqrt(std::max(sum * sum + 4 * k * std::abs(d), 0.0)));
             const double lost = k * q * std::abs(q) / (Yl + Yr);
-            const double forward = p0 - b - drop / (1 + mach) - lost * Yl;
-            const double backward = p0 - a - drop / (1 - mach) + lost * Yr;
+            const double back = (into < 0) ? mach : 0.0;
+            const double forward = p0 - b - drop * (1 - back) / (1 + mach) - lost * Yl;
+            const double backward = p0 - a - drop * (1 + back) / (1 - mach) + lost * Yr;
             leaving[r.forward] = static_cast<float>(forward);
             leaving[l.backward] = static_cast<float>(backward);
             // Through the end of the one and the start of the other, towards the pipe's end: the same but for
