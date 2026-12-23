@@ -207,7 +207,9 @@ class GasPipe {
         static constexpr int Pad = 3;
         // Per face, the linear weight of each of TENO6's four stencils seen from the cell before it and from
         // the cell after it, 0 for a stencil that leaves the pipe or crosses a change of width.
-        std::vector<double> m_fromLeft[4], m_fromRight[4];
+        // The gas's viscosity (Pa s) when the walls last acted, for the flow through the packing.
+        std::vector<double> m_viscosity;
+        std::vector<float> m_fromLeft[4], m_fromRight[4];
         // What the smoothness of pressure and density is divided by: the squares of the outside air's.
         double m_pressureScale = 1, m_densityScale = 1;
         // The cells with packing, and the hydraulic diameter of every cell.

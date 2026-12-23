@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 
 namespace {
     // The fraction of a cell a wave may cross in one step. TENO6 with classic Runge-Kutta stays stable up
@@ -60,7 +62,7 @@ namespace {
     // How small a share of the largest of the four stencils' (1 + tau / beta)^6 leaves one out (Fu's 1e-7 is
     // of their sum, which is between one and four times the largest). Compared on the sixth roots, so that no
     // power is needed.
-    const double TenoCutoffRoot = std::pow(1e-7, 1.0 / 6);
+    constexpr float TenoCutoffRoot = 0.0681292069f;
 
     // The central interpolation carries a zigzag from cell to cell as it is, forever: what the packing's edges and
     // steep fronts leave of it built up into a hiss, half of all there is above 3 kHz in a tailpipe. So each side
@@ -68,32 +70,44 @@ namespace {
     // zigzag in some 10 cells' travel and takes a wave of 6 kHz another 0.3 dB over that tailpipe.
     constexpr double Damping = 0.1;
 
+    // 1 / x within an eighth, for x > 0, where only the size matters: a float's bits are about its logarithm.
+    inline float aboutInverse(float x) {
+        std::uint32_t bits;
+        std::memcpy(&bits, &x, sizeof(bits));
+        bits = 0x7ef311c7u - bits;
+        std::memcpy(&x, &bits, sizeof(bits));
+        return x;
+    }
+
     // The weights of the four stencils at a face, from their smoothness b and their linear weights d (0 where
     // a stencil leaves the pipe or crosses a change of width). Into w go the weights of the stencils' values
     // times 6 (the first three) and 12 (the fourth); into own, 1 if no stencil is left and the face takes
     // the cell's own value.
-    inline void teno(double b0, double b1, double b2, double b3, double d0, double d1, double d2, double d3,
-                     double &w0, double &w1, double &w2, double &w3, double &own) {
-        const double tau = std::abs(b3 - (b0 + b2 + 4 * b1) * (1.0 / 6));
-        constexpr double eps = 1e-40;
-        const double t0 = b0 + eps, t1 = b1 + eps, t2 = b2 + eps, t3 = b3 + eps;
+    inline void teno(float b0, float b1, float b2, float b3, float d0, float d1, float d2, float d3,
+                     float &w0, float &w1, float &w2, float &w3, float &own) {
+        // Against the largest of them, so that their product stays a number that a float can hold.
+        const float scaled = aboutInverse(std::max(std::max(b0, b1), std::max(b2, b3)) + 1e-24f);
+        const float tau = std::abs(b3 - (b0 + b2 + 4 * b1) * (1.0f / 6)) * scaled;
+        constexpr float eps = 1e-9f;
+        const float t0 = b0 * scaled + eps, t1 = b1 * scaled + eps, t2 = b2 * scaled + eps, t3 = b3 * scaled + eps;
         // Each 1 + tau / t, all times the product of the four t: no division.
-        const double p01 = t0 * t1, p23 = t2 * t3;
-        const double g0 = (t0 + tau) * t1 * p23, g1 = (t1 + tau) * t0 * p23;
-        const double g2 = (t2 + tau) * t3 * p01, g3 = (t3 + tau) * t2 * p01;
-        const double cut = TenoCutoffRoot * std::max(std::max(g0, g1), std::max(g2, g3));
-        const double k0 = g0 >= cut ? d0 : 0.0, k1 = g1 >= cut ? d1 : 0.0;
-        const double k2 = g2 >= cut ? d2 : 0.0, k3 = g3 >= cut ? d3 : 0.0;
-        const double sum = k0 + k1 + k2 + k3;
-        const double scale = 1 / (6 * (sum > 0 ? sum : 1.0));
+        const float p01 = t0 * t1, p23 = t2 * t3;
+        const float g0 = (t0 + tau) * t1 * p23, g1 = (t1 + tau) * t0 * p23;
+        const float g2 = (t2 + tau) * t3 * p01, g3 = (t3 + tau) * t2 * p01;
+        const float cut = TenoCutoffRoot * std::max(std::max(g0, g1), std::max(g2, g3));
+        const float k0 = g0 >= cut ? d0 : 0.0f, k1 = g1 >= cut ? d1 : 0.0f;
+        const float k2 = g2 >= cut ? d2 : 0.0f, k3 = g3 >= cut ? d3 : 0.0f;
+        const float sum = k0 + k1 + k2 + k3;
+        const float scale = 1 / (6 * (sum > 0 ? sum : 1.0f));
         w0 = k0 * scale;
         w1 = k1 * scale;
         w2 = k2 * scale;
-        w3 = 0.5 * k3 * scale;
-        own = sum > 0 ? 0.0 : 1.0;
+        w3 = 0.5f * k3 * scale;
+        own = sum > 0 ? 0.0f : 1.0f;
     }
 
     double square(double x) { return x * x; }
+    float square(float x) { return x * x; }
 }
 
 double GasPipe::molarMass() {
@@ -151,8 +165,9 @@ void GasPipe::initialize(const Parameters &params) {
         }
         return TenoWeight[k];
     };
-    for (auto &w : m_fromLeft) w.assign(n + 1, 0.0);
-    for (auto &w : m_fromRight) w.assign(n + 1, 0.0);
+    // With room for the vectors that reach past the last face.
+    for (auto &w : m_fromLeft) w.assign(n + 16, 0.0f);
+    for (auto &w : m_fromRight) w.assign(n + 16, 0.0f);
     const double ambientDensity = m_ambientPressure * molarMass() / (constants::R * m_ambientTemperature);
     m_pressureScale = 1 / square(m_ambientPressure);
     m_densityScale = 1 / square(ambientDensity);
@@ -180,6 +195,7 @@ void GasPipe::initialize(const Parameters &params) {
     m_packingMass.assign(n * PackingLayers, 0.0);
     m_packingFlow.assign(n * PackingLayers, 0.0);
     m_insideHeat.assign(n, 0.0);
+    m_viscosity.assign(n, viscosity(params.temperature));
     m_insideHeatTemperature.assign(n, 0.0);
     for (int i = 0; i < n; ++i) {
         // As if the gas inside gave three times what the air outside takes, at the walls' first temperature.
@@ -559,179 +575,213 @@ void GasPipe::blockStage(int k, int a, int b) {
     constexpr double weight[4] = { 1.0 / 6, 1.0 / 3, 1.0 / 3, 1.0 / 6 };
     // The first stage starts from the state, then the two buffers take turns; the last writes the state.
     const int from = k == 0 ? -1 : k == 2 ? 1 : 0;
-    const double *__restrict mass = from < 0 ? m_mass.data() : m_stageMass[from].data();
-    const double *__restrict mom = from < 0 ? m_momentum.data() : m_stageMomentum[from].data();
-    const double *__restrict en = from < 0 ? m_energy.data() : m_stageEnergy[from].data();
-    const double *__restrict inv = m_inverseArea.data();
+    const double *mass = from < 0 ? m_mass.data() : m_stageMass[from].data();
+    const double *mom = from < 0 ? m_momentum.data() : m_stageMomentum[from].data();
+    const double *en = from < 0 ? m_energy.data() : m_stageEnergy[from].data();
 
-    // Per cell from a - Pad to b + Pad - 1, indexed by cell.
-    constexpr int Cells = Block + 2 * Pad;
-    alignas(64) double rhoAt[Cells], uAt[Cells], pAt[Cells], csAt[Cells];
-    double *__restrict rho = rhoAt + Pad - a, *__restrict u = uAt + Pad - a, *__restrict p = pAt + Pad - a;
-    double *__restrict cs = csAt + Pad - a;
-
-    // The gas in each cell. The temperature from the internal energy per mole, cv = R (A + B T).
+    // Every loop goes on to a whole number of vectors, and what it works out past the block is dropped: the cells
+    // left over, one by one, took as long as all the others.
+    constexpr int Lanes = 8;
+    const auto whole = [](int from, int count) { return from + (count + Lanes - 1) / Lanes * Lanes; };
+    // Per cell from a - Pad, indexed by cell.
+    constexpr int Cells = (Block + 2 * Pad + 2 * Lanes - 1) / Lanes * Lanes;
+    static_assert(Cells >= Block + 2 * Pad + Lanes - 1);
+    // The block's own copy of the gas, and beyond the ends copies of the end cells: the stencils that reach there
+    // count for nothing, but what they read must be a number.
+    alignas(64) double massAt[Cells], momentumAt[Cells], energyAt[Cells], inverseAt[Cells];
     const int lo = std::max(a - Pad, 0), hi = std::min(b + Pad, n);
-    for (int i = lo; i < hi; ++i) {
-        const double perMass = 1 / mass[i];
-        const double r = mass[i] * inv[i];
-        const double v = mom[i] * perMass;
-        const double e = std::max((en[i] * perMass - 0.5 * v * v) * M / R, 0.0);
-        // The root of e = T (A + B T / 2). Of the two ways to write it, this one needs no division: what it
-        // loses to the difference is a digit of sixteen.
-        const double T = std::max((std::sqrt(A * A + 2 * B * e) - A) * (1 / B), MinTemperature);
-        const double gamma = 1 + 1 / (A + B * T);
-        rho[i] = r;
-        u[i] = v;
-        p[i] = r * R * T / M;
-        cs[i] = std::sqrt(gamma * R * T / M);
+    const auto copy = [&](const double *all, double *here) {
+        std::fill(here, here + (lo - (a - Pad)), all[0]);
+        std::copy(all + lo, all + hi, here + (lo - (a - Pad)));
+        std::fill(here + (hi - (a - Pad)), here + Cells, all[hi - 1]);
+    };
+    copy(mass, massAt), copy(mom, momentumAt), copy(en, energyAt), copy(m_inverseArea.data(), inverseAt);
+
+    // The pressures as they differ from the outside air's: so the stencils and the fluxes lose nothing that can be
+    // heard in single precision, which does twice as many cells at once. The state and what is added to it stay
+    // in double precision, and every flux is one number for both of its cells: no gas is lost.
+    const double pa = m_ambientPressure;
+    const float ambient = static_cast<float>(pa);
+    constexpr float cvA = static_cast<float>(A), cvB = static_cast<float>(B), halfB = static_cast<float>(0.5 * B);
+    const float perKelvin = static_cast<float>(M / R);
+    alignas(64) float rhoAt[Cells], uAt[Cells], pAt[Cells], csAt[Cells];
+    float *__restrict rho = rhoAt + Pad - a, *__restrict u = uAt + Pad - a, *__restrict p = pAt + Pad - a;
+    float *__restrict cs = csAt + Pad - a;
+
+    // The gas in each cell. Its internal energy per volume is p (A + B T / 2), T = p M / (rho R): a quadratic in the
+    // pressure, solved for its difference from the outside air's without subtracting anything large, but for the
+    // energy itself, in double precision.
+    const double curved = B * M / (2 * R);
+#pragma clang loop vectorize_width(8) interleave_count(1)
+    for (int c = 0; c < Cells; ++c) {
+        const double r = massAt[c] * inverseAt[c], perDensity = 1 / r;
+        const double v = momentumAt[c] * inverseAt[c] * perDensity;
+        const double above = energyAt[c] * inverseAt[c] - 0.5 * r * v * v - A * pa - curved * pa * pa * perDensity;
+        const float excess = static_cast<float>(above), per = static_cast<float>(perDensity);
+        const float k = static_cast<float>(curved) * per, half = cvA + 2 * k * ambient;
+        const float d = 2 * excess / (half + std::sqrt(std::max(half * half + 4 * k * excess, 0.0f)));
+        const float T = (ambient + d) * perKelvin * per;
+        const bool cold = !(T >= static_cast<float>(MinTemperature));
+        const float warm = cold ? static_cast<float>(MinTemperature) : T;
+        const float P = cold ? static_cast<float>(MinTemperature) / (perKelvin * per) : ambient + d;
+        rhoAt[c] = static_cast<float>(r);
+        uAt[c] = static_cast<float>(v);
+        pAt[c] = cold ? P - ambient : d;
+        csAt[c] = std::sqrt((1 + 1 / (cvA + cvB * warm)) * P * per);
     }
-    // Beyond the ends, copies of the end cells: the stencils that reach there count for nothing, but what
-    // they read must be a number.
-    for (int i = a - Pad; i < lo; ++i) rho[i] = rho[0], u[i] = u[0], p[i] = p[0];
-    for (int i = hi; i < b + Pad; ++i) rho[i] = rho[n - 1], u[i] = u[n - 1], p[i] = p[n - 1];
 
     // The smoothness of the stencils of one quantity around every cell, times `scale` (the inverse square of
     // the outside air's value), so that it is compared with the tiny constant of teno on the same footing for
     // either quantity. The faces around a cell share these.
-    alignas(64) double centralAt[Cells], leftwardAt[Cells], rightwardAt[Cells], forwardAt[Cells], backwardAt[Cells];
-    double *__restrict central = centralAt + Pad - a, *__restrict leftward = leftwardAt + Pad - a;
-    double *__restrict rightward = rightwardAt + Pad - a;
-    double *__restrict forward = forwardAt + Pad - a, *__restrict backward = backwardAt + Pad - a;
-    const auto smoothness = [&](const double *__restrict v, double scale) {
+    alignas(64) float centralAt[Cells], leftwardAt[Cells], rightwardAt[Cells], forwardAt[Cells], backwardAt[Cells];
+    float *__restrict central = centralAt + Pad - a, *__restrict leftward = leftwardAt + Pad - a;
+    float *__restrict rightward = rightwardAt + Pad - a;
+    float *__restrict forward = forwardAt + Pad - a, *__restrict backward = backwardAt + Pad - a;
+    const auto smoothness = [&](const float *__restrict v, float scale) {
         // Of the three cells around m: their smoothness seen from m, from the cell before it and from the
         // cell after it (Jiang and Shu), from the curvature k and the difference h across them.
-        for (int m = a - 2; m <= b + 1; ++m) {
-            const double k = v[m - 1] - 2 * v[m] + v[m + 1], h = v[m - 1] - v[m + 1];
-            const double curved = 13.0 / 12 * scale * k * k;
-            central[m] = curved + 0.25 * scale * h * h;
-            leftward[m] = curved + 0.25 * scale * square(2 * k + h);
-            rightward[m] = curved + 0.25 * scale * square(2 * k - h);
+#pragma clang loop vectorize_width(8) interleave_count(1)
+        for (int m = a - 2; m < whole(a - 2, b - a + 4); ++m) {
+            const float k = v[m - 1] - 2 * v[m] + v[m + 1], h = v[m - 1] - v[m + 1];
+            const float curved = 13.0f / 12 * scale * k * k;
+            central[m] = curved + 0.25f * scale * h * h;
+            leftward[m] = curved + 0.25f * scale * square(2 * k + h);
+            rightward[m] = curved + 0.25f * scale * square(2 * k - h);
         }
         // Of the four cells from m on, seen from m, and of the four up to m, seen from m.
-        const auto four = [](double c, double d, double e, double f) {
-            const double a = -11 * c + 18 * d - 9 * e + 2 * f, b = 2 * c - 5 * d + 4 * e - f, g = -c + 3 * d - 3 * e + f;
-            return (1.0 / 36) * a * a + 13.0 / 12 * b * b + 781.0 / 720 * g * g;
+        const auto four = [](float c, float d, float e, float f) {
+            const float a = -11 * c + 18 * d - 9 * e + 2 * f, b = 2 * c - 5 * d + 4 * e - f, g = -c + 3 * d - 3 * e + f;
+            return (1.0f / 36) * a * a + 13.0f / 12 * b * b + 781.0f / 720 * g * g;
         };
-        for (int m = a - 1; m < b; ++m) forward[m] = scale * four(v[m], v[m + 1], v[m + 2], v[m + 3]);
-        for (int m = a; m <= b; ++m) backward[m] = scale * four(v[m], v[m - 1], v[m - 2], v[m - 3]);
+#pragma clang loop vectorize_width(8) interleave_count(1)
+        for (int m = a - 1; m < whole(a - 1, b - a + 1); ++m) forward[m] = scale * four(v[m], v[m + 1], v[m + 2], v[m + 3]);
+#pragma clang loop vectorize_width(8) interleave_count(1)
+        for (int m = a; m < whole(a, b - a + 1); ++m) backward[m] = scale * four(v[m], v[m - 1], v[m - 2], v[m - 3]);
     };
 
     // The inner faces of the block: face j lies between cells j - 1 and j.
     const int ja = std::max(a, 1), jb = std::min(b, n - 1);
     // Per face from a to b, indexed by face: the weights of the stencils chosen from either side.
-    constexpr int Faces = Block + 1;
-    alignas(64) double leftWeightAt[5][Faces], rightWeightAt[5][Faces];
-    double *__restrict a0 = leftWeightAt[0] - a, *__restrict a1 = leftWeightAt[1] - a, *__restrict a2 = leftWeightAt[2] - a;
-    double *__restrict a3 = leftWeightAt[3] - a, *__restrict a4 = leftWeightAt[4] - a;
-    double *__restrict c0 = rightWeightAt[0] - a, *__restrict c1 = rightWeightAt[1] - a, *__restrict c2 = rightWeightAt[2] - a;
-    double *__restrict c3 = rightWeightAt[3] - a, *__restrict c4 = rightWeightAt[4] - a;
+    constexpr int Faces = Block + Lanes;
+    const int past = whole(a, b - a + 1);
+    alignas(64) float leftWeightAt[5][Faces], rightWeightAt[5][Faces];
+    float *__restrict a0 = leftWeightAt[0] - a, *__restrict a1 = leftWeightAt[1] - a, *__restrict a2 = leftWeightAt[2] - a;
+    float *__restrict a3 = leftWeightAt[3] - a, *__restrict a4 = leftWeightAt[4] - a;
+    float *__restrict c0 = rightWeightAt[0] - a, *__restrict c1 = rightWeightAt[1] - a, *__restrict c2 = rightWeightAt[2] - a;
+    float *__restrict c3 = rightWeightAt[3] - a, *__restrict c4 = rightWeightAt[4] - a;
     // Chooses the stencils of every inner face, from both sides, from the smoothness gathered. Each side in a
     // loop of its own: in one loop the compiler would carry the smoothness from one face to the next, which
     // keeps it from doing several faces at once.
     const auto chooseStencils = [&]() {
-        const double *__restrict l0 = m_fromLeft[0].data(), *__restrict l1 = m_fromLeft[1].data();
-        const double *__restrict l2 = m_fromLeft[2].data(), *__restrict l3 = m_fromLeft[3].data();
-        const double *__restrict r0 = m_fromRight[0].data(), *__restrict r1 = m_fromRight[1].data();
-        const double *__restrict r2 = m_fromRight[2].data(), *__restrict r3 = m_fromRight[3].data();
-        for (int j = ja; j <= jb; ++j) {
+        const float *__restrict l0 = m_fromLeft[0].data(), *__restrict l1 = m_fromLeft[1].data();
+        const float *__restrict l2 = m_fromLeft[2].data(), *__restrict l3 = m_fromLeft[3].data();
+        const float *__restrict r0 = m_fromRight[0].data(), *__restrict r1 = m_fromRight[1].data();
+        const float *__restrict r2 = m_fromRight[2].data(), *__restrict r3 = m_fromRight[3].data();
+#pragma clang loop vectorize_width(8) interleave_count(1)
+        for (int j = a; j < past; ++j) {
             teno(central[j - 1], leftward[j], rightward[j - 2], forward[j - 1], l0[j], l1[j], l2[j], l3[j],
                  a0[j], a1[j], a2[j], a3[j], a4[j]);
         }
-        for (int j = ja; j <= jb; ++j) {
+#pragma clang loop vectorize_width(8) interleave_count(1)
+        for (int j = a; j < past; ++j) {
             teno(central[j], rightward[j - 1], leftward[j + 1], backward[j], r0[j], r1[j], r2[j], r3[j],
                  c0[j], c1[j], c2[j], c3[j], c4[j]);
         }
     };
     // How much of the fifth difference across the face each side takes (Damping): only where all six cells count.
-    alignas(64) double dampedAt[Faces];
-    double *__restrict damped = dampedAt - a;
-    for (int j = ja; j <= jb; ++j) damped[j] = m_fromLeft[2][j] > 0 && m_fromLeft[3][j] > 0 ? Damping / 60 : 0.0;
+    alignas(64) float dampedAt[Faces];
+    float *__restrict damped = dampedAt - a;
+#pragma clang loop vectorize_width(8) interleave_count(1)
+    for (int j = a; j < past; ++j) damped[j] = m_fromLeft[2][j] > 0 && m_fromLeft[3][j] > 0 ? static_cast<float>(Damping / 60) : 0.0f;
     // One quantity at both sides of every inner face, with the stencils chosen: `toLeft[j]` is its value at
     // face j seen from the cell before it, `toRight[j]` seen from the cell after it.
-    const auto reconstruct = [&](const double *__restrict v, double *__restrict toLeft, double *__restrict toRight) {
-        for (int j = ja; j <= jb; ++j) {
-            const double a = v[j - 3], b = v[j - 2], c = v[j - 1], d = v[j], e = v[j + 1], f = v[j + 2];
+    const auto reconstruct = [&](const float *__restrict v, float *__restrict toLeft, float *__restrict toRight) {
+#pragma clang loop vectorize_width(8) interleave_count(1)
+        for (int j = a; j < past; ++j) {
+            const float a = v[j - 3], b = v[j - 2], c = v[j - 1], d = v[j], e = v[j + 1], f = v[j + 2];
             toLeft[j] = a0[j] * (-b + 5 * c + 2 * d) + a1[j] * (2 * c + 5 * d - e) + a2[j] * (2 * a - 7 * b + 11 * c)
                 + a3[j] * (3 * c + 13 * d - 5 * e + f) + a4[j] * c;
             toRight[j] = c0[j] * (-e + 5 * d + 2 * c) + c1[j] * (2 * d + 5 * c - b) + c2[j] * (2 * f - 7 * e + 11 * d)
                 + c3[j] * (3 * d + 13 * c - 5 * b + a) + c4[j] * d;
-            const double zigzag = damped[j] * (a - 5 * b + 10 * c - 10 * d + 5 * e - f);
+            const float zigzag = damped[j] * (a - 5 * b + 10 * c - 10 * d + 5 * e - f);
             toLeft[j] += zigzag;
             toRight[j] -= zigzag;
         }
     };
 
     // The gas on both sides of each face.
-    alignas(64) double leftRhoAt[Faces], leftUAt[Faces], leftPAt[Faces], rightRhoAt[Faces], rightUAt[Faces], rightPAt[Faces];
-    double *__restrict rr = leftRhoAt - a, *__restrict ru = leftUAt - a, *__restrict rp = leftPAt - a;
-    double *__restrict lr = rightRhoAt - a, *__restrict lu = rightUAt - a, *__restrict lp = rightPAt - a;
+    alignas(64) float leftRhoAt[Faces], leftUAt[Faces], leftPAt[Faces], rightRhoAt[Faces], rightUAt[Faces], rightPAt[Faces];
+    float *__restrict rr = leftRhoAt - a, *__restrict ru = leftUAt - a, *__restrict rp = leftPAt - a;
+    float *__restrict lr = rightRhoAt - a, *__restrict lu = rightUAt - a, *__restrict lp = rightPAt - a;
     // The density with stencils of its own, and the velocity and pressure with those of the pressure. A shock
     // is steep in all three, so the pressure finds it; the edge of a slug of hot gas only in the density, so
     // only the density's stencils keep off it. Were the pressure and velocity, smooth across it, to lose
     // stencils there as well, the sound crossing it would meet stencils that lean against its way on one side,
     // and grow there out of nothing: an edge between hot gas and the cold air drawn into a tailpipe hissed.
-    smoothness(rho, m_densityScale);
+    smoothness(rho, static_cast<float>(m_densityScale));
     chooseStencils();
     reconstruct(rho, rr, lr);
-    smoothness(p, m_pressureScale);
+    smoothness(p, static_cast<float>(m_pressureScale));
     chooseStencils();
     reconstruct(u, ru, lu);
     reconstruct(p, rp, lp);
-    for (int j = ja; j <= jb; ++j) {
-        // Never a negative density or pressure: then the cells' own values.
-        const bool bad = (rr[j] <= 0) | (lr[j] <= 0) | (rp[j] <= 0) | (lp[j] <= 0);
-        rr[j] = bad ? rho[j - 1] : rr[j];
-        ru[j] = bad ? u[j - 1] : ru[j];
-        rp[j] = bad ? p[j - 1] : rp[j];
-        lr[j] = bad ? rho[j] : lr[j];
-        lu[j] = bad ? u[j] : lu[j];
-        lp[j] = bad ? p[j] : lp[j];
+#pragma clang loop vectorize(assume_safety) vectorize_width(8) interleave_count(1)
+    for (int j = a; j < past; ++j) {
+        // Never a negative density or pressure: then the cells' own values. (All read before any is chosen, or
+        // the compiler does one face at a time.)
+        const float r0 = rho[j - 1], u0 = u[j - 1], p0 = p[j - 1], r1 = rho[j], u1 = u[j], p1 = p[j];
+        const float ar = rr[j], au = ru[j], ap = rp[j], br = lr[j], bu = lu[j], bp = lp[j];
+        const bool bad = (ar <= 0) | (br <= 0) | (ambient + ap <= 0) | (ambient + bp <= 0);
+        rr[j] = bad ? r0 : ar;
+        ru[j] = bad ? u0 : au;
+        rp[j] = bad ? p0 : ap;
+        lr[j] = bad ? r1 : br;
+        lu[j] = bad ? u1 : bu;
+        lp[j] = bad ? p1 : bp;
     }
 
     // The flux through each face (mass, momentum, energy) as the cell before it sees it (f), and as the cell
     // after it does (g): they differ only where the pipe changes its width.
-    alignas(64) double fmAt[Faces], fpAt[Faces], feAt[Faces], gmAt[Faces], gpAt[Faces], geAt[Faces];
-    double *__restrict fm = fmAt - a, *__restrict fp = fpAt - a, *__restrict fe = feAt - a;
-    double *__restrict gm = gmAt - a, *__restrict gp = gpAt - a, *__restrict ge = geAt - a;
-    // HLLC at every inner face (Toro), with the waves' speeds bounded by those of the cells beside it. Every
-    // branch is worked out and the right one picked, which costs less than branching.
-    for (int j = ja; j <= jb; ++j) {
-        const double ar = rr[j], au = ru[j], ap = rp[j];
-        const double br = lr[j], bu = lu[j], bp = lp[j];
-        // The temperatures, and the two divisions further down, from one division each.
-        const double perDensities = M / (R * ar * br);
-        const double ta = ap * br * perDensities, tb = bp * ar * perDensities;
-        // Total energy per kilogram on each side.
-        const double ea = R * ta * (A + 0.5 * B * ta) / M + 0.5 * au * au;
-        const double eb = R * tb * (A + 0.5 * B * tb) / M + 0.5 * bu * bu;
-        const double sl = std::min(au - cs[j - 1], bu - cs[j]);
-        const double sr = std::max(au + cs[j - 1], bu + cs[j]);
-        const double ma = ar * (sl - au), mb = br * (sr - bu);
-        const double s = (bp - ap + au * ma - bu * mb) / (ma - mb);
-
-        const double fam = ar * au, fap = ar * au * au + ap, fae = au * (ar * ea + ap);
-        const double fbm = br * bu, fbp = br * bu * bu + bp, fbe = bu * (br * eb + bp);
-        const double both = 1 / ((sl - s) * (sr - s));
-        const double ia = (sr - s) * both, ib = (sl - s) * both;
-        const double ka = ma * ia, kb = mb * ib;
-        const double sam = fam + sl * (ka - ar);
-        const double sap = fap + sl * (ka * s - ar * au);
-        const double sae = fae + sl * (ka * ea + ka * (s - au) * s + (s - au) * ap * ia - ar * ea);
-        const double sbm = fbm + sr * (kb - br);
-        const double sbp = fbp + sr * (kb * s - br * bu);
-        const double sbe = fbe + sr * (kb * eb + kb * (s - bu) * s + (s - bu) * bp * ib - br * eb);
-
-        const bool left = sl >= 0, right = sr <= 0, starLeft = s >= 0;
-        fm[j] = left ? fam : right ? fbm : starLeft ? sam : sbm;
-        fp[j] = left ? fap : right ? fbp : starLeft ? sap : sbp;
-        fe[j] = left ? fae : right ? fbe : starLeft ? sae : sbe;
+    alignas(64) float fmAt[Faces], fpAt[Faces], feAt[Faces], gmAt[Faces], gpAt[Faces], geAt[Faces];
+    float *__restrict fm = fmAt - a, *__restrict fp = fpAt - a, *__restrict fe = feAt - a;
+    float *__restrict gm = gmAt - a, *__restrict gp = gpAt - a, *__restrict ge = geAt - a;
+    // HLLC at every inner face (Toro), with the waves' speeds bounded by those of the cells beside it. The face lies
+    // on one side of the contact between them: that side's flux, and what the wave from there adds, a multiple of
+    // (s - u) / (sk - s); nothing where the flow is faster than sound.
+#pragma clang loop vectorize_width(8) interleave_count(1)
+    for (int j = a; j < past; ++j) {
+        const float ar = rr[j], au = ru[j], ad = rp[j];
+        const float br = lr[j], bu = lu[j], bd = lp[j];
+        const float sl = std::min(au - cs[j - 1], bu - cs[j]);
+        const float sr = std::max(au + cs[j - 1], bu + cs[j]);
+        const float ma = ar * (sl - au), mb = br * (sr - bu);
+        const float s = (bd - ad + au * ma - bu * mb) / (ma - mb);
+        const bool left = s >= 0;
+        const float r = left ? ar : br, v = left ? au : bu, d = left ? ad : bd, sk = left ? sl : sr;
+        const bool faster = (sl >= 0) | (sr <= 0);
+        const float P = ambient + d, mass = r * v;
+        // Both divisions from one: by the density, for the temperature, and by the wave's speed past the contact.
+        const float ahead = faster ? 1.0f : sk - s;
+        const float both = 1 / (r * ahead);
+        const float T = P * perKelvin * ahead * both;
+        const float k = faster ? 0.0f : sk * (s - v) * r * both;
+        // Energy and pressure per volume.
+        const float h = P * (cvA + 1 + halfB * T) + 0.5f * mass * v;
+        fm[j] = mass + r * k;
+        fp[j] = mass * v + d + r * sk * k;
+        fe[j] = v * h + k * (h + r * (sk - v) * s);
     }
-    for (int j = ja; j <= jb; ++j) {
+#pragma clang loop vectorize_width(8) interleave_count(1)
+    for (int j = a; j < past; ++j) {
         gm[j] = fm[j];
         gp[j] = fp[j];
         ge[j] = fe[j];
     }
+    // Where the width changes, the two sides' fluxes are different numbers: what they lose in single precision is
+    // added to the cells' rates below.
+    struct Lost { int face; double before[3], after[3]; };
+    Lost lost[Faces];
+    int losts = 0;
     for (auto it = std::lower_bound(m_junctions.begin(), m_junctions.end(), ja); it != m_junctions.end() && *it <= jb; ++it) {
         const int j = *it;
         // A sudden change of width at a face: the gas on both sides meets the waves arriving from them, the
@@ -740,7 +790,7 @@ void GasPipe::blockStage(int k, int a, int b) {
         // reflection of a change of area. The density at the step is the one upstream; the flows are slow
         // beside the speed of sound.
         const int il = j - 1, ir = j;
-        const double zl = rho[il] * cs[il], zr = rho[ir] * cs[ir];
+        const double zl = static_cast<double>(rho[il]) * cs[il], zr = static_cast<double>(rho[ir]) * cs[ir];
         const double ratio = m_area[il] / m_area[ir];
         const double pl = p[il] + zl * u[il], pr = p[ir] - zr * u[ir];
         const double z = zl + zr * ratio;
@@ -758,28 +808,34 @@ void GasPipe::blockStage(int k, int a, int b) {
         const double speed2 = ratio * speed;
         const double p1 = pl - zl * speed, p2 = pr + zr * speed2;
         // The energy each kilogram carries is the upstream cell's total enthalpy, on both sides.
-        const double enthalpy = (energyPerVolume(rho[up], u[up], p[up], 0.0) + p[up]) / rho[up];
-        fm[j] = density * speed;
-        fp[j] = density * speed * speed + p1;
-        fe[j] = density * speed * enthalpy;
-        gm[j] = density * speed2;
-        gp[j] = density * speed2 * speed2 + p2;
-        ge[j] = density * speed2 * enthalpy;
+        const double enthalpy = (energyPerVolume(rho[up], u[up], pa + p[up], 0.0) + pa + p[up]) / rho[up];
+        const double before[3] = { density * speed, density * speed * speed + p1, density * speed * enthalpy };
+        const double after[3] = { density * speed2, density * speed2 * speed2 + p2, density * speed2 * enthalpy };
+        float *const f[3] = { &fm[j], &fp[j], &fe[j] }, *const g[3] = { &gm[j], &gp[j], &ge[j] };
+        Lost &l = lost[losts++];
+        l.face = j;
+        for (int q = 0; q < 3; ++q) {
+            *f[q] = static_cast<float>(before[q]);
+            *g[q] = static_cast<float>(after[q]);
+            l.before[q] = before[q] - *f[q];
+            l.after[q] = after[q] - *g[q];
+        }
     }
 
     if (a == 0) {
-        const Primitive first = { rho[0], u[0], p[0], 1 + 1 / (A + B * p[0] * M / (rho[0] * R)) };
+        const Primitive first = { rho[0], u[0], pa + p[0], 1 + 1 / (A + B * (pa + p[0]) * M / (rho[0] * R)) };
         m_startFlux = boundary(m_start, first, true);
-        gm[0] = m_startFlux.mass;
-        gp[0] = m_startFlux.momentum;
-        ge[0] = m_startFlux.energy;
+        // What the volume gives is what the cell takes, to the last bit.
+        m_startFlux.mass = gm[0] = static_cast<float>(m_startFlux.mass);
+        m_startFlux.energy = ge[0] = static_cast<float>(m_startFlux.energy);
+        gp[0] = static_cast<float>(m_startFlux.momentum - pa);
     }
     if (b == n) {
-        const Primitive last = { rho[n - 1], u[n - 1], p[n - 1], 1 + 1 / (A + B * p[n - 1] * M / (rho[n - 1] * R)) };
+        const Primitive last = { rho[n - 1], u[n - 1], pa + p[n - 1], 1 + 1 / (A + B * (pa + p[n - 1]) * M / (rho[n - 1] * R)) };
         m_endFlux = boundary(m_end, last, false);
-        fm[n] = m_endFlux.mass;
-        fp[n] = m_endFlux.momentum;
-        fe[n] = m_endFlux.energy;
+        m_endFlux.mass = fm[n] = static_cast<float>(m_endFlux.mass);
+        m_endFlux.energy = fe[n] = static_cast<float>(m_endFlux.energy);
+        fp[n] = static_cast<float>(m_endFlux.momentum - pa);
     }
 
     // The rates of change of each cell (each cell has one width, so its faces are as wide as it is), added to
@@ -787,6 +843,24 @@ void GasPipe::blockStage(int k, int a, int b) {
     const double dt = m_h;
     const double w = weight[k], keep = k == 0 ? 0.0 : 1.0;
     const double *__restrict width = m_areaPerLength.data();
+    alignas(64) double massRateAt[Block], momentumRateAt[Block], energyRateAt[Block];
+    double *__restrict dm = massRateAt - a, *__restrict dp = momentumRateAt - a, *__restrict de = energyRateAt - a;
+    for (int i = a; i < b; ++i) {
+        dm[i] = width[i] * (static_cast<double>(gm[i]) - fm[i + 1]);
+        dp[i] = width[i] * (static_cast<double>(gp[i]) - fp[i + 1]);
+        de[i] = width[i] * (static_cast<double>(ge[i]) - fe[i + 1]);
+    }
+    for (int q = 0; q < losts; ++q) {
+        const Lost &l = lost[q];
+        if (l.face > a) {
+            const int i = l.face - 1;
+            dm[i] -= width[i] * l.before[0], dp[i] -= width[i] * l.before[1], de[i] -= width[i] * l.before[2];
+        }
+        if (l.face < b) {
+            const int i = l.face;
+            dm[i] += width[i] * l.after[0], dp[i] += width[i] * l.after[1], de[i] += width[i] * l.after[2];
+        }
+    }
     double *__restrict sm = m_sumMass.data(), *__restrict sp = m_sumMomentum.data(), *__restrict se = m_sumEnergy.data();
     double *__restrict mass0 = m_mass.data(), *__restrict mom0 = m_momentum.data(), *__restrict en0 = m_energy.data();
     if (k < 3) {
@@ -794,25 +868,19 @@ void GasPipe::blockStage(int k, int a, int b) {
         double *__restrict nm = m_stageMass[k == 1].data(), *__restrict np = m_stageMomentum[k == 1].data();
         double *__restrict ne = m_stageEnergy[k == 1].data();
         for (int i = a; i < b; ++i) {
-            const double dm = width[i] * (gm[i] - fm[i + 1]);
-            const double dp = width[i] * (gp[i] - fp[i + 1]);
-            const double de = width[i] * (ge[i] - fe[i + 1]);
-            sm[i] = keep * sm[i] + w * dm;
-            sp[i] = keep * sp[i] + w * dp;
-            se[i] = keep * se[i] + w * de;
-            nm[i] = mass0[i] + h * dm;
-            np[i] = mom0[i] + h * dp;
-            ne[i] = en0[i] + h * de;
+            sm[i] = keep * sm[i] + w * dm[i];
+            sp[i] = keep * sp[i] + w * dp[i];
+            se[i] = keep * se[i] + w * de[i];
+            nm[i] = mass0[i] + h * dm[i];
+            np[i] = mom0[i] + h * dp[i];
+            ne[i] = en0[i] + h * de[i];
         }
     }
     else {
         for (int i = a; i < b; ++i) {
-            const double dm = width[i] * (gm[i] - fm[i + 1]);
-            const double dp = width[i] * (gp[i] - fp[i + 1]);
-            const double de = width[i] * (ge[i] - fe[i + 1]);
-            sm[i] = keep * sm[i] + w * dm;
-            sp[i] = keep * sp[i] + w * dp;
-            se[i] = keep * se[i] + w * de;
+            sm[i] = keep * sm[i] + w * dm[i];
+            sp[i] = keep * sp[i] + w * dp[i];
+            se[i] = keep * se[i] + w * de[i];
             mass0[i] = mass0[i] + dt * sm[i];
             mom0[i] = mom0[i] + dt * sp[i];
             en0[i] = en0[i] + dt * se[i];
@@ -880,6 +948,7 @@ double GasPipe::walls(double dt, int from, int to) {
     const double *__restrict outside = m_outsideHeat.data(), *__restrict channel = m_honeycomb.data();
     const double *__restrict diameter = m_diameter.data();
     double *__restrict speedOf = m_waveSpeed.data();
+    double *__restrict viscosityOf = m_viscosity.data();
 
     // Four cells at a time, with libmvec's pow and exp, and the cells left over one by one, with libm's, which
     // differ from them in the last bit. Always four, so that a range from a multiple of four (PipeThreads cuts
@@ -897,6 +966,7 @@ double GasPipe::walls(double dt, int from, int to) {
         speedOf[i] = speed + std::sqrt(gamma * p / rho);
 
         const double mu = 1.8e-5 * std::pow(std::max(T, 200.0) / 300.0, 0.7);
+        viscosityOf[i] = mu;
         const double cv = R * (A + B * T);
         const double cp = (cv + R) / M;
 
@@ -972,7 +1042,7 @@ void GasPipe::packing(double dt, int from, int to) {
         const int at = i * PackingLayers;
         const double flow = packingFlow(&m_packingMass[at], &m_packingFlow[at], &m_packingResistance[at],
                                         &m_packingInertance[at], &m_packingVolume[at], w.p, R * T / M / m_area[i],
-                                        R * fibre / M, packingScale(T, w.rho), dt);
+                                        R * fibre / M, m_viscosity[i] / (ColdViscosity * w.rho), dt);
         if (flow > 0) {
             m_momentum[i] -= flow * w.u;
             m_energy[i] -= flow * ((GasSystem::internalEnergyPerMol(T) + R * T) / M + 0.5 * w.u * w.u);
