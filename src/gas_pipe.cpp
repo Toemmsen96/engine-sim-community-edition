@@ -64,6 +64,14 @@ namespace {
     // power is needed.
     constexpr float TenoCutoffRoot = 0.0681292069f;
 
+    // Changes from cell to cell smaller than this (the square of their share of the outside air's pressure or density:
+    // 0.3 %) are no front, and leave no stencil out. Compared with one another however small they were, the ripples in
+    // nearly even gas switched stencils on and off all the time, and exhausts hissed: at 3000 rpm an F136's was 24 dB too
+    // loud at 4 kHz and 30 at 8, against half the cell length. From a third of this to three times it they sound the same.
+    // Beside a front it fades, or a stencil that only just touches the front counts: where the largest of the four changes
+    // is this (the square of 30 %) it halves.
+    constexpr float SmoothChange = 1e-5f, FrontChange = 0.1f;
+
     // The central interpolation carries a zigzag from cell to cell as it is, forever: what the packing's edges and
     // steep fronts leave of it built up into a hiss, half of all there is above 3 kHz in a tailpipe. So each side
     // of a face takes this share of the fifth difference that a fifth-order upwind scheme would, which stills a
@@ -90,9 +98,11 @@ namespace {
     inline void teno(float b0, float b1, float b2, float b3, float d0, float d1, float d2, float d3,
                      float &w0, float &w1, float &w2, float &w3, float &own) {
         // Against the largest of them, so that their product stays a number that a float can hold.
-        const float scaled = aboutInverse(std::max(std::max(b0, b1), std::max(b2, b3)) + 1e-24f);
+        const float most = std::max(std::max(b0, b1), std::max(b2, b3));
+        const float smooth = SmoothChange * aboutInverse(1 + most * (1 / FrontChange));
+        const float scaled = aboutInverse(most + smooth);
         const float tau = std::abs(b3 - (b0 + b2 + 4 * b1) * (1.0f / 6)) * scaled;
-        constexpr float eps = 1e-9f;
+        const float eps = smooth * scaled + 1e-9f;
         const float t0 = b0 * scaled + eps, t1 = b1 * scaled + eps, t2 = b2 * scaled + eps, t3 = b3 * scaled + eps;
         // Each 1 + tau / t, all times the product of the four t: no division.
         const float p01 = t0 * t1, p23 = t2 * t3;

@@ -168,7 +168,8 @@ namespace {
     // The weights of TENO6's four stencils (times 6, and 12 for the fourth) and of the cell's own value.
     __device__ __forceinline__ void teno(float b0, float b1, float b2, float b3, int valid, float w[5]) {
         const float tau = fabsf(b3 - (b0 + b2 + 4 * b1) * (1.0f / 6));
-        constexpr float eps = 1e-30f;
+        // GasPipe's SmoothChange and FrontChange.
+        const float eps = 1e-5f / (1 + 10 * fmaxf(fmaxf(b0, b1), fmaxf(b2, b3)));
         const float g0 = 1 + tau / (b0 + eps), g1 = 1 + tau / (b1 + eps);
         const float g2 = 1 + tau / (b2 + eps), g3 = 1 + tau / (b3 + eps);
         // Against the best of those that count (see GasPipe). 0.068 is (1e-7)^(1/6).

@@ -248,6 +248,44 @@ TEST(GasPipeTests, StepsInWidthDoNotClick) {
     EXPECT_LT(std::sqrt(treble), 1e-5);
 }
 
+TEST(GasPipeTests, AnExhaustDoesNotHiss) {
+    // A gentle swell of 100 Hz on a steady flow through two silencers leaves no treble at the open end. Ripples far too
+    // small to be fronts used to switch stencils on and off, and hissed.
+    const auto packed = [](double length, double diameter) {
+        GasPipe::Section s = plain(length, 0.05);
+        s.kind = GasPipe::Kind::Packed;
+        s.packingArea = plain(1, diameter).area - s.area;
+        s.packing = 0.5;
+        return s;
+    };
+    GasPipe p = pipe({ plain(1.0, 0.05), packed(0.4, 0.1), plain(1.0, 0.05), packed(0.5, 0.15), plain(0.5, 0.05) });
+    GasSystem collector;
+    GasPipe::End start;
+    start.type = GasPipe::End::Type::Volume;
+    start.volume = &collector;
+    GasPipe::End end;
+    end.type = GasPipe::End::Type::Open;
+    const int cycle = static_cast<int>(0.01 / Step), cycles = 4;
+    std::vector<double> flow;
+    for (int k = 0; k < (16 + cycles) * cycle; ++k) {
+        collector.initialize(Atmosphere * (1.06 + 0.05 * std::sin(2 * constants::pi * k / cycle)), 1000.0, Room);
+        p.step(Step, start, end);
+        if (k >= 16 * cycle) flow.push_back(p.endMass() / Step);
+    }
+    const int samples = static_cast<int>(flow.size());
+    const auto level = [&](int harmonic) {
+        std::complex<double> sum = 0;
+        for (int k = 0; k < samples; ++k) {
+            const double window = 0.5 - 0.5 * std::cos(2 * constants::pi * k / samples);
+            sum += window * flow[k] * std::polar(1.0, -2 * constants::pi * harmonic * k / samples);
+        }
+        return std::abs(sum);
+    };
+    double treble = 0;  // 3 to 9 kHz, between the harmonics too
+    for (int k = 30 * cycles; k < 90 * cycles; ++k) treble += level(k) * level(k);
+    EXPECT_LT(std::sqrt(treble) / level(cycles), 1e-4);
+}
+
 TEST(GasPipeTests, ANarrowingCostsOnlyWhatTheAirGainsInSpeed) {
     // Air drawn from the open end of a wide box through a narrow tube into a tank below the atmosphere.
     GasPipe p = pipe({ plain(0.4, 0.07), plain(0.3, 0.19) });
