@@ -272,10 +272,13 @@ class WaveguidePipe {
         static double leavingWave(double admittance, double a, double q, double x, double pa);
         // The face's pressure at a restriction into a volume, solved with the wave arriving.
         double orifice(EndState &e, const SectionState &s, double k, float arriving) const;
-        // One step's scattering of the waves arriving into those leaving: first at the ends, each in its turn at
-        // its volume, then at every junction between.
-        void meetEnds(const float *arriving, float *leaving);
+        // One step's scattering of the waves arriving into those leaving, once what glides between two settlings has
+        // gone on by the step: at the ends, each in its turn at its volume (false while it isn't its turn yet: call it
+        // again), and at every junction between, before that or after it. Then what crossed the ends is counted.
+        void glideOn(const float *arriving, const float *leaving);
+        bool meetEnds(const float *arriving, float *leaving);
         void scatter(const float *arriving, float *leaving);
+        void countEnds(const float *arriving, const float *leaving);
         // The temperatures, the walls and the delays, every few steps.
         void settle(double dt, int steps);
         void reset();
@@ -291,6 +294,8 @@ class WaveguidePipe {
 
         // The pieces, and where each section's first is among them.
         std::vector<SectionState> m_sections;
+        // How many of its ends have had their turn in this step.
+        int m_endsMet = 0;
         // The outside air drawn into the open end: how many of the last pieces it may reach, how long they are together,
         // how far in it is (m) and its temperature.
         int m_airPieces = 0;

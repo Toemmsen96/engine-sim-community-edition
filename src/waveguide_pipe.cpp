@@ -623,7 +623,7 @@ float WaveguidePipe::endWave(EndState &e, const SectionState &s, float arriving,
     return static_cast<float>(x - arriving);
 }
 
-void WaveguidePipe::meetEnds(const float *arriving, float *leaving) {
+void WaveguidePipe::glideOn(const float *arriving, const float *leaving) {
     const double dt = m_dt;
     if (!m_linersSettled) settleLiners(dt);
     if (!m_gasCounted) {
@@ -654,24 +654,27 @@ void WaveguidePipe::meetEnds(const float *arriving, float *leaving) {
         // And so does what the open end holds of them.
         if (i == pieceCount() - 1) m_ends[1].lowPass += turn;
     }
+    m_endsMet = 0;
+}
+
+bool WaveguidePipe::meetEnds(const float *arriving, float *leaving) {
+    const double dt = m_dt;
     const SectionState &first = m_sections.front(), &last = m_sections.back();
-    for (int i = 0; i < 2; ++i) {
+    for (int &i = m_endsMet; i < 2; ++i) {
         EndState &e = m_ends[i];
         std::atomic<int> *done = (e.group >= 0) ? &m_bank->m_turns[e.group].done : nullptr;
-        while (done != nullptr && done->load(std::memory_order_acquire) != e.turn) SpinThreads::pause();
+        if (done != nullptr && done->load(std::memory_order_acquire) != e.turn) return false;
         if (i == 0) leaving[first.forward] = endWave(e, first, arriving[first.backward], &m_flowIn[0], &m_face[0]);
         else leaving[last.backward] = endWave(e, last, arriving[last.forward], &m_flowIn[1], &m_face[1]);
         take(e, m_flowIn[i] * dt);
         if (done != nullptr) done->store(e.turn + 1, std::memory_order_release);
     }
+    return true;
 }
 
 void WaveguidePipe::scatter(const float *arriving, float *leaving) {
     const int n = pieceCount();
     const double dt = m_dt;
-    const double M = molarMass();
-    const double *flowIn = m_flowIn, *face = m_face;
-    SectionState &first = m_sections[0], &last = m_sections[n - 1];
     for (int i = 0; i + 1 < n; ++i) {
         // Where the width changes, the pressure is the same on both sides and the mass flow passes on:
         // p = 2 (Y1 a + Y2 b) / (Y1 + Y2), with the admittances Y = A / c. (A / (rho c) would keep the volume
@@ -826,6 +829,14 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
         if (in > 0) enter(r, 0, in * dt, fromL * adiabatic(r.pressure / l.pressure, l.kappa));
         if (out < 0) enter(l, 1, -out * dt, fromR * adiabatic(l.pressure / r.pressure, r.kappa));
     }
+}
+
+void WaveguidePipe::countEnds(const float *arriving, const float *leaving) {
+    const int n = pieceCount();
+    const double dt = m_dt;
+    const double M = molarMass();
+    const double *flowIn = m_flowIn, *face = m_face;
+    SectionState &first = m_sections[0], &last = m_sections[n - 1];
     if (!std::isfinite(flowIn[0] + flowIn[1]) && !m_reportedFailure) {
         // Once, so that what went wrong can be found: the ends and what the waves brought to them.
         m_reportedFailure = true;
@@ -1375,13 +1386,14 @@ void WaveguideBank::setThreads(int threads) {
 }
 
 void WaveguideBank::share() {
-    // What a step of a pipe costs, in some nanoseconds, as timed: its lines and their settling by the piece, the
-    // solves at its two ends, and those at its junctions, which take three times as long with a packing.
+    // What a step of a pipe costs, in some nanoseconds, as timed on pipes of 1 to 44 pieces: what every pipe does,
+    // with the solves at its two ends, each piece with its lines, its junction and its settling, and what a packing
+    // takes more than that.
     std::vector<int> costs;
     int longest = 0, total = 0;
     for (const WaveguidePipe *pipe : m_pipes) {
         const int pieces = pipe->pieceCount(), liners = static_cast<int>(pipe->m_liners.size());
-        costs.push_back(130 + 75 * pieces + 40 * (pieces - 1 - liners) + 115 * liners);
+        costs.push_back(220 + 135 * pieces + 38 * liners);
         longest = std::max(longest, costs.back());
         total += costs.back();
     }
@@ -1457,11 +1469,24 @@ void WaveguideBank::run() {
 
 void WaveguideBank::work(int thread) {
     const std::vector<WaveguidePipe *> &pipes = m_shares[thread];
-    // The ends first, as other threads may wait for their turn after them.
-    for (WaveguidePipe *pipe : pipes) read(*pipe);
-    for (WaveguidePipe *pipe : pipes) pipe->meetEnds(m_arriving.data(), m_leaving.data());
+    const float *arriving = m_arriving.data();
+    float *leaving = m_leaving.data();
     for (WaveguidePipe *pipe : pipes) {
-        pipe->scatter(m_arriving.data(), m_leaving.data());
+        read(*pipe);
+        pipe->glideOn(arriving, leaving);
+    }
+    // The ends first, as other threads may wait for their turn after them. While one waits for its own, the junctions,
+    // which have nothing to do with the ends: from the back, as the longest pipes come first.
+    int junctions = static_cast<int>(pipes.size());
+    for (WaveguidePipe *pipe : pipes) {
+        while (!pipe->meetEnds(arriving, leaving)) {
+            if (junctions > 0) pipes[--junctions]->scatter(arriving, leaving);
+            else SpinThreads::pause();
+        }
+    }
+    while (junctions > 0) pipes[--junctions]->scatter(arriving, leaving);
+    for (WaveguidePipe *pipe : pipes) {
+        pipe->countEnds(arriving, leaving);
         write(*pipe);
         if (!m_settles) continue;
         pipe->settle(m_dt, m_settleSteps);
