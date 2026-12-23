@@ -868,6 +868,11 @@ double GasPipe::walls(double dt, int from, int to) {
     const double M = molarMass();
     constexpr double A = GasSystem::CvA, B = GasSystem::CvB;
     const double follow = std::min(dt / m_wallFollowTime, 1.0);
+    // A catalyst's channels take several hundred times the heat a pipe's wall does, and the gas brings it from cell
+    // to cell: at 20 ms (engine_loader::warmUp) a small engine's was still cold after a second, and its gas lost
+    // 400 K there. Sped up, they are sped up twice.
+    const double followChannels =
+        std::min(dt / (m_wallFollowTime * std::min(m_wallFollowTime / WallFollowTime, 1.0)), 1.0);
     const bool heats = m_heatTransfer > 0;
     double *__restrict mass = m_mass.data(), *__restrict mom = m_momentum.data(), *__restrict en = m_energy.data();
     double *__restrict insideHeat = m_insideHeat.data(), *__restrict insideHeatT = m_insideHeatTemperature.data();
@@ -913,8 +918,9 @@ double GasPipe::walls(double dt, int from, int to) {
         const double capacity = mass[i] * cv / M;
         const double wall = (insideHeatT[i] + outside[i] * m_ambientTemperature) / (insideHeat[i] + outside[i]);
         en[i] += heats ? capacity * (wall - T) * (1 - std::exp(-inside / capacity * dt)) : 0.0;
-        insideHeat[i] += heats ? follow * (inside - insideHeat[i]) : 0.0;
-        insideHeatT[i] += heats ? follow * (inside * T - insideHeatT[i]) : 0.0;
+        const double share = honeycomb ? followChannels : follow;
+        insideHeat[i] += heats ? share * (inside - insideHeat[i]) : 0.0;
+        insideHeatT[i] += heats ? share * (inside * T - insideHeatT[i]) : 0.0;
     }
 
     double maxSpeed = 0;

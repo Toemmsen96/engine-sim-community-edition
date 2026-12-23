@@ -90,7 +90,7 @@ namespace {
     };
 
     struct In {
-        float dt, follow;
+        float dt, follow, followChannels;
         EndIn end[2];
     };
 
@@ -714,7 +714,6 @@ namespace {
             if (walls) {
                 const float wdt = sc.wallTime;
                 sc.wallTime = 0;
-                const float follow = fminf(wdt / in.follow, 1.0f);
                 const float mass = mHi + mLo, mom = pHi + pLo;
                 const Prim w = primitive(mass, mom, eHi + eLo, inv, PA);
                 const float p = PA + w.d;
@@ -726,6 +725,7 @@ namespace {
                 const float cp = (cv + R) / Molar;
                 const float channel = cellG[Channel * n + i];
                 const float perimeter = cellG[Perimeter * n + i];
+                const float follow = fminf(wdt / (channel > 0 ? in.followChannels : in.follow), 1.0f);
                 float dMom, heat;
                 if (channel > 0) {
                     const float x = ChannelFriction * mu * wdt / (w.rho * channel * channel);
@@ -1051,6 +1051,8 @@ void GasPipeBatch::setInputs(int first, int count, bool active) {
         in.dt = active ? static_cast<float>(pipe->m_dt) : 0.0f;
         if (!active) continue;
         in.follow = static_cast<float>(pipe->m_wallFollowTime);
+        in.followChannels = static_cast<float>(
+            pipe->m_wallFollowTime * std::min(pipe->m_wallFollowTime / GasPipe::WallFollowTime, 1.0));
         const GasPipe::End *ends[2] = { &pipe->m_start, &pipe->m_end };
         for (int e = 0; e < 2; ++e) {
             const GasPipe::End &end = *ends[e];
