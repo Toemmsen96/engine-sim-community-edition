@@ -163,9 +163,11 @@ class WaveguidePipe {
             int liner = -1;
             // At the junction after it (where there is no packing): the drop in pressure through it per square
             // of the mass flow (Pa / (kg/s)^2), towards the end and back: the walls' friction over half of each
-            // piece, and the jet's loss where the gas flows into the wider side (Borda-Carnot) or squeezes into
-            // the narrower one.
+            // piece, and at a change of width Bernoulli's, less the jet's loss into a wider side (Borda-Carnot):
+            // below 0 where slowing down gives back more pressure than the walls take.
             double lossForward = 0, lossBackward = 0;
+            // The part of it that goes with the density behind a narrowing.
+            double speedForward = 0, speedBackward = 0;
             // And what grows with the flow itself (Pa per kg/s): a honeycomb's laminar friction, over half of
             // each piece.
             double resistance = 0;

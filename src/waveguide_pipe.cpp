@@ -527,7 +527,13 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
             // pulses, which bring their flow with them, than GasPipe's (9 dB more at 500 Hz).
             const double mach = std::clamp(5 * (static_cast<double>(a) - b) / (WaveExponent * m_ambientPressure * y), -0.5, 0.5);
             const double drop = into / (y5 * (Yl + Yr));
-            const double forward = p0 - b - drop / (1 + mach), backward = p0 - a - drop / (1 - mach);
+            // And the walls' friction and the change of speed, as below, from the flow there is without them.
+            const double y6 = y5 * y, sum = (1 / Yl + 1 / Yr) / y5, d = 2.0 * (static_cast<double>(a) - b);
+            const double k = ((d >= 0) ? l.lossForward : l.lossBackward) / y6;
+            const double q = 2 * d / (sum + std::sqrt(std::max(sum * sum + 4 * k * std::abs(d), 0.0)));
+            const double lost = k * q * std::abs(q) / (Yl + Yr);
+            const double forward = p0 - b - drop / (1 + mach) - lost * Yl;
+            const double backward = p0 - a - drop / (1 - mach) + lost * Yr;
             leaving[r.forward] = static_cast<float>(forward);
             leaving[l.backward] = static_cast<float>(backward);
             // Through the end of the one and the start of the other, towards the pipe's end: the same but for
@@ -546,11 +552,11 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
             // The loss is a pressure, over dp/dx = y^6 in x.
             const double y6 = y5 * y, resistance = l.resistance / y6;
             const double d = 2.0 * (static_cast<double>(a) - b);
-            const double k = ((d >= 0) ? l.lossForward : l.lossBackward) / y6, fourKD = 4 * k * std::abs(d);
+            double k = ((d >= 0) ? l.lossForward : l.lossBackward) / y6;
             double Gl = y5 * Yl, Gr = y5 * Yr;
             const auto flow = [&]() {
                 const double sum = 1 / Gl + 1 / Gr + resistance;
-                return 2 * d / (sum + std::sqrt(sum * sum + fourKD));
+                return 2 * d / (sum + std::sqrt(std::max(sum * sum + 4 * k * std::abs(d), 0.0)));
             };
             double q = flow();
             // Each side counts it as dense as at its own face, before the loss or after it, as its section does
@@ -558,8 +564,11 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
             // density than it came in with: its waves lost gas at every junction, the lead made up for it without
             // end, and at Mach 0.4 a section counted four times the gas its waves held.
             const double perPascal = 5 / (WaveExponent * m_ambientPressure * y);
-            Gl *= std::max(1 + perPascal * (2.0 * a - q / Gl - p0), 0.1);
-            Gr *= std::max(1 + perPascal * (2.0 * b + q / Gr - p0), 0.1);
+            const double denseL = std::max(1 + perPascal * (2.0 * a - q / Gl - p0), 0.1);
+            const double denseR = std::max(1 + perPascal * (2.0 * b + q / Gr - p0), 0.1);
+            Gl *= denseL, Gr *= denseR;
+            // Thinner behind the step, the gas has to go faster still.
+            k += ((d >= 0) ? l.speedForward * (denseL / denseR - 1) : l.speedBackward * (denseR / denseL - 1)) / y6;
             q = flow();
             leaving[l.backward] = static_cast<float>(a - q / Gl);
             leaving[r.forward] = static_cast<float>(b + q / Gr);
@@ -730,11 +739,11 @@ void WaveguidePipe::settle(double dt, int steps) {
             if (s.kind == Kind::Honeycomb || s.diameter <= 0) return 0.0;
             return 4 * PipeFanning * 0.5 * s.length / s.diameter / (2 * density * s.area * s.area);
         };
-        // Into the wider side the jet loses (1 - narrow / wide)^2 of its 1/2 rho u^2; into the narrower about
-        // half of (1 - narrow / wide) of the narrow side's.
-        const auto jet = [](double from, double to, double density) {
-            if (to > from) return (1 - from / to) * (1 - from / to) / (2 * density * from * from);
-            return 0.5 * (1 - to / from) / (2 * density * to * to);
+        // Bernoulli, as GasPipe has it: the gas speeds up into a narrower side, which takes pressure, and slows down
+        // into a wider one, which gives back what the jet doesn't lose, (1 - narrow / wide)^2 of its 1/2 rho u^2.
+        const auto jump = [](double from, double to, double density) {
+            const double ratio = from / to, jet = (ratio < 1) ? (1 - ratio) * (1 - ratio) : 0.0;
+            return (ratio * ratio - 1 + jet) / (2 * density * from * from);
         };
         // A honeycomb's channels: 28.5 mu u / d^2 per metre, as GasPipe has them.
         const auto channels = [](const SectionState &s, double density) {
@@ -745,8 +754,12 @@ void WaveguidePipe::settle(double dt, int steps) {
         };
         l.resistance = (l.liner >= 0) ? 0 : channels(l, densityL) + channels(r, densityR);
         const double walls = friction(l, densityL) + friction(r, densityR);
-        l.lossForward = (l.liner >= 0) ? 0 : walls + jet(l.area, r.area, densityL);
-        l.lossBackward = (l.liner >= 0) ? 0 : walls + jet(r.area, l.area, densityR);
+        l.lossForward = walls + jump(l.area, r.area, densityL);
+        l.lossBackward = walls + jump(r.area, l.area, densityR);
+        // The part of that which is the speed behind a narrowing, 1/2 rho u^2 there. Where it widens the gas grows
+        // denser, and counting that gave back more pressure than there was from Mach 0.4 on.
+        l.speedForward = (r.area < l.area) ? 1 / (2 * densityL * r.area * r.area) : 0;
+        l.speedBackward = (l.area < r.area) ? 1 / (2 * densityR * l.area * l.area) : 0;
     }
 
     // What each section's waves hold, led to the gas that flowed in and out of it, slowly, so that no wave's own

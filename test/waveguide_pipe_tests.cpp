@@ -253,3 +253,41 @@ TEST(WaveguidePipeTests, SectionsHoldTheGasTheyCountInAStrongFlow) {
     }
     EXPECT_NEAR(p.totalMass() / held, 1.0, 0.02);
 }
+
+// A steady flow passes a change of width as easily as GasPipe's: speeding up into the narrower pipe takes
+// pressure, and slowing down into the wider gives some of it back. With the jet's loss alone, a pipe that widens
+// let a fifth too little through, and one that narrows a third too much.
+TEST(WaveguidePipeTests, ASteadyFlowPassesAChangeOfWidthAsGasPipesDoes) {
+    for (const bool widens : { true, false }) {
+        const std::vector<WaveguidePipe::Section> sections =
+            widens ? std::vector<WaveguidePipe::Section>{ plain(0.7, 0.05), plain(0.7, 0.075) }
+                   : std::vector<WaveguidePipe::Section>{ plain(0.7, 0.075), plain(0.7, 0.05) };
+        WaveguidePipe wave;
+        initialize(wave, sections);
+        GasPipe gas;
+        GasPipe::Parameters params;
+        params.sections = sections;
+        params.temperature = params.wallTemperature = params.ambientTemperature = Room;
+        params.heatTransfer = 0;
+        gas.initialize(params);
+
+        GasSystem tank;
+        WaveguidePipe::End start, end;
+        start.type = WaveguidePipe::End::Type::Orifice;
+        start.volume = &tank;
+        start.flowK = 0.8 * sections[0].area / std::sqrt(WaveguidePipe::molarMass());
+        end.type = WaveguidePipe::End::Type::Open;
+        double byWave = 0, byGas = 0;
+        constexpr int Steps = 28800;
+        for (int k = 0; k < Steps; ++k) {
+            tank.initialize(Atmosphere + 5000.0, 1000.0, Room);
+            wave.step(Step, start, end);
+            gas.step(Step, start, end);
+            if (k < Steps / 2) continue;
+            byWave += wave.endMass();
+            byGas += gas.endMass();
+        }
+        EXPECT_GT(byGas, 0.0);
+        EXPECT_NEAR(byWave / byGas, 1.0, 0.05) << (widens ? "widens" : "narrows");
+    }
+}
