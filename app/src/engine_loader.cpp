@@ -309,6 +309,20 @@ std::unique_ptr<LoadedEngine> engine_loader::load(
             || isUnfit(lengthOf(intake->getAirboxSections()), "The airbox" + whose)) return loaded;
     }
 
+    // From each valve on: the head's runner with the intake's, and with the primary.
+    for (int i = 0; i < engine->getCylinderCount(); ++i) {
+        const Piston *piston = engine->getPiston(i);
+        const CylinderHead *head = engine->getHead(piston->getCylinderBank()->getIndex());
+        const int at = piston->getCylinderIndex();
+        const std::string whose = " of cylinder " + std::to_string(i + 1);
+        const double in = head->getIntakeRunnerCrossSectionArea(), out = head->getExhaustRunnerCrossSectionArea();
+        if (isMissing(in, "intake runner's cross section" + whose) || isMissing(out, "exhaust runner's cross section" + whose)
+            || isUnfit(head->getIntakeRunnerVolume() / in + head->getIntake(at)->getRunnerLength(), "The intake runner" + whose)
+            || isUnfit(head->getHeaderPrimaryLength(at), "The primary" + whose)
+            || isUnfit(head->getExhaustRunnerVolume() / out + head->getExhaustSystem(at)->getPrimaryTubeLength()
+                + head->getHeaderPrimaryLength(at), "The primary tube" + whose)) return loaded;
+    }
+
     if (!engine->getUnknownPipeModel().empty()) {
         loaded->warnings += "There is no pipe model \"" + engine->getUnknownPipeModel()
             + "\": the pipes are \"euler\". The models are \"euler\", \"waveguide\" and \"lumped\".\n";
