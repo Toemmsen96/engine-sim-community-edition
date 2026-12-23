@@ -588,8 +588,52 @@ TEST(WaveguidePipeTests, StrongPulsesThroughANarrowPipeStayWithinTheSpeedOfSound
     }
 }
 
+// Behind a restriction with many bars before it, all that the choked nozzle lets through goes through the pipe, whatever
+// is in it. A waveguide's flow stuck where its open end first reached the speed of sound, at 0.4 of that with 14 bar.
+TEST(WaveguidePipeTests, AChokedRestrictionSetsTheFlow) {
+    constexpr double T = 900.0, FluidStep = 12.5e-6;
+    const auto flowOf = [&](auto pipe, double pressure, bool isPacked) {
+        using Pipe = decltype(pipe);
+        GasPipe::Section section = plain(0.45, 0.05);
+        if (isPacked) {
+            section.kind = GasPipe::Kind::Packed;
+            section.packingArea = 5.25 * section.area;
+            section.packing = 0.5;
+        }
+        typename Pipe::Parameters params;
+        params.sections = { section };
+        params.temperature = params.wallTemperature = T;
+        params.heatTransfer = 0;
+        pipe.initialize(params);
+        GasSystem tank;
+        tank.initialize(pressure, 1000.0, T);
+        typename Pipe::End start, end;
+        start.type = Pipe::End::Type::Orifice;
+        start.volume = &tank;
+        start.flowK = 0.4 * section.area / std::sqrt(GasPipe::molarMass());
+        end.type = Pipe::End::Type::Open;
+        constexpr int Steps = 12000;
+        double gas = 0;
+        for (int k = 0; k < Steps; ++k) {
+            pipe.step(FluidStep, start, end);
+            if (k >= Steps / 2) gas += pipe.endMass();
+        }
+        const double gamma = GasSystem::heatCapacityRatioAt(T);
+        const double choked = GasPipe::molarMass() * GasSystem::flowRate(start.flowK, pressure, Atmosphere, T, T, gamma,
+            GasSystem::chokedFlowLimitFor(gamma), GasSystem::chokedFlowRateFor(gamma));
+        return gas / (Steps / 2 * FluidStep) / choked;
+    };
+    for (const double pressure : { 5e5, 9e5, 15e5 }) {
+        for (const bool isPacked : { false, true }) {
+            EXPECT_NEAR(flowOf(WaveguidePipe(), pressure, isPacked), 1.0, 0.03) << pressure << " Pa, packed: " << isPacked;
+            EXPECT_NEAR(flowOf(GasPipe(), pressure, isPacked), 1.0, 0.03) << pressure << " Pa, GasPipe, packed: " << isPacked;
+        }
+    }
+}
+
 // Strong pulses through a silencer that ends in a small volume let through as much gas as in GasPipe's. Where the waves
 // had reached the speed of sound, the packing was credited with gas that they never brought: 12 % too little came through.
+// And with 14 bar 38 % too much seemed to: GasPipe took no more than the speed of sound carried at the pressure it had.
 TEST(WaveguidePipeTests, StrongPulsesThroughASilencerCarryAsMuchGasAsGasPipes) {
     constexpr double T = 547.0, FluidStep = 12.5e-6, Rate = 13.0;
     const auto gasThrough = [&](auto pipe, double peak, double packing) {
@@ -624,7 +668,7 @@ TEST(WaveguidePipeTests, StrongPulsesThroughASilencerCarryAsMuchGasAsGasPipes) {
         }
         return gas;
     };
-    const double cases[][2] = { { 300000.0, 0.15 }, { 600000.0, 0.5 }, { 600000.0, 0.15 } };
+    const double cases[][2] = { { 300000.0, 0.15 }, { 600000.0, 0.5 }, { 600000.0, 0.15 }, { 1400000.0, 0.5 } };
     for (const auto &c : cases) {
         const double expected = gasThrough(GasPipe(), c[0], c[1]);
         EXPECT_NEAR(gasThrough(WaveguidePipe(), c[0], c[1]) / expected, 1.0, 0.08) << c[0] << " Pa, packing " << c[1];

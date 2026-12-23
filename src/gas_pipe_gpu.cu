@@ -315,6 +315,14 @@ namespace {
         const float u = solve(f, c, guess, slope);
         float rho, d;
         state(u, rho, d);
+        // More than the pipe takes at the speed of sound (see GasPipe::orifice).
+        if (u >= c) {
+            const float flow = nozzle(k, dv, up, d, PA) / faceArea;
+            if (flow > rho * u) {
+                d = (PA + d) * (flow / (rho * u)) - PA;
+                rho = flow / u;
+            }
+        }
         const float enthalpy = end.enthalpyPerMol / Molar;
         return { -sign * rho * u, rho * u * u + d, -sign * rho * u * enthalpy };
     }

@@ -522,9 +522,13 @@ double WaveguidePipe::slowestBack(double x, double pa) {
     return (4.0 * x - WaveExponent * pa) / 6;
 }
 
-// The same for a wave going in: the strongest that may meet one of x coming back.
+// The same for a wave going in: the strongest that may meet one of x coming back, for a tenth more than the speed of
+// sound. With just that, it was the wave that an open end had sent back for the last one at its own limit, each allowed
+// no more than the other already had: a pipe's flow stuck where it had first reached the speed of sound, at a sixth of
+// GasPipe's with 14 bar behind it. (1.05 to 1.4 give the same.)
 double WaveguidePipe::fastestOn(double x, double pa) {
-    return (6.0 * x + WaveExponent * pa) / 4;
+    constexpr double Mach = 1.1;
+    return ((5 + Mach) * x + Mach * WaveExponent * pa) / (5 - Mach);
 }
 
 // The mass flow out of a section, through a face where a wave of a arrives and one of x leaves.

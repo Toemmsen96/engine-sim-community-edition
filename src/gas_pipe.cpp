@@ -419,6 +419,16 @@ GasPipe::Flux GasPipe::orifice(const End &end, const Primitive &w, double sign, 
     const double u = solve(f, c);
     double rho, p;
     state(u, rho, p);
+    // Where the restriction lets through more than the pipe takes at the speed of sound, all of it comes in at that
+    // speed, and presses as hard as it takes. Counted as dense as the gas already there, no more came in than flowed
+    // on: a silencer stood at 1.3 bar with 12 behind the valve, and took a third of its gas.
+    if (u >= c) {
+        const double flow = nozzle(pv, Tv, p, gamma) / faceArea;
+        if (flow > rho * u) {
+            p *= flow / (rho * u);
+            rho = flow / u;
+        }
+    }
     const double enthalpy = end.enthalpyPerMol / M;
     return { -sign * rho * u, rho * u * u + p, -sign * rho * u * enthalpy };
 }
