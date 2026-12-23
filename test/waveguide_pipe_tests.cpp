@@ -227,3 +227,29 @@ TEST(WaveguidePipeTests, APulseLosesOnlyWhatTheSectionsTake) {
         EXPECT_NEAR((p.totalMass() - before) / (after - before), 1.0, 0.05);
     }
 }
+
+// A strong steady flow (about Mach 0.35) through many junctions: every section counts the gas that its pressure and
+// temperature say it holds. The walls' friction lowers the density along the pipe, and each side of a junction must
+// count the flow at its own: at one density for both, the waves lost gas at every junction, each section counted a
+// tenth more than it held (four times as much under a full load), and the pipes blew up in the end.
+TEST(WaveguidePipeTests, SectionsHoldTheGasTheyCountInAStrongFlow) {
+    WaveguidePipe p;
+    const WaveguidePipe::Section piece = plain(0.25, 0.05);
+    initialize(p, std::vector<WaveguidePipe::Section>(8, piece));
+    GasSystem tank;
+    WaveguidePipe::End start, end;
+    start.type = WaveguidePipe::End::Type::Orifice;
+    start.volume = &tank;
+    start.flowK = 0.4 * piece.area / std::sqrt(WaveguidePipe::molarMass());
+    end.type = WaveguidePipe::End::Type::Open;
+    for (int k = 0; k < 48000; ++k) {
+        tank.initialize(Atmosphere + 60000.0, 1000.0, Room);
+        p.step(Step, start, end);
+    }
+    EXPECT_GT(p.endMassFlow(), 0.2);
+    double held = 0;
+    for (int i = 0; i < p.sectionCount(); ++i) {
+        held += p.pressureAt(i) * WaveguidePipe::molarMass() / (constants::R * p.temperature(i)) * piece.area * piece.length;
+    }
+    EXPECT_NEAR(p.totalMass() / held, 1.0, 0.02);
+}

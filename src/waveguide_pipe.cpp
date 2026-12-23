@@ -115,7 +115,8 @@ namespace {
             }
         }
 
-        double psi(double r, double g) const {
+        // psi^2.
+        double psi2(double r, double g) const {
             // A ratio that is no number (a pipe gone wrong) passes nothing, rather than reading outside the table.
             // One below zero, as the search for an end's pressure may try, is choked.
             if (std::isnan(r)) return 0;
@@ -125,7 +126,7 @@ namespace {
             const double s = x - i, t = y - j;
             const double low = square[j][i] + (square[j][i + 1] - square[j][i]) * s;
             const double high = square[j + 1][i] + (square[j + 1][i + 1] - square[j + 1][i]) * s;
-            return std::sqrt(std::max(low + (high - low) * t, 0.0));
+            return std::max(low + (high - low) * t, 0.0);
         }
     };
 
@@ -368,50 +369,50 @@ double WaveguidePipe::orifice(EndState &e, const SectionState &s, double k, floa
     // p alone, an intake runner's charge lost its speed at the valve, and the engines breathed less than with
     // the Euler pipes, more so the faster they ran (the F20C at 8100 rpm 15% less torque, 9% with it).
     const double perDensity = M / (R * Tp);
+    // What the waves bring less what the restriction lets through, both squared and with their signs: the flow
+    // through it goes with the root of the drop, infinitely steep where the flow turns round, its square doesn't.
     const auto g = [&](double x) {
-        const double flow = flowOf(x);
+        const double flow = flowOf(x), squared = flow * std::abs(flow);
         const double p = pressureOf(x, pa);
         const double after = std::max(pv - soften * flow, 0.0);
-        if (after >= p) return flow - fromVolume * after * table.psi(p / after, gv);
+        if (after >= p) return squared - fromVolume * fromVolume * after * after * table.psi2(p / after, gv);
         const double density = p * perDensity;
         const double u = flow / (density * s.area);
         const double total = p + 0.5 * density * u * u;
-        return flow + perPipe * total * table.psi(std::min(after / total, 1.0), gp);
+        return squared + perPipe * perPipe * total * total * table.psi2(std::min(after / total, 1.0), gp);
     };
 
+    // With no flow the face stands at `shut`, with no drop across the restriction at `volume`; g rises with x
+    // and changes its sign between the two.
     const double volume = invariantOf(pv, pa);
-    double a = shut, fa = g(shut), b = volume, fb = g(volume);
-    if (fa == 0 || a == b) return shut;
-    if (fb == 0) return volume;
-    if ((fa < 0) == (fb < 0)) return (std::abs(fa) < std::abs(fb)) ? a : b;
-    const double tolerance = 1e-3;
-    // The last step's face is close: if it lies between, the bracket closes in from it.
-    if ((e.guess - a) * (e.guess - b) < 0) {
-        const double fg = g(e.guess);
-        if (fg == 0) return e.guess;
-        if ((fg < 0) == (fa < 0)) { a = e.guess; fa = fg; }
-        else { b = e.guess; fb = fg; }
-    }
-    int side = 0;
-    double x = 0.5 * (a + b);
-    for (int i = 0; i < 40 && std::abs(b - a) > tolerance; ++i) {
-        x = (a * fb - b * fa) / (fb - fa);
-        const double fx = g(x);
-        if (fx == 0) break;
-        if ((fx < 0) == (fa < 0)) {
-            a = x;
-            fa = fx;
-            if (side == -1) fb *= 0.5;
-            side = -1;
+    if (shut == volume) return shut;
+    double low = std::min(shut, volume), high = std::max(shut, volume);
+    constexpr double Tolerance = 1e-2;
+    // The face stands at about the same share of the way between them as in the last step, and g rises about as
+    // fast as it did there: by the secant from those it takes three tries. Where that goes slowly, the bracket
+    // halves.
+    double x = shut + e.share * (volume - shut);
+    double fx = g(x), slope = e.slope, last = high - low;
+    for (int i = 0; i < 60; ++i) {
+        if (!(fx != 0)) break;
+        ((fx < 0) ? low : high) = x;
+        if (high - low < Tolerance) break;
+        double next = x - fx / slope;
+        if (!(next > low && next < high) || (i > 2 && std::abs(next - x) > 0.5 * last)) next = 0.5 * (low + high);
+        const double moved = next - x;
+        if (std::abs(moved) < Tolerance) {
+            x = next;
+            break;
         }
-        else {
-            b = x;
-            fb = fx;
-            if (side == 1) fa *= 0.5;
-            side = 1;
-        }
+        last = std::abs(moved);
+        const double fn = g(next);
+        const double steepness = (fn - fx) / moved;
+        if (steepness > 0) slope = steepness;
+        x = next;
+        fx = fn;
     }
-    e.guess = x;
+    e.share = std::clamp((x - shut) / (volume - shut), 0.0, 1.0);
+    e.slope = slope;
     return x;
 }
 
@@ -421,7 +422,7 @@ float WaveguidePipe::endWave(EndState &e, const SectionState &s, float arriving,
     if (end.type == End::Type::Closed || (end.type == End::Type::Orifice && end.flowK <= 0)) {
         *flowIn = 0;
         *face = pressureOf(2.0 * arriving, pa) - pa;
-        e.guess = 2.0 * arriving;
+        e.share = 0;
         return arriving;
     }
 
@@ -456,7 +457,7 @@ float WaveguidePipe::endWave(EndState &e, const SectionState &s, float arriving,
         if (2.0 * arriving > volume) {
             // The volume's pressure as at the end of the step, having taken in what flows (see orifice): it
             // rises by the stiffness times the mass, and its x by that over dp/dx = y^6.
-            const double r = s.density;
+            const double r = densityRatio(volume, pa);
             const double y = ratioOf(volume, pa);
             const double soften = e.stiffness * m_dt * s.stepAdmittance * r / (y * y * y * y * y * y);
             double outflow = s.stepAdmittance * r * (2.0 * arriving - volume) / (1 + soften);
@@ -469,7 +470,6 @@ float WaveguidePipe::endWave(EndState &e, const SectionState &s, float arriving,
             }
             *flowIn = -outflow;
             *face = pressureOf(x, pa) - pa;
-            e.guess = x;
             return static_cast<float>(x - arriving);
         }
     }
@@ -532,7 +532,9 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
             leaving[l.backward] = static_cast<float>(backward);
             // Through the end of the one and the start of the other, towards the pipe's end: the same but for
             // what went into the packing.
-            const double through = 0.5 * (y5 * Yl * (a - backward) + y5 * Yr * (forward - b));
+            const double perPascal = 5 / (WaveExponent * m_ambientPressure * y);
+            const double denseL = 1 + perPascal * (a + backward - p0), denseR = 1 + perPascal * (b + forward - p0);
+            const double through = 0.5 * y5 * (denseL * Yl * (a - backward) + denseR * Yr * (forward - b));
             out = through + 0.5 * into;
             in = through - 0.5 * into;
         }
@@ -542,10 +544,23 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
             // sign.
             // Without a loss that is p = 2 (Yl a + Yr b) / (Yl + Yr) on both sides.
             // The loss is a pressure, over dp/dx = y^6 in x.
-            const double y6 = y5 * y, Gl = y5 * Yl, Gr = y5 * Yr;
-            const double d = 2.0 * (static_cast<double>(a) - b), sum = 1 / Gl + 1 / Gr + l.resistance / y6;
-            const double k = ((d >= 0) ? l.lossForward : l.lossBackward) / y6;
-            const double q = 2 * d / (sum + std::sqrt(sum * sum + 4 * k * std::abs(d)));
+            const double y6 = y5 * y, resistance = l.resistance / y6;
+            const double d = 2.0 * (static_cast<double>(a) - b);
+            const double k = ((d >= 0) ? l.lossForward : l.lossBackward) / y6, fourKD = 4 * k * std::abs(d);
+            double Gl = y5 * Yl, Gr = y5 * Yr;
+            const auto flow = [&]() {
+                const double sum = 1 / Gl + 1 / Gr + resistance;
+                return 2 * d / (sum + std::sqrt(sum * sum + fourKD));
+            };
+            double q = flow();
+            // Each side counts it as dense as at its own face, before the loss or after it, as its section does
+            // at the other end. At the density of p0 on both sides, a steady flow left each section at another
+            // density than it came in with: its waves lost gas at every junction, the lead made up for it without
+            // end, and at Mach 0.4 a section counted four times the gas its waves held.
+            const double perPascal = 5 / (WaveExponent * m_ambientPressure * y);
+            Gl *= std::max(1 + perPascal * (2.0 * a - q / Gl - p0), 0.1);
+            Gr *= std::max(1 + perPascal * (2.0 * b + q / Gr - p0), 0.1);
+            q = flow();
             leaving[l.backward] = static_cast<float>(a - q / Gl);
             leaving[r.forward] = static_cast<float>(b + q / Gr);
             out = in = q;
@@ -691,13 +706,14 @@ void WaveguidePipe::settle(double dt, int steps) {
         const double gamma = GasSystem::heatCapacityRatioAt(s.temperature);
         s.pressure = std::max(pressureOf(s.meanInvariant, m_ambientPressure), 1000.0);
         s.kappa = (gamma - 1) / gamma;
-        // A wave of x travels (gamma + 1) / (2 gamma) x / pa faster than the gas's sound at pa, a0 = c / y.
+        // A wave of x travels (gamma + 1) / (2 gamma) x / pa faster than the gas's sound at pa, a0 = c / y: sooner by
+        // L / v^2 of that, for v = c + u or c - u.
         const double perPascal = s.length * (gamma + 1) / (2 * gamma) * fs / (s.c * s.ratio * m_ambientPressure);
         for (const int line : { s.forward, s.backward }) {
             const double speed = (line == s.forward) ? s.c + u : s.c - u;
             const double room = bank.m_mask[line] + 1 - MaxShift - 4;
             bank.m_targetDelay[line] = static_cast<float>(std::clamp(s.length * fs / speed, 3.0, room));
-            bank.m_targetSamplesPerPascal[line] = static_cast<float>(perPascal);
+            bank.m_targetSamplesPerPascal[line] = static_cast<float>(perPascal * (s.c / speed) * (s.c / speed));
         }
     }
     settleLiners(dt);
@@ -980,7 +996,6 @@ void WaveguideBank::build(double dt) {
             }
         }
         for (int i = 0; i < 2; ++i) {
-            pipe->m_ends[i].guess = invariantOf(pipe->m_initialPressure, pipe->m_ambientPressure);
             // An open end reflects wavelengths much longer than its radius and radiates shorter ones.
             const WaveguidePipe::SectionState &s = (i == 0) ? pipe->m_sections.front() : pipe->m_sections.back();
             const double radius = std::sqrt(s.area / constants::pi);

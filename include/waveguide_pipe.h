@@ -198,8 +198,11 @@ class WaveguidePipe {
 
         struct EndState {
             End end;
-            // The face's pressure in the last step, where the next solve starts.
-            double guess = 0;
+            // Where the last step's face stood between that of a shut end (0) and the volume's pressure (1): the next
+            // solve starts there.
+            double share = 0;
+            // How fast what a restriction lets through strayed from the waves' flow with the face's pressure there.
+            double slope = 0;
             // How much the volume's pressure changes for each kg that flows in or out (Pa/kg), as it is
             // squeezed or let expand: 0 for the open air.
             double stiffness = 0;
