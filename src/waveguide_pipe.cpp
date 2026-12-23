@@ -69,8 +69,12 @@ namespace {
     }
 
     // The most of a section's gas that is told apart as having come in last through either of its faces: and in a pipe
-    // that hot gas is blown back into (see Parameters::followsHotGas), which is one piece up to this length (m).
-    constexpr double SlugShare = 0.4, HotSlugShare = 0.8, HotPieceLength = 0.6;
+    // that hot gas is blown back into (see Parameters::followsHotGas).
+    constexpr double SlugShare = 0.4, HotSlugShare = 0.8;
+    // Such a pipe is one piece up to the first length (m). A longer one is cut in two, so that waves meet each other about
+    // where they do: in one piece, the wave that fills the cylinder came too late, and a 4AGE at 7500 rpm made 15 % too
+    // much torque. The piece at the valve is this share of it, for the hot gas to stay within, but no longer than that.
+    constexpr double HotWholeLength = 0.24, HotValveShare = 0.8, HotPieceLength = 0.6;
     // How fast a delay glides to where the temperature and the flow put it, in steps per step: the 0.2 % it
     // bends the pitch while it moves is below hearing, and a cold exhaust warms in about half a second.
     constexpr float DelayGlide = 0.002f;
@@ -276,8 +280,12 @@ void WaveguidePipe::initialize(const Parameters &params) {
         // longer than a strong wave can steepen along, at no more than MaxShiftRate a step.
         const bool packed = params.packing && s.kind == Kind::Packed && s.packingArea > 0;
         const double longest = packed ? LinerSpacing : (params.drawsAir && index + 1 == params.sections.size()) ? AirPiece
-            : params.followsHotGas ? HotPieceLength : MaxPieceLength;
-        const int pieces = std::clamp(static_cast<int>(std::ceil(state.length / longest)), packed ? 2 : 1, MaxPieces);
+            : MaxPieceLength;
+        const bool hot = params.followsHotGas && index + 1 == params.sections.size();
+        const double atValve = std::min(HotValveShare * state.length, HotPieceLength);
+        const int pieces = !hot ? std::clamp(static_cast<int>(std::ceil(state.length / longest)), packed ? 2 : 1, MaxPieces)
+            : state.length <= HotWholeLength ? 1
+            : 1 + std::clamp(static_cast<int>(std::ceil((state.length - atValve) / HotPieceLength)), 1, MaxPieces - 1);
         state.length /= pieces;
         if (index >= params.losses.size()) {
             Section piece = s;
@@ -300,6 +308,7 @@ void WaveguidePipe::initialize(const Parameters &params) {
         for (int k = 0; k < pieces; ++k) {
             SectionState piece = state;
             piece.length = state.length * pieces * weights[k] / sum;
+            if (hot && pieces > 1) piece.length = (k + 1 == pieces) ? atValve : (state.length * pieces - atValve) / (pieces - 1);
             m_sections.push_back(piece);
             cutFrom.push_back(packed ? static_cast<int>(index) : -1);
         }
@@ -1194,8 +1203,9 @@ void WaveguidePipe::settle(double dt, int steps) {
         // A wave of x travels (gamma + 1) / (2 gamma) x / pa faster than the gas's sound at pa, a0 = c / y: sooner by
         // L / v^2 of that, for v = c + u or c - u.
         // Hot gas blown back into a runner lies at its valve, where what rings behind the shut valve hardly moves: its
-        // waves are as fast as in the rest of its gas. At the mean temperature they were 3 % too fast.
-        const double sound = m_followsHotGas ? s.c * std::sqrt(std::min(s.restTemperature / s.temperature, 1.0)) : s.c;
+        // waves are as fast as in the gas at the plenum. At the mean temperature they were 3 % too fast.
+        const double sound = m_followsHotGas
+            ? s.c * std::sqrt(std::min(m_sections.front().restTemperature / s.temperature, 1.0)) : s.c;
         const double perPascal = s.length * (gamma + 1) / (2 * gamma) * fs / (sound * s.ratio * m_ambientPressure);
         for (const int line : { s.forward, s.backward }) {
             const double speed = (line == s.forward) ? sound + u : sound - u;

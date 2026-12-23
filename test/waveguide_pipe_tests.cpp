@@ -667,6 +667,48 @@ TEST(WaveguidePipeTests, HotGasBlownBackPushesTheChargeOut) {
     EXPECT_GT(plainly.net, 1.25 * expected.net);
 }
 
+// At high revs the wave that the piston's suction sends up a runner comes back to fill the cylinder before the valve shuts,
+// and what it meets on its way sets when. In a single piece the waves met each other too late: this runner's flow was 16 %
+// off, and a 4AGE at 7500 rpm made 15 % too much torque.
+TEST(WaveguidePipeTests, ARunnerFillsTheCylinderInTimeAtHighRevs) {
+    constexpr double FluidStep = 12.5e-6, Cycle = 0.016, Open = 0.0056;
+    const auto flowOf = [&](auto pipe) {
+        using Pipe = decltype(pipe);
+        typename Pipe::Parameters params;
+        params.sections = { plain(0.33, 0.0458) };
+        params.temperature = 300.0;
+        params.wallTemperature = 333.0;
+        if constexpr (std::is_same_v<Pipe, WaveguidePipe>) params.followsHotGas = true;
+        pipe.initialize(params);
+        GasSystem plenum, cylinder;
+        plenum.initialize(0.97 * Atmosphere, 1000.0, 300.0);
+        typename Pipe::End start, end;
+        start.type = Pipe::End::Type::Volume;
+        start.volume = &plenum;
+        end.type = Pipe::End::Type::Orifice;
+        end.volume = &cylinder;
+        std::vector<double> flow;
+        const int cycle = static_cast<int>(std::lround(Cycle / FluidStep));
+        for (int k = 0; k < 6 * cycle; ++k) {
+            const double t = std::min((k % cycle) * FluidStep / Open, 1.0);
+            // Down to half a bar as the piston goes, and up to 1.45 as the runner fills it.
+            const double pressure = 1 - 0.6 * std::sin(constants::pi * std::min(1.25 * t, 1.0)) + 0.45 * t * t;
+            cylinder.initialize(pressure * Atmosphere, 1000.0, 330.0);
+            end.flowK = 1.2 * std::sin(constants::pi * t) * plain(1, 0.0458).area / std::sqrt(GasPipe::molarMass());
+            pipe.step(FluidStep, start, end);
+            if (k >= 5 * cycle) flow.push_back(pipe.endMassFlow());
+        }
+        return flow;
+    };
+    const std::vector<double> expected = flowOf(GasPipe()), flow = flowOf(WaveguidePipe());
+    double off = 0, all = 0;
+    for (size_t i = 0; i < flow.size(); ++i) {
+        off += (flow[i] - expected[i]) * (flow[i] - expected[i]);
+        all += expected[i] * expected[i];
+    }
+    EXPECT_LT(std::sqrt(off / all), 0.1);
+}
+
 // A runner's mouth radiates short waves into the plenum. Reflected in full, they rang on between it and the shut valve,
 // and engine bays whistled at 4 to 8 kHz. Long ones still come back: they are what fills the cylinders.
 TEST(WaveguidePipeTests, ARunnersMouthRadiatesShortWaves) {
