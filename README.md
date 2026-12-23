@@ -33,6 +33,8 @@ The panel on the right (F4 hides it) is the editor:
 
 Engines written for the original simulator lack the settings for the simulated pipes, intake and mechanical sound. The editor adds them on opening, unless you untick *when opening*. *Keep it idling* works the throttle as an idle valve does, as some of the engines here stall without it. The engines that come with the simulator are never overwritten: yours are saved in `~/engine-sim/engines`, and sounds in `~/engine-sim/sounds`.
 
+The engines of touge2k's cars are in `assets/engines/touge2k`. They are made to sound right, not to measure right: what the script knows of the real engine and what it estimates stands at its top.
+
 The keys are those of the original (see "How do I use it?" below). Sound can also be rendered without a window:
 
 ```

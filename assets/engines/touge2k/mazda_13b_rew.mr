@@ -1,0 +1,266 @@
+// Mazda 13B-REW for engine-sim, which makes the engine sound. The torque the car drives with comes from
+// the game's own engine data; this file only has to sound right. Begun from a 13B script of our own and the
+// community's "Prime Meridian" twin rotor, with the street engine's sizes and this fork's sound settings.
+// Needs the fork's Wankel support (wankel_engine, wankel_rotor, add_rotor).
+//
+// Known: two rotors of 654 cc, rotor radius (centre to apex) 105 mm, eccentricity 15 mm, rotor width
+// 80 mm, compression 9.0:1. The rotors sit half a turn of the eccentric shaft apart, so the engine fires
+// twice in every turn of it, as an inline four does. Port timing, runner sizes and the exhaust are
+// estimates. engine-sim has no turbochargers: the engine breathes as a naturally aspirated 13B, and the
+// two turbines only appear as a wide, damping chamber at the front of the exhaust.
+
+import "engine_sim.mr"
+
+units units()
+constants constants()
+impulse_response_library ir_lib()
+
+// One cycle of a rotor face takes three turns of the eccentric shaft.
+label cycle(3 * 360 * units.deg)
+
+private node wires {
+    output wire1: ignition_wire();
+    output wire2: ignition_wire();
+}
+
+// How much faster than the mixture's laminar speed the flame burns, against the turbulence in the
+// chamber relative to that speed. The rotor sweeps the charge along the chamber from the trailing to the
+// leading side as it passes top dead centre, which stirs it more than its slow centre speed suggests.
+private node rotary_flame_speed {
+    alias output __out:
+        function(5.0)
+            .add_sample(0.0, 3.0)
+            .add_sample(5.0, 3.0 * 5.0)
+            .add_sample(10.0, 3.0 * 10.0)
+            .add_sample(15.0, 3.0 * 15.0)
+            .add_sample(20.0, 3.0 * 20.0)
+            .add_sample(25.0, 3.0 * 25.0)
+            .add_sample(30.0, 3.0 * 30.0)
+            .add_sample(35.0, 3.0 * 35.0)
+            .add_sample(40.0, 3.0 * 40.0)
+            .add_sample(45.0, 3.0 * 45.0)
+            .add_sample(60.0, 3.0 * 60.0)
+            .add_sample(80.0, 3.0 * 80.0);
+}
+
+// A port in the housing wall. Its flow, against how much of the chamber's arc faces it, rises steeply as
+// the apex seal uncovers its edge and then holds: the port's own area limits it. The steep opening gives
+// the rotary its rasp; engine-sim's default port, whose flow rises evenly over the whole arc, opens so
+// gently that each pulse comes out nearly a sine wave.
+private node rotary_port {
+    input start_angle;
+    input end_angle;
+    input max_flow_rate;
+    alias output __out:
+        wankel_peripheral_port(
+            start_angle: start_angle,
+            end_angle: end_angle,
+            flow_rate: flow_rate
+        );
+
+    function flow_rate()
+    flow_rate
+        .add_sample(0.0, 0.0)
+        .add_sample(0.02, max_flow_rate * 0.3)
+        .add_sample(0.05, max_flow_rate * 0.65)
+        .add_sample(0.1, max_flow_rate * 0.9)
+        .add_sample(0.15, max_flow_rate)
+        .add_sample(1.0, max_flow_rate)
+}
+
+public node mazda_13b_rew {
+    alias output __out: engine;
+
+    wires wires()
+
+    wankel_engine engine(
+        name: "Mazda 13B-REW",
+        starter_torque: 80 * units.lb_ft,
+        starter_speed: 280 * units.rpm,
+        redline: 8000 * units.rpm,
+        // Gasoline's real lower heating value; engine-sim's default of 48.1 MJ/kg is high.
+        fuel: fuel(
+            max_burning_efficiency: 1.0,
+            energy_density: 43.5 * units.kJ / units.g,
+            turbulence_to_flame_speed_ratio: rotary_flame_speed()
+        ),
+        hf_gain: 0.01,
+        noise: 1.0,
+        jitter: 0.2,
+        simulation_frequency: 20000,
+        // See bmw_m50b25.mr for these.
+        exhaust_heat_transfer: 1.0,
+        exhaust_wall_temperature: 750.0 * units.K,
+        combustion_variation: 0.1,
+        // No valves or pistons: only the combustion knocks the housings.
+        mechanical_volume: 0.5,
+        // The long, thin chamber loses much of its heat to the housing and rotor.
+        heat_transfer_coefficient: 1000.0,
+        block_temperature: 430.0 * units.K,
+        rotor_calculation_quality: 2048,
+        rotor_housing_resolution: 2048
+    )
+
+    label eccentricity(15.0 * units.mm)
+    label rotor_radius(105.0 * units.mm)
+    label rotor_depth(80.0 * units.mm)
+    // The recess in each rotor face, which sets the compression: 9.0:1 on 654 cc leaves 82 cc.
+    label rotor_recess(44 * units.cc)
+    label rotor_mass(4.6 * units.kg)
+
+    // Port and spark plug positions round the housing.
+    label intake_port_start(138 * units.deg)
+    label intake_port_end(158 * units.deg)
+    label exhaust_port_start(215 * units.deg)
+    label exhaust_port_end(240 * units.deg)
+    label spark_angle(30 * units.deg)
+
+    label flywheel_mass(7.5 * units.kg)
+    label flywheel_radius(5.5 * units.inch)
+
+    crankshaft c0(
+        throw: eccentricity,
+        flywheel_mass: flywheel_mass,
+        mass: 6.0 * units.kg,
+        friction_torque: 12.0 * units.lb_ft,
+        moment_of_inertia:
+            disk_moment_of_inertia(mass: flywheel_mass, radius: flywheel_radius)
+            + disk_moment_of_inertia(mass: 6 * units.kg, radius: 8.0 * units.cm),
+        position_x: 0.0,
+        position_y: 0.0,
+        tdc: 0.0
+    )
+
+    rod_journal rj0(angle: 0.0 * units.deg)
+    rod_journal rj1(angle: 180.0 * units.deg)
+    c0
+        .add_rod_journal(rj0)
+        .add_rod_journal(rj1)
+
+    engine.add_crankshaft(c0)
+
+    wankel_rotor rotor0(
+        mass: rotor_mass,
+        moment_of_inertia: disk_moment_of_inertia(mass: rotor_mass, radius: 0.8 * rotor_radius),
+        radius: rotor_radius,
+        crown_gear_radius: 3 * eccentricity,
+        angle: 60 * units.deg,
+        depth: rotor_depth,
+        depression_volume: rotor_recess
+    )
+
+    // Half a turn of the shaft later, which turns the rotor a sixth as far.
+    wankel_rotor rotor1(
+        mass: rotor_mass,
+        moment_of_inertia: disk_moment_of_inertia(mass: rotor_mass, radius: 0.8 * rotor_radius),
+        radius: rotor_radius,
+        crown_gear_radius: 3 * eccentricity,
+        angle: 120 * units.deg,
+        depth: rotor_depth,
+        depression_volume: rotor_recess
+    )
+
+    intake intake(
+        plenum_volume: 3.0 * units.L,
+        plenum_cross_section_area: 30.0 * units.cm2,
+        intake_flow_rate: k_carb(600.0),
+        runner_flow_rate: k_carb(400.0),
+        runner_length: 12.0 * units.inch,
+        idle_flow_rate: k_carb(0.0),
+        idle_throttle_plate_position: 0.99,
+        velocity_decay: 0.5,
+
+        // Through the intercooler and the air-flow meter to the airbox. Estimated sizes.
+        audio_volume: 1.2,
+        intake_tube_length: 0.8 * units.m,
+        intake_tube_diameter: 7.0 * units.cm,
+        airbox_length: 0.35 * units.m,
+        airbox_diameter: 20.0 * units.cm,
+        airbox_absorption: 0.6,
+        snorkel_length: 0.2 * units.m,
+        snorkel_diameter: 7.0 * units.cm
+    )
+
+    // Both exhaust ports into the turbines, then a downpipe with a catalyst, a pre-silencer, the middle
+    // pipe and one rear silencer. Estimated sizes. The turbines and their housings are the wide first
+    // chamber (catalyst_*).
+    exhaust_system_parameters es_params(
+        outlet_flow_rate: k_carb(700.0),
+        primary_tube_length: 0.15 * units.m,
+        primary_flow_rate: k_carb(400.0),
+        velocity_decay: 1.0,
+        audio_volume: 1.0,
+        pipe_diameter: 2.75 * units.inch,
+        front_pipe_length: 0.6 * units.m,
+        catalyst_length: 0.6 * units.m,
+        catalyst_diameter: 3.6 * units.inch,
+        resonator_length: 0.55 * units.m,
+        resonator_diameter: 3.0 * units.inch,
+        mid_pipe_length: 1.1 * units.m,
+        muffler_length: 0.45 * units.m,
+        muffler_diameter: 6.0 * units.inch,
+        muffler_absorption: 0.5,
+        tailpipe_length: 0.2 * units.m
+    )
+    exhaust_system exhaust0(es_params, length: 150.0 * units.inch, impulse_response: ir_lib.mild_exhaust_0)
+
+    engine.add_rotor(
+        intake,
+        exhaust0,
+        rotor0,
+        rj0,
+        wires.wire1,
+        sound_attenuation: 0.78,
+        primary_length: 0.22 * units.m,
+        intake_port: rotary_port(intake_port_start, intake_port_end, k_carb(80)),
+        exhaust_port: rotary_port(exhaust_port_start, exhaust_port_end, k_carb(100)),
+        intake_runner_cross_section_area: 10.0 * units.cm2,
+        exhaust_cross_section_area: 9.0 * units.cm2,
+        spark_plug_angle: spark_angle
+    )
+
+    // The rear rotor's port is a little further from the turbine, so the two rotors' pulses differ.
+    engine.add_rotor(
+        intake,
+        exhaust0,
+        rotor1,
+        rj1,
+        wires.wire2,
+        sound_attenuation: 0.72,
+        primary_length: 0.28 * units.m,
+        intake_port: rotary_port(intake_port_start, intake_port_end, k_carb(80)),
+        exhaust_port: rotary_port(exhaust_port_start, exhaust_port_end, k_carb(100)),
+        intake_runner_cross_section_area: 10.0 * units.cm2,
+        exhaust_cross_section_area: 9.0 * units.cm2,
+        spark_plug_angle: spark_angle
+    )
+
+    // Leading plug timing, in degrees of the eccentric shaft.
+    function timing_curve(1000 * units.rpm)
+    timing_curve
+        .add_sample(0000 * units.rpm, 5 * units.deg)
+        .add_sample(1000 * units.rpm, 5 * units.deg)
+        .add_sample(2000 * units.rpm, 12 * units.deg)
+        .add_sample(3000 * units.rpm, 18 * units.deg)
+        .add_sample(4000 * units.rpm, 22 * units.deg)
+        .add_sample(5000 * units.rpm, 24 * units.deg)
+        .add_sample(6000 * units.rpm, 26 * units.deg)
+        .add_sample(8000 * units.rpm, 28 * units.deg)
+        .add_sample(9000 * units.rpm, 28 * units.deg)
+
+    // Each rotor's three faces fire one turn of the shaft apart; the rear rotor half a turn after the
+    // front. The game runs its own limiter; this one is a backstop.
+    engine.add_ignition_module(
+        ignition_module(timing_curve: timing_curve, rev_limit: 8700 * units.rpm, limiter_duration: 0.05)
+            .connect_wire(wires.wire1, (0.0 / 6.0) * cycle)
+            .connect_wire(wires.wire2, (1.0 / 6.0) * cycle)
+            .connect_wire(wires.wire1, (2.0 / 6.0) * cycle)
+            .connect_wire(wires.wire2, (3.0 / 6.0) * cycle)
+            .connect_wire(wires.wire1, (4.0 / 6.0) * cycle)
+            .connect_wire(wires.wire2, (5.0 / 6.0) * cycle)
+    )
+}
+
+public node main {
+    set_engine(mazda_13b_rew())
+}
