@@ -2,6 +2,7 @@
 
 #include <fstream>
 #include <sstream>
+#include <stdexcept>
 
 es_script::Compiler::Output *es_script::Compiler::s_output = nullptr;
 
@@ -70,10 +71,12 @@ bool es_script::Compiler::compile(const piranha::IrPath &path) {
 }
 
 es_script::Compiler::Output es_script::Compiler::execute() {
-    const bool result = m_program.execute();
-
-    if (!result) {
-        // Todo: Runtime error
+    m_errors.clear();
+    try {
+        if (!m_program.execute()) m_errors = m_program.getRuntimeError();
+    }
+    catch (const std::runtime_error &error) {
+        m_errors = error.what();
     }
 
     return *output();

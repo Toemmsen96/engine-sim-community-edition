@@ -226,7 +226,13 @@ std::unique_ptr<LoadedEngine> engine_loader::load(
             loaded->transmission = output->transmission;
             loaded->settings = output->applicationSettings;
             *output = es_script::Compiler::Output();
-            if (loaded->engine == nullptr) loaded->errors = "The script ran, but set no engine.";
+            const std::string &failure = compiler.getErrors();
+            if (loaded->engine == nullptr) {
+                loaded->errors = failure.empty() ? "The script ran, but set no engine." : failure;
+            }
+            else if (!failure.empty()) {
+                loaded->warnings += "The script stopped after it set its engine: " + failure + "\n";
+            }
         }
         else {
             loaded->errors = compiler.getErrors();

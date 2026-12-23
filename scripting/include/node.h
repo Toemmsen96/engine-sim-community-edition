@@ -4,6 +4,7 @@
 #include "piranha.h"
 
 #include <map>
+#include <stdexcept>
 #include <string>
 
 namespace es_script {
@@ -35,7 +36,7 @@ namespace es_script {
         template <typename T_Out>
         T_Out readAtomicInput(const std::string &name) {
             T_Out out;
-            (*m_inputMap[name].input)->fullCompute(&out);
+            compute(name, m_inputMap[name].input, &out);
 
             return out;
         }
@@ -45,7 +46,7 @@ namespace es_script {
                 if (i.second.type == InputTarget::Type::Atomic
                     || i.second.type == InputTarget::Type::Object)
                 {
-                    (*m_inputMap[i.first].input)->fullCompute(i.second.memoryTarget);
+                    compute(i.first, i.second.input, i.second.memoryTarget);
                 }
             }
         }
@@ -69,6 +70,16 @@ namespace es_script {
         }
 
     private:
+        // An input that the script's own node around this one (node x => __engine_sim__x) doesn't declare has nothing to
+        // compute it: reading it crashed. Nothing after it can run, so it ends the script (see Compiler::execute).
+        void compute(const std::string &name, piranha::pNodeInput *input, void *target) const {
+            if (input == nullptr || *input == nullptr) {
+                throw std::runtime_error(
+                    "The script's node for " + getBuiltinName() + " doesn't declare its input \"" + name + "\".");
+            }
+            (*input)->fullCompute(target);
+        }
+
         std::map<std::string, InputTarget> m_inputMap;
     };
 

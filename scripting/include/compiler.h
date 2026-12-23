@@ -39,6 +39,7 @@ namespace es_script {
         void setLogPath(const std::string &path) { m_logPath = path; }
         const std::string &getErrors() const { return m_errors; }
         bool compile(const piranha::IrPath &path);
+        // Runs what was compiled. Where the script fails, getErrors() says why, and the output is what it made until then.
         Output execute();
         void destroy();
 
