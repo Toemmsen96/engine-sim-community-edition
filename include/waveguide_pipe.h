@@ -168,8 +168,8 @@ class WaveguidePipe {
             // y^5, as last settled.
             double meanInvariant = 0, ratio = 1, density = 1;
 
-            // The temperature, the admittance and the speed of sound as each step uses them.
-            Glide stepTemperature, stepAdmittance, stepSpeed;
+            // The temperature, that of the rest, the admittance and the speed of sound as each step uses them.
+            Glide stepTemperature, stepRest, stepAdmittance, stepSpeed;
             // The mean pressure of its waves (absolute), and (gamma - 1) / gamma, by which its gas warms as
             // they compress it: (p / mean)^kappa, or near enough 1 + kappa (p - mean) / mean.
             double pressure = 101325.0, kappa = 0.2857;
@@ -277,6 +277,8 @@ class WaveguidePipe {
             double hotness = 1, owed = 0;
             // How much less room it takes at its speed and pressure at the face than at rest at the section's.
             double cooling = 1;
+            // How much hotter than the rest of the section's gas what passed last was, over about half of HotEdge.
+            double passed = 1;
             // Open, or an intake runner's mouth: the reflection's low-pass.
             float lowPass = 0, lowPassCoefficient = 1;
         };

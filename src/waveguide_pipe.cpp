@@ -20,8 +20,8 @@ namespace {
     // than MaxShift late, the front that ends the suction came 0.8 ms early to the plenum, before it had grown steep. (In
     // exhausts, twice as many blew up of those made up to be extreme.)
     constexpr float MaxLate = 120.0f;
-    // Over how much of the room for the gas that came in last its temperature is taken where it leaves, as fronts
-    // are never sharp.
+    // Over how much of the room for the gas that came in last its temperature is taken where it leaves, half of that
+    // from what has left already: fronts are never sharp.
     constexpr double HotEdge = 0.1;
     // How long the waves keep the room that hotter gas took beyond its mass (s), until the walls and the gas around it
     // have cooled it. Never given back, a runner's waves were pumped up; 3 to 8 ms fit GasPipe about as well.
@@ -264,6 +264,7 @@ void WaveguidePipe::initialize(const Parameters &params) {
         state.admittance = state.area * state.ratio / state.c;
         state.stepTemperature.set(state.temperature);
         state.restTemperature = state.temperature;
+        state.stepRest.set(state.restTemperature);
         state.stepSpeed.set(state.c);
         state.stepCool.set(1);
         state.stepPerAir.set(1);
@@ -530,8 +531,8 @@ double WaveguidePipe::orifice(EndState &e, const SectionState &s, double k, floa
     // far too little, and engine bays were up to 15 dB too quiet above 500 Hz.
     const double edge = HotEdge * s.slugRoom;
     const double hotOut = (m_followsHotGas && edge > 0)
-        ? std::clamp(s.slugs[&e - m_ends].temperature(edge, s.restTemperature) / s.restTemperature, 0.1, 10.0) : 1.0;
-    const double hotIn = m_followsHotGas ? std::clamp(Tv / Tp * s.temperature / s.restTemperature * e.cooling, 0.1, 10.0) : 1.0;
+        ? std::clamp(0.5 * (s.slugs[&e - m_ends].temperature(edge, s.restTemperature) / s.stepRest + e.passed), 0.1, 10.0) : 1.0;
+    const double hotIn = m_followsHotGas ? std::clamp(Tv / s.stepRest * e.cooling, 0.1, 10.0) : 1.0;
     const double intoWaves = fromVolume * hotIn, outOfWaves = perPipe * std::sqrt(hotOut);
     // Out of the pipe, the gas comes to the restriction with its speed: from p + rho u^2 / 2 at the face. From
     // p alone, an intake runner's charge lost its speed at the valve, and the engines breathed less than with
@@ -730,6 +731,7 @@ void WaveguidePipe::glideOn(const float *arriving, const float *leaving) {
     }
     for (SectionState &s : m_sections) {
         s.stepTemperature.step();
+        s.stepRest.step();
         s.stepAdmittance.step();
         s.airAdmittance = s.stepAdmittance;
         s.stepSpeed.step();
@@ -981,6 +983,10 @@ void WaveguidePipe::countEnds(const float *arriving, const float *leaving) {
         // u = m' R T / (p M A), and u^2 / (2 cp) = speed T^2.
         const double perKelvin = flowIn[i] * R / (p * M * s.area);
         const double speed = s.kappa * M / (2 * R) * perKelvin * perKelvin;
+        const auto passes = [&](double T) {
+            if (!m_followsHotGas || s.slugRoom <= 0) return;
+            m_ends[i].passed += (T / s.stepRest - m_ends[i].passed) * (1 - std::exp(-std::abs(in) / (0.5 * HotEdge * s.slugRoom)));
+        };
         if (i == 1 && m_airPieces > 0 && (in > 0 || last.hasAir())) {
             const double T = (in > 0) ? m_ambientTemperature : m_airTemperature;
             m_leftEnergy[i] -= in * (GasSystem::internalEnergyPerMol(T) + R * T) / M;
@@ -991,11 +997,23 @@ void WaveguidePipe::countEnds(const float *arriving, const float *leaving) {
             // pressure came back, and an F20C at 7500 rpm got 9 % less of it.
             const double rest = (m_ends[i].end.type == End::Type::Open) ? m_ambientTemperature : m_ends[i].end.temperature;
             const double T = 2 * rest / (1 + std::sqrt(1 + 4 * speed * rest));
-            enter(s, i, in, T * adiabatic(s.pressure / p, s.kappa));
+            const double entering = T * adiabatic(s.pressure / p, s.kappa);
+            enter(s, i, in, entering);
+            passes(entering);
             m_leftEnergy[i] -= in * m_ends[i].end.enthalpyPerMol / M;
         }
         else {
-            const double moving = leave(s, i, -in) * adiabatic(p / s.pressure, s.kappa);
+            double left = leave(s, i, -in);
+            passes(left);
+            if (m_followsHotGas && m_ends[i].end.type == End::Type::Orifice && m_ends[i].end.volume != nullptr) {
+                // As mixed as the waves have it (see orifice), and what heat that leaves out or adds stays the section's.
+                // Layer by layer, the cylinder's pressure had a kink where the last of its burnt gas came back into it, and
+                // the engine bays of a 4AGE and an F136 were 6 to 18 dB too loud at 1 to 2 kHz at 3000 rpm.
+                const double mixed = m_ends[i].hotness * s.stepRest;
+                s.heatIn += in * (mixed - left);
+                left = mixed;
+            }
+            const double moving = left * adiabatic(p / s.pressure, s.kappa);
             const double T = moving * (1 + speed * moving);
             m_leftEnergy[i] -= in * (GasSystem::internalEnergyPerMol(T) + R * T) / M;
         }
@@ -1159,6 +1177,7 @@ void WaveguidePipe::settle(double dt, int steps) {
         }
         s.admittance = s.area * s.ratio / s.c;
         s.stepTemperature.aim(s.temperature * s.cool, steps);
+        s.stepRest.aim(s.restTemperature, steps);
         // Its hot gas's: what the outside air among it makes of it follows in every step.
         s.stepAdmittance.aim(s.admittance * std::sqrt(s.cool), steps);
         s.stepSpeed.aim(s.c, steps);
