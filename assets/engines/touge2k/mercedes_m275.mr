@@ -1,0 +1,423 @@
+// Mercedes-Benz M275 of the SL 65 AMG Black Series for engine-sim, which makes the engine sound. The torque
+// the car drives with comes from the game's own engine data; this file only has to sound right. The banks and
+// wiring follow the S65B40's script, the heads its and the M50's, the turbines the 13B-REW's.
+//
+// Known (Daimler's M279 introduction, which lists the M275.981 beside it, and Mercedes' workshop diagram of
+// the M120): 60 degree V12, bore 82.6 mm, stroke 93 mm, rod 142.3 mm, compression 9.0:1, one cam per bank
+// with two inlet and one exhaust valve per cylinder and no cam adjustment, firing order
+// 1-12-5-8-3-10-6-7-2-11-4-9, cylinders 1-6 on the right bank and 7-12 on the left, both counted from the
+// front. A turbine housing cast into each bank's manifold, a catalyst right behind each turbine, and two
+// separate pipes to two rear silencers with a trapezoidal tip each side. 670 PS at 5,400 rpm, 1,000 Nm from
+// 2,200 to 4,200 rpm, 1.5 bar of boost. Idle speed, rev limit, cam timing, port flow, runner sizes and the
+// pipes' sizes are estimates.
+//
+// The order alternates banks, so each bank alone fires as an even inline six (1-5-3-6-2-4 on the right,
+// 12-8-10-7-11-9 on the left), the two 60 degrees apart. Each bank has its own exhaust, which hears only its
+// six: three pulses a turn, and the two pipes together six.
+//
+// engine-sim has no turbochargers: the engine breathes as a naturally aspirated V12 of 9.0:1, which makes
+// far less torque than the real one. The game's sound only uses the share of full torque, so that doesn't
+// matter. The turbine stands in the exhaust as a wide, damping chamber right behind a short collector, as on
+// the 13B-REW: it takes the sharp edges off the pulses before the pipes. Its whistle is the game's own.
+
+import "engine_sim.mr"
+
+units units()
+constants constants()
+impulse_response_library ir_lib()
+
+label cycle(2 * 360 * units.deg)
+
+private node wires {
+    output wire1: ignition_wire();
+    output wire2: ignition_wire();
+    output wire3: ignition_wire();
+    output wire4: ignition_wire();
+    output wire5: ignition_wire();
+    output wire6: ignition_wire();
+    output wire7: ignition_wire();
+    output wire8: ignition_wire();
+    output wire9: ignition_wire();
+    output wire10: ignition_wire();
+    output wire11: ignition_wire();
+    output wire12: ignition_wire();
+}
+
+// One cam on each bank works both the inlet and the exhaust valves; engine-sim needs them as two, which turn
+// together. Lobes in the order the cylinders were added to their bank, at each cylinder's top dead centre
+// of firing: the left bank 7-12, the right bank 1-6.
+private node m275_camshafts {
+    input intake_lobe_profile;
+    input exhaust_lobe_profile;
+    input intake_lobe_center;
+    input exhaust_lobe_center;
+    input base_radius;
+
+    output intake_cam_0: _intake_cam_0;
+    output exhaust_cam_0: _exhaust_cam_0;
+    output intake_cam_1: _intake_cam_1;
+    output exhaust_cam_1: _exhaust_cam_1;
+
+    camshaft_parameters params(advance: 0.0 * units.deg, base_radius: base_radius)
+    camshaft _intake_cam_0(params, lobe_profile: intake_lobe_profile)
+    camshaft _exhaust_cam_0(params, lobe_profile: exhaust_lobe_profile)
+    camshaft _intake_cam_1(params, lobe_profile: intake_lobe_profile)
+    camshaft _exhaust_cam_1(params, lobe_profile: exhaust_lobe_profile)
+
+    label rot360(360 * units.deg)
+
+    // Left bank: 7 fires at 420 degrees, 8 at 180, 9 at 660, 10 at 300, 11 at 540, 12 at 60.
+    _exhaust_cam_0
+        .add_lobe(rot360 - exhaust_lobe_center + 420 * units.deg)
+        .add_lobe(rot360 - exhaust_lobe_center + 180 * units.deg)
+        .add_lobe(rot360 - exhaust_lobe_center + 660 * units.deg)
+        .add_lobe(rot360 - exhaust_lobe_center + 300 * units.deg)
+        .add_lobe(rot360 - exhaust_lobe_center + 540 * units.deg)
+        .add_lobe(rot360 - exhaust_lobe_center + 60 * units.deg)
+    _intake_cam_0
+        .add_lobe(rot360 + intake_lobe_center + 420 * units.deg)
+        .add_lobe(rot360 + intake_lobe_center + 180 * units.deg)
+        .add_lobe(rot360 + intake_lobe_center + 660 * units.deg)
+        .add_lobe(rot360 + intake_lobe_center + 300 * units.deg)
+        .add_lobe(rot360 + intake_lobe_center + 540 * units.deg)
+        .add_lobe(rot360 + intake_lobe_center + 60 * units.deg)
+    // Right bank: 1 fires at 0 degrees, 2 at 480, 3 at 240, 4 at 600, 5 at 120, 6 at 360.
+    _exhaust_cam_1
+        .add_lobe(rot360 - exhaust_lobe_center + 0 * units.deg)
+        .add_lobe(rot360 - exhaust_lobe_center + 480 * units.deg)
+        .add_lobe(rot360 - exhaust_lobe_center + 240 * units.deg)
+        .add_lobe(rot360 - exhaust_lobe_center + 600 * units.deg)
+        .add_lobe(rot360 - exhaust_lobe_center + 120 * units.deg)
+        .add_lobe(rot360 - exhaust_lobe_center + 360 * units.deg)
+    _intake_cam_1
+        .add_lobe(rot360 + intake_lobe_center + 0 * units.deg)
+        .add_lobe(rot360 + intake_lobe_center + 480 * units.deg)
+        .add_lobe(rot360 + intake_lobe_center + 240 * units.deg)
+        .add_lobe(rot360 + intake_lobe_center + 600 * units.deg)
+        .add_lobe(rot360 + intake_lobe_center + 120 * units.deg)
+        .add_lobe(rot360 + intake_lobe_center + 360 * units.deg)
+}
+
+// Two inlet valves and one exhaust valve per cylinder: the inlet flows about as the M50's four-valve head
+// on a smaller bore, the single exhaust valve clearly less.
+private node m275_head {
+    input intake_camshaft;
+    input exhaust_camshaft;
+    input chamber_volume;
+    input flow_attenuation: 1.0;
+    input flip_display: false;
+    alias output __out: head;
+
+    function intake_flow(50 * units.thou)
+    intake_flow
+        .add_flow_sample(0, 0 * flow_attenuation)
+        .add_flow_sample(50, 48 * flow_attenuation)
+        .add_flow_sample(100, 86 * flow_attenuation)
+        .add_flow_sample(150, 128 * flow_attenuation)
+        .add_flow_sample(200, 170 * flow_attenuation)
+        .add_flow_sample(250, 198 * flow_attenuation)
+        .add_flow_sample(300, 214 * flow_attenuation)
+        .add_flow_sample(350, 221 * flow_attenuation)
+        .add_flow_sample(400, 223 * flow_attenuation)
+
+    function exhaust_flow(50 * units.thou)
+    exhaust_flow
+        .add_flow_sample(0, 0 * flow_attenuation)
+        .add_flow_sample(50, 30 * flow_attenuation)
+        .add_flow_sample(100, 58 * flow_attenuation)
+        .add_flow_sample(150, 88 * flow_attenuation)
+        .add_flow_sample(200, 120 * flow_attenuation)
+        .add_flow_sample(250, 144 * flow_attenuation)
+        .add_flow_sample(300, 160 * flow_attenuation)
+        .add_flow_sample(350, 167 * flow_attenuation)
+        .add_flow_sample(400, 169 * flow_attenuation)
+
+    generic_cylinder_head head(
+        chamber_volume: chamber_volume,
+        intake_runner_volume: 150.0 * units.cc,
+        intake_runner_cross_section_area: 1.6 * units.inch * 1.6 * units.inch,
+        exhaust_runner_volume: 40.0 * units.cc,
+        exhaust_runner_cross_section_area: 1.1 * units.inch * 1.1 * units.inch,
+        intake_port_flow: intake_flow,
+        exhaust_port_flow: exhaust_flow,
+        valvetrain: standard_valvetrain(intake_camshaft: intake_camshaft, exhaust_camshaft: exhaust_camshaft),
+        flip_display: flip_display
+    )
+}
+
+public node mercedes_m275 {
+    alias output __out: engine;
+
+    wires wires()
+
+    engine engine(
+        name: "Mercedes-Benz M275",
+        starter_torque: 250 * units.lb_ft,
+        redline: 6250 * units.rpm,
+        // Gasoline's real lower heating value; engine-sim's default of 48.1 MJ/kg is high.
+        fuel: fuel(max_burning_efficiency: 1.0, energy_density: 43.5 * units.kJ / units.g),
+        hf_gain: 0.01,
+        noise: 1.0,
+        jitter: 0.2,
+        // As the other engines: the pulses keep detail up to about 8 kHz.
+        simulation_frequency: 20000,
+        // Heat lost to the walls (additions in our fork): Woschni's correlation in the cylinders, turbulent
+        // pipe flow in the exhaust. Typical wall temperatures under load.
+        cylinder_heat_transfer: 1.0,
+        cylinder_wall_temperature: 450.0 * units.K,
+        exhaust_heat_transfer: 1.0,
+        exhaust_wall_temperature: 750.0 * units.K,
+        // Each cycle burns a little faster or slower than the last. Two plugs a cylinder burn more evenly.
+        combustion_variation: 0.08,
+        // The engine's own clatter, heard from the engine bay: combustion knocking through the block and
+        // piston slap. A heavy, smooth engine with hydraulic tappets, under two charge air coolers.
+        mechanical_volume: 0.5,
+        // A duplex timing chain, whose whine the engine bay carries.
+        timing_chain_teeth: 23
+    )
+
+    label bore(82.6 * units.mm)
+    label stroke(93.0 * units.mm)
+    label rod_length(142.3 * units.mm)
+    label rod_mass(560 * units.g)
+    label compression_height(31.0 * units.mm)
+    label crank_mass(28 * units.kg)
+    label flywheel_mass(12 * units.kg)
+    label flywheel_radius(7.0 * units.inch)
+
+    label v_angle(60 * units.deg)
+    crankshaft c0(
+        throw: stroke / 2,
+        flywheel_mass: flywheel_mass,
+        mass: crank_mass,
+        friction_torque: 12.0 * units.lb_ft,
+        moment_of_inertia:
+            disk_moment_of_inertia(mass: crank_mass, radius: stroke / 2)
+            + disk_moment_of_inertia(mass: flywheel_mass, radius: flywheel_radius)
+            + disk_moment_of_inertia(mass: 18 * units.kg, radius: 8.0 * units.cm),
+        position_x: 0.0,
+        position_y: 0.0,
+        tdc: 90 * units.deg - (v_angle / 2.0)
+    )
+
+    // Six throws, those of an inline six, each shared by a cylinder of either bank (1 and 7, 2 and 8, ...).
+    // A left bank cylinder (bank b0) is at top dead centre when the crank is at its journal's angle, a right
+    // bank one 60 degrees of crank earlier, which puts 1 at 0 degrees, 7 at 420, and so on.
+    rod_journal rj1(angle: 60 * units.deg)
+    rod_journal rj2(angle: 180 * units.deg)
+    rod_journal rj3(angle: 300 * units.deg)
+    rod_journal rj4(angle: 300 * units.deg)
+    rod_journal rj5(angle: 180 * units.deg)
+    rod_journal rj6(angle: 60 * units.deg)
+    c0
+        .add_rod_journal(rj1)
+        .add_rod_journal(rj2)
+        .add_rod_journal(rj3)
+        .add_rod_journal(rj4)
+        .add_rod_journal(rj5)
+        .add_rod_journal(rj6)
+
+    piston_parameters piston_params(
+        mass: 360 * units.g,
+        blowby: 0,
+        compression_height: compression_height,
+        wrist_pin_position: 0 * units.mm,
+        displacement: 0.0
+    )
+
+    connecting_rod_parameters cr_params(
+        mass: rod_mass,
+        moment_of_inertia: rod_moment_of_inertia(mass: rod_mass, length: rod_length),
+        center_of_mass: 0.0,
+        length: rod_length
+    )
+
+    cylinder_bank_parameters bank_params(
+        bore: bore,
+        deck_height: stroke / 2 + rod_length + compression_height
+    )
+
+    // One throttle in front of the charge air distributor in the vee. The sound of the inlet goes back from
+    // there through the two charge air coolers on top of the engine, the compressors and their pipes to the
+    // two air filter boxes, as one long, wide tube. The compressor wheels let little of the pulses through:
+    // at an audio_volume of 0.9 the engine bay was about as loud as the tailpipe at full throttle, as in an
+    // atmospheric engine. Estimated sizes.
+    intake intake(
+        plenum_volume: 6.0 * units.L,
+        plenum_cross_section_area: 60.0 * units.cm2,
+        intake_flow_rate: k_carb(1500.0),
+        runner_flow_rate: k_carb(260.0),
+        runner_length: 9.0 * units.inch,
+        idle_flow_rate: k_carb(0.0),
+        idle_throttle_plate_position: 0.9985,
+
+        audio_volume: 0.45,
+        intake_tube_length: 1.3 * units.m,
+        intake_tube_diameter: 9.0 * units.cm,
+        airbox_length: 0.45 * units.m,
+        airbox_diameter: 21.0 * units.cm,
+        airbox_absorption: 0.7,
+        snorkel_length: 0.3 * units.m,
+        snorkel_diameter: 8.5 * units.cm
+    )
+
+    // Each bank's manifold runs into its turbine, cast into it: a short collector (front_pipe_length) and
+    // the turbine housing with the catalyst bolted to it as one wide, damping chamber (catalyst_*). The pipes
+    // are shorter than the car's: engine-sim's GPU solver takes at most 3.84 m of pipe per exhaust. Then a
+    // second catalyst under the floor, about the pipe's width (resonator_*), a long pipe to the back and a
+    // rear silencer each side with a trapezoidal tip. No middle silencer. Estimated sizes; the sound is
+    // simulated travelling through them, so the impulse response isn't used.
+    exhaust_system_parameters es_params(
+        outlet_flow_rate: k_carb(1100.0),
+        // The shared part of each runner; each cylinder adds its own primary_length below.
+        primary_tube_length: 0.1 * units.m,
+        primary_flow_rate: k_carb(400.0),
+        velocity_decay: 1.0,
+        audio_volume: 1.0,
+        pipe_diameter: 2.75 * units.inch,
+        front_pipe_length: 0.25 * units.m,
+        catalyst_length: 0.45 * units.m,
+        catalyst_diameter: 3.6 * units.inch,
+        resonator_length: 0.35 * units.m,
+        resonator_diameter: 3.0 * units.inch,
+        mid_pipe_length: 1.75 * units.m,
+        muffler_length: 0.5 * units.m,
+        muffler_diameter: 7.0 * units.inch,
+        muffler_absorption: 0.35,
+        tailpipe_length: 0.2 * units.m,
+        // The turbine wheel and the catalyst behind it round off the pulses: less steepening than a bare
+        // manifold's.
+        nonlinearity: 0.15
+    )
+    // The two banks' collectors differ a little in length, and the far side's tip is
+    // heard less from behind the car, as in a recording made at one side.
+    exhaust_system exhaust_left(es_params, length: 150.0 * units.inch, front_pipe_length: 0.33 * units.m,
+        audio_volume: 0.8, impulse_response: ir_lib.mild_exhaust_0)
+    exhaust_system exhaust_right(es_params, length: 150.0 * units.inch, front_pipe_length: 0.22 * units.m,
+        impulse_response: ir_lib.mild_exhaust_0)
+
+    // Each cylinder's runner in its cast manifold to the turbine, the outer ones longer; sound_attenuation
+    // and blowby stand for the differences between cylinders. Small: with them as large as the V8's, the
+    // closed throttle high up had the first to fifth orders louder than the firing order, like a rough six.
+    cylinder_bank b0(bank_params, angle: -v_angle / 2.0)
+    cylinder_bank b1(bank_params, angle: v_angle / 2.0)
+    b0
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.06)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj1, intake: intake, exhaust_system: exhaust_left, ignition_wire: wires.wire7,
+            primary_length: 0.31 * units.m, sound_attenuation: 0.96)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.07)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj2, intake: intake, exhaust_system: exhaust_left, ignition_wire: wires.wire8,
+            primary_length: 0.28 * units.m, sound_attenuation: 0.99)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.06)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj3, intake: intake, exhaust_system: exhaust_left, ignition_wire: wires.wire9,
+            primary_length: 0.25 * units.m, sound_attenuation: 1.00)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.065)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj4, intake: intake, exhaust_system: exhaust_left, ignition_wire: wires.wire10,
+            primary_length: 0.24 * units.m, sound_attenuation: 0.98)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.07)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj5, intake: intake, exhaust_system: exhaust_left, ignition_wire: wires.wire11,
+            primary_length: 0.27 * units.m, sound_attenuation: 0.95)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.06)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj6, intake: intake, exhaust_system: exhaust_left, ignition_wire: wires.wire12,
+            primary_length: 0.30 * units.m, sound_attenuation: 0.97)
+    b1
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.065)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj1, intake: intake, exhaust_system: exhaust_right, ignition_wire: wires.wire1,
+            primary_length: 0.32 * units.m, sound_attenuation: 0.98)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.06)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj2, intake: intake, exhaust_system: exhaust_right, ignition_wire: wires.wire2,
+            primary_length: 0.29 * units.m, sound_attenuation: 0.95)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.07)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj3, intake: intake, exhaust_system: exhaust_right, ignition_wire: wires.wire3,
+            primary_length: 0.26 * units.m, sound_attenuation: 0.99)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.06)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj4, intake: intake, exhaust_system: exhaust_right, ignition_wire: wires.wire4,
+            primary_length: 0.25 * units.m, sound_attenuation: 1.00)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.065)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj5, intake: intake, exhaust_system: exhaust_right, ignition_wire: wires.wire5,
+            primary_length: 0.27 * units.m, sound_attenuation: 0.96)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.07)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj6, intake: intake, exhaust_system: exhaust_right, ignition_wire: wires.wire6,
+            primary_length: 0.31 * units.m, sound_attenuation: 0.98)
+
+    engine
+        .add_cylinder_bank(b0)
+        .add_cylinder_bank(b1)
+    engine.add_crankshaft(c0)
+
+    // Mild cams for a turbo engine with no cam adjustment: about 232 and 228 degrees, some 210 and 206 at
+    // 0.05 inch of lift, little overlap. Estimates.
+    harmonic_cam_lobe intake_lobe(duration_at_50_thou: 210 * units.deg, gamma: 1.1, lift: 9.5 * units.mm, steps: 100)
+    harmonic_cam_lobe exhaust_lobe(duration_at_50_thou: 206 * units.deg, gamma: 1.1, lift: 9.5 * units.mm, steps: 100)
+
+    m275_camshafts camshaft(
+        intake_lobe_profile: intake_lobe,
+        exhaust_lobe_profile: exhaust_lobe,
+        intake_lobe_center: 112 * units.deg,
+        exhaust_lobe_center: 114 * units.deg,
+        base_radius: (32.0 / 2) * units.mm
+    )
+
+    // 9.0:1 compression on 498 cc per cylinder leaves about 62 cc above the piston.
+    b0.set_cylinder_head(
+        m275_head(
+            chamber_volume: 62 * units.cc,
+            intake_camshaft: camshaft.intake_cam_0,
+            exhaust_camshaft: camshaft.exhaust_cam_0
+        )
+    )
+    b1.set_cylinder_head(
+        m275_head(
+            chamber_volume: 62 * units.cc,
+            intake_camshaft: camshaft.intake_cam_1,
+            exhaust_camshaft: camshaft.exhaust_cam_1,
+            flip_display: true
+        )
+    )
+
+    // Two plugs a cylinder burn the charge quickly, and the low compression of a turbo engine takes the
+    // advance a little further than an atmospheric engine's would be on boost.
+    function timing_curve(1000 * units.rpm)
+    timing_curve
+        .add_sample(0000 * units.rpm, 8 * units.deg)
+        .add_sample(1000 * units.rpm, 10 * units.deg)
+        .add_sample(2000 * units.rpm, 16 * units.deg)
+        .add_sample(3000 * units.rpm, 22 * units.deg)
+        .add_sample(4000 * units.rpm, 26 * units.deg)
+        .add_sample(5000 * units.rpm, 28 * units.deg)
+        .add_sample(6000 * units.rpm, 30 * units.deg)
+        .add_sample(7000 * units.rpm, 30 * units.deg)
+
+    // The game runs its own limiter by cutting the throttle it sends; this one is a backstop.
+    ignition_module ignition(timing_curve: timing_curve, rev_limit: 7200 * units.rpm, limiter_duration: 0.05)
+    ignition
+        .connect_wire(wires.wire1, 0 * units.deg)
+        .connect_wire(wires.wire12, 60 * units.deg)
+        .connect_wire(wires.wire5, 120 * units.deg)
+        .connect_wire(wires.wire8, 180 * units.deg)
+        .connect_wire(wires.wire3, 240 * units.deg)
+        .connect_wire(wires.wire10, 300 * units.deg)
+        .connect_wire(wires.wire6, 360 * units.deg)
+        .connect_wire(wires.wire7, 420 * units.deg)
+        .connect_wire(wires.wire2, 480 * units.deg)
+        .connect_wire(wires.wire11, 540 * units.deg)
+        .connect_wire(wires.wire4, 600 * units.deg)
+        .connect_wire(wires.wire9, 660 * units.deg)
+    engine.add_ignition_module(ignition)
+}
+
+public node main {
+    set_engine(mercedes_m275())
+}
