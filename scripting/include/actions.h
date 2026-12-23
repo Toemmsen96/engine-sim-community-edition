@@ -476,6 +476,12 @@ namespace es_script {
         virtual void _evaluate() {
             readAllInputs();
 
+            // The last five are past the lobe's end, and millions took all the memory there is.
+            if (m_steps < 6 || m_steps > 10000) {
+                throwError("The steps of a harmonic cam lobe go from 6 to 10000");
+                return;
+            }
+
             const double angle = m_durationAt50Thou / 4;
             // A valve that never lifts 50 thou has no duration there: it is taken at half its lift. (Its cosine would be
             // above 1, every sample not a number, and looking one up never ended.)
