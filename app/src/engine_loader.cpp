@@ -249,6 +249,16 @@ std::unique_ptr<LoadedEngine> engine_loader::load(
         loaded->warnings += "There is no pipe model \"" + engine->getUnknownPipeModel()
             + "\": the pipes are \"euler\". The models are \"euler\", \"waveguide\" and \"lumped\".\n";
     }
+    for (int i = 0; i < engine->getCylinderCount(); ++i) {
+        // A slave rod turns with its master rod, not with the crankshaft alone.
+        const ConnectingRod *rod = engine->getConnectingRod(i);
+        if (rod == nullptr || rod->getMasterRod() != nullptr || rod->getCrankshaft() == nullptr) continue;
+        if (rod->getLength() <= rod->getCrankshaft()->getThrow()) {
+            loaded->warnings += "The connecting rod of cylinder " + std::to_string(i + 1)
+                + " is shorter than its crankshaft's throw: the engine can't turn.\n";
+            break;
+        }
+    }
     loaded->scriptFrequency = engine->getSimulationFrequency();
     if (!(loaded->scriptFrequency >= Simulator::MinSimulationFrequency
           && loaded->scriptFrequency <= Simulator::MaxSimulationFrequency)) {
