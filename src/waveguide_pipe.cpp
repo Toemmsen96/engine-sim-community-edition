@@ -61,9 +61,7 @@ namespace {
     // The lowest speed of sound a line has room for (m/s), against the mean flow.
     constexpr double SlowestWave = 200.0;
     constexpr double MinTemperature = 200.0, MaxTemperature = 1500.0;
-    // As GasPipe's walls: the time the walls take to follow the gas, and Colburn's factor, Pr^(-2/3) for air's
-    // Prandtl number of 0.7.
-    constexpr double WallFollowTime = GasPipe::WallFollowTime;
+    // As for GasPipe's walls: Colburn's factor, Pr^(-2/3) for air's Prandtl number of 0.7.
     constexpr double Colburn = 1.2685;
 
     float lowPassCoefficient(double cutoff, double sampleRate) {
@@ -642,7 +640,7 @@ void WaveguidePipe::settle(double dt, int steps) {
     const double M = molarMass();
     const int n = pieceCount();
     const double flowAlpha = bank.m_flowRate, speedAlpha = bank.m_speedRate;
-    const double follow = std::min(interval / WallFollowTime, 1.0);
+    const double follow = std::min(interval / bank.m_wallFollowTime, 1.0);
 
     for (int i = 0; i < n; ++i) {
         SectionState &s = m_sections[i];

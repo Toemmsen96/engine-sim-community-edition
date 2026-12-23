@@ -273,6 +273,8 @@ class WaveguideBank {
         // Adds a pipe, initialised. The bank is laid out at the first run().
         void add(WaveguidePipe *pipe);
         int pipeCount() const { return static_cast<int>(m_pipes.size()); }
+        // How long the walls take to follow the gas (s), as GasPipe's.
+        void setWallFollowTime(double seconds) { m_wallFollowTime = seconds; }
 
         // Steps every pipe added, each from what its prepare() set up; then each pipe's finish() hands what
         // crossed its ends to the volumes there. The step is the pipes' dt, the same for all.
@@ -290,6 +292,7 @@ class WaveguideBank {
         double m_dt = 0;
         int m_settleCount = 0;
         int m_settleSteps = 16;     // steps from one settling to the next
+        double m_wallFollowTime = GasPipe::WallFollowTime;
 
         // Per line: where its samples start in m_buffer, the size of its ring (a power of two) less one, and
         // where it wrote last.

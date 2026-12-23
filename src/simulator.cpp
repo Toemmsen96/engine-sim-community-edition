@@ -98,6 +98,11 @@ void Simulator::startFrame(double dt) {
     }
 }
 
+void Simulator::setWallFollowTime(double seconds) {
+    for (GasPipe *pipe : pipes()) pipe->setWallFollowTime(seconds);
+    m_waveguides.setWallFollowTime(seconds);
+}
+
 bool Simulator::simulateStep() {
     if (!beginStep()) return false;
     if (m_pipesOnGpu && m_pipeBatch == nullptr && !m_pipes.empty()) {

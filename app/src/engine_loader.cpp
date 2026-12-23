@@ -321,11 +321,17 @@ void engine_loader::warmUp(
     simulator->m_dyno.m_enabled = simulator->m_dyno.m_hold = true;
     simulator->m_dyno.m_rotationSpeed = units::rpm(rpm);
     std::vector<int16_t> heard(44100), front(44100);
+    // The pipes get as hot as they will be at this speed, but for the last tenth, when their walls are as slow as
+    // they stay. At their own pace heat takes 10 s through a catalyst, cell by cell, and the sound changed as long.
+    constexpr double FastWalls = 0.02;
+    simulator->setWallFollowTime(FastWalls);
     for (double t = 0; t < seconds && (cancel == nullptr || !*cancel);) {
+        if (t > 0.9 * seconds) simulator->setWallFollowTime(GasPipe::WallFollowTime);
         t += runFrame(simulator);
         if (t > seconds - keptSeconds) continue;
         simulator->synthesizer().readAudioOutput((int)heard.size(), heard.data(), front.data());
     }
+    simulator->setWallFollowTime(GasPipe::WallFollowTime);
     simulator->m_dyno.m_enabled = simulator->m_dyno.m_hold = false;
 }
 
