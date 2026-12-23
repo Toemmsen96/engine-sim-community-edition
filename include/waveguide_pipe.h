@@ -277,7 +277,7 @@ class WaveguidePipe {
             double hotness = 1, owed = 0;
             // How much less room it takes at its speed and pressure at the face than at rest at the section's.
             double cooling = 1;
-            // Open: the reflection's low-pass.
+            // Open, or an intake runner's mouth: the reflection's low-pass.
             float lowPass = 0, lowPassCoefficient = 1;
         };
 

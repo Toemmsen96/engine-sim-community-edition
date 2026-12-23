@@ -665,6 +665,23 @@ float WaveguidePipe::endWave(EndState &e, const SectionState &s, float arriving,
         return reflected;
     }
 
+    // The mouth of an intake runner radiates short waves into the plenum, as an open end does. Reflected in full, with
+    // nothing else in a pipe that short to take them, what the valve does to the gas went on ringing in it at 4 to 8 kHz,
+    // and could be heard through the throttle.
+    const float all = arriving;
+    if (end.type == End::Type::Volume && m_followsHotGas) {
+        e.lowPass += (arriving - e.lowPass) * e.lowPassCoefficient;
+        arriving = e.lowPass;
+    }
+    const auto radiate = [&](float back) {
+        if (all != arriving) {
+            const double x = static_cast<double>(all) + back;
+            *flowIn = -s.airAdmittance * densityRatio(x, pa) * (all - back) / e.hotness;
+            *face = pressureOf(x, pa) - pa;
+        }
+        return back;
+    };
+
     // Straight into a volume, the gas leaving the pipe meets the volume's pressure and loses its speed
     // there (as at GasPipe's end), as fast as the sound in it at most.
     if (end.type == End::Type::Volume) {
@@ -688,7 +705,7 @@ float WaveguidePipe::endWave(EndState &e, const SectionState &s, float arriving,
             }
             *flowIn = -outflow;
             *face = pressureOf(x, pa) - pa;
-            return static_cast<float>(x - arriving);
+            return radiate(static_cast<float>(x - arriving));
         }
     }
 
@@ -701,7 +718,7 @@ float WaveguidePipe::endWave(EndState &e, const SectionState &s, float arriving,
     // filled the cylinders as small waves do, and the VTEC lost 85% of its torque at 7560 rpm (14% with it).
     *flowIn = s.airAdmittance * densityRatio(x, pa) * (x - 2.0 * arriving) / e.hotness;
     *face = pressureOf(x, pa) - pa;
-    return static_cast<float>(x - arriving);
+    return radiate(static_cast<float>(x - arriving));
 }
 
 void WaveguidePipe::glideOn(const float *arriving, const float *leaving) {
@@ -735,7 +752,8 @@ void WaveguidePipe::glideOn(const float *arriving, const float *leaving) {
         const float turnMean = (m_bank->m_mean[s.forward] - m_bank->m_mean[s.backward]) * share;
         m_bank->raiseNow(s.forward, turn, turnMean);
         m_bank->raiseNow(s.backward, -turn, -turnMean);
-        // And so does what the open end holds of them.
+        // And so does what the ends hold of them.
+        if (i == 0) m_ends[0].lowPass -= turn;
         if (i == pieceCount() - 1) m_ends[1].lowPass += turn;
     }
     m_endsMet = 0;

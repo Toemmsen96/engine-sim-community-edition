@@ -622,7 +622,7 @@ TEST(WaveguidePipeTests, AShockBehindASuctionArrivesAsInGasPipes) {
 
 // While both valves are open, burnt gas blows back into the runner. It is a quarter as dense as the charge there, takes four
 // times the room and pushes that much of it back into the plenum; then the piston draws it out again first. A waveguide
-// that counted it as dense as the charge pushed far less out, and gave the cylinder a third too much gas (a sixth with it).
+// that counted it as dense as the charge pushed half of that out, and gave the cylinder a third too much gas.
 TEST(WaveguidePipeTests, HotGasBlownBackPushesTheChargeOut) {
     constexpr double FluidStep = 12.5e-6, Cycle = 0.017;
     struct Result { double pushed = 0, net = 0; };
@@ -655,15 +655,54 @@ TEST(WaveguidePipeTests, HotGasBlownBackPushesTheChargeOut) {
             pipe.step(FluidStep, start, end);
             if (k < 3 * cycle) continue;
             result.net += pipe.endMass();
-            result.pushed = std::max(result.pushed, pipe.startMass() / FluidStep);
+            if (t > 0 && t < 0.0065) result.pushed += std::max(pipe.startMass(), 0.0);
         }
         return result;
     };
     const Result expected = run(GasPipe(), false), followed = run(WaveguidePipe(), true), plainly = run(WaveguidePipe(), false);
-    EXPECT_NEAR(followed.pushed / expected.pushed, 1.0, 0.05);
+    EXPECT_NEAR(followed.pushed / expected.pushed, 1.0, 0.15);
     EXPECT_LT(plainly.pushed, 0.75 * expected.pushed);
-    EXPECT_NEAR(followed.net / expected.net, 1.0, 0.2);
+    EXPECT_NEAR(followed.net / expected.net, 1.0, 0.05);
     EXPECT_GT(plainly.net, 1.25 * expected.net);
+}
+
+// A runner's mouth radiates short waves into the plenum. Reflected in full, they rang on between it and the shut valve,
+// and engine bays whistled at 4 to 8 kHz. Long ones still come back: they are what fills the cylinders.
+TEST(WaveguidePipeTests, ARunnersMouthRadiatesShortWaves) {
+    constexpr double FluidStep = 12.5e-6, T = 300.0;
+    // The third echo of four swings of the plenum in the flow through the mouth, next to the swings; of long ones, what
+    // rings on after them.
+    const auto left = [&](double frequency, bool isRunner) {
+        WaveguidePipe pipe;
+        WaveguidePipe::Parameters params;
+        params.sections = { plain(0.29, 0.04) };
+        params.temperature = params.wallTemperature = T;
+        params.followsHotGas = isRunner;
+        pipe.initialize(params);
+        GasSystem plenum;
+        WaveguidePipe::End start, end;
+        start.type = WaveguidePipe::End::Type::Volume;
+        start.volume = &plenum;
+        end.type = WaveguidePipe::End::Type::Closed;
+        double first = 0, later = 0;
+        const double burst = 4 / frequency, after = std::max(3 * 2 * 0.29 / 347, burst);
+        for (int k = 0; k * FluidStep < after + burst; ++k) {
+            const double t = k * FluidStep;
+            const double swing = (t < burst)
+                ? std::sin(2 * constants::pi * t * frequency) * std::pow(std::sin(constants::pi * t / burst), 2) : 0.0;
+            plenum.initialize(Atmosphere * (1 + 0.02 * swing), 1000.0, T);
+            pipe.step(FluidStep, start, end);
+            const double flow = std::abs(pipe.startMass());
+            if (t < burst) first = std::max(first, flow);
+            if (t > after) later = std::max(later, flow);
+        }
+        return later / first;
+    };
+    // The mouth sends 0.41 of a wave at 6 kHz back, twice until then.
+    EXPECT_LT(left(6000.0, true), 0.3);
+    EXPECT_GT(left(6000.0, false), 1.5);
+    EXPECT_GT(left(300.0, true), 0.4);
+    EXPECT_NEAR(left(300.0, true) / left(300.0, false), 1.0, 0.1);
 }
 
 // With the throttle shut, a runner holds a sixth of its usual gas, and what blows back into it is as much again. What the
