@@ -70,6 +70,10 @@ namespace {
     // zigzag in some 10 cells' travel and takes a wave of 6 kHz another 0.3 dB over that tailpipe.
     constexpr double Damping = 0.1;
 
+    // The difference between two cells beside a change of width, as a share of the pressure and of the speed of sound, at
+    // which the way on to the face counts half. At 0.1 of the pressure alone, pulses of 15 bar blew up at a step.
+    constexpr double SteepFace = 0.03;
+
     // 1 / x within an eighth, for x > 0, where only the size matters: a float's bits are about its logarithm.
     inline float aboutInverse(float x) {
         std::uint32_t bits;
@@ -94,7 +98,10 @@ namespace {
         const float p01 = t0 * t1, p23 = t2 * t3;
         const float g0 = (t0 + tau) * t1 * p23, g1 = (t1 + tau) * t0 * p23;
         const float g2 = (t2 + tau) * t3 * p01, g3 = (t3 + tau) * t2 * p01;
-        const float cut = TenoCutoffRoot * std::max(std::max(g0, g1), std::max(g2, g3));
+        // Against the best of those that count: one across a change of width that happened to look smoother left out all
+        // the others, and the face jumped to the cell's own value and back, with a click each time.
+        const float cut = TenoCutoffRoot * std::max(std::max(d0 > 0 ? g0 : 0.0f, d1 > 0 ? g1 : 0.0f),
+                                                    std::max(d2 > 0 ? g2 : 0.0f, d3 > 0 ? g3 : 0.0f));
         const float k0 = g0 >= cut ? d0 : 0.0f, k1 = g1 >= cut ? d1 : 0.0f;
         const float k2 = g2 >= cut ? d2 : 0.0f, k3 = g3 >= cut ? d3 : 0.0f;
         const float sum = k0 + k1 + k2 + k3;
@@ -798,6 +805,15 @@ void GasPipe::blockStage(int k, int a, int b) {
         gp[j] = fp[j];
         ge[j] = fe[j];
     }
+    // What is added of the difference between the last cell before a change of width and the one before that, to get from
+    // the middle of the cell to its face: half of it, less where it is steep, for a front. Not beside packing or a
+    // honeycomb, whose pull on the gas it takes no notice of.
+    const auto toFace = [&](int i, int inner) {
+        if (inner < 0 || inner >= n || m_area[inner] != m_area[i] || m_kind[i] != Kind::Plain) return 0.0;
+        const double dp = (static_cast<double>(p[i]) - p[inner]) / (pa + p[i]);
+        const double du = (static_cast<double>(u[i]) - u[inner]) / cs[i];
+        return 0.5 / (1 + (dp * dp + du * du) / (SteepFace * SteepFace));
+    };
     // Where the width changes, the two sides' fluxes are different numbers: what they lose in single precision is
     // added to the cells' rates below.
     struct Lost { int face; double before[3], after[3]; };
@@ -813,7 +829,10 @@ void GasPipe::blockStage(int k, int a, int b) {
         const int il = j - 1, ir = j;
         const double zl = static_cast<double>(rho[il]) * cs[il], zr = static_cast<double>(rho[ir]) * cs[ir];
         const double ratio = m_area[il] / m_area[ir];
-        const double pl = p[il] + zl * u[il], pr = p[ir] - zr * u[ir];
+        double pl = p[il] + zl * u[il], pr = p[ir] - zr * u[ir];
+        // As they are at the face: taken in the middle of the cells, a VTEC's intake lost another 7 dB at 8 kHz.
+        if (const double h = toFace(il, il - 1)) pl += h * (p[il] - p[il - 1] + zl * (u[il] - u[il - 1]));
+        if (const double h = toFace(ir, ir + 1)) pr += h * (p[ir] - p[ir + 1] - zr * (u[ir] - u[ir + 1]));
         const double z = zl + zr * ratio;
         const double linear = (pl - pr) / z;
         const bool forwards = linear >= 0;

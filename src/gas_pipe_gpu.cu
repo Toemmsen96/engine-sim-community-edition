@@ -41,6 +41,7 @@ namespace {
     constexpr float WallInterval = 25e-6f;
     // A little of the fifth difference across each face, as gas_pipe.cpp takes it (Damping).
     constexpr float Damping = 0.1f / 60;
+    constexpr float SteepFace = 0.03f;
     // TENO6's linear weights.
     constexpr float Teno0 = 0.45f, Teno1 = 0.30f, Teno2 = 0.05f, Teno3 = 0.20f;
 
@@ -53,8 +54,8 @@ namespace {
                      PackingInertance = PackingResistance + Layers, PackingVolume = PackingInertance + Layers,
                      CellArrays = PackingVolume + Layers };
     // Per face, bits 0-3 for the four stencils seen from the cell before it, 4-7 from the cell after,
-    // and 8 where the width changes.
-    constexpr int Junction = 1 << 8;
+    // and 8 where the width changes: 9 and 10 where the gas before and after it is taken on to the face.
+    constexpr int Junction = 1 << 8, BeforeToFace = 1 << 9, AfterToFace = 1 << 10;
 
     struct Shape {
         int n;
@@ -170,7 +171,9 @@ namespace {
         constexpr float eps = 1e-30f;
         const float g0 = 1 + tau / (b0 + eps), g1 = 1 + tau / (b1 + eps);
         const float g2 = 1 + tau / (b2 + eps), g3 = 1 + tau / (b3 + eps);
-        const float cut = 0.0681292069f * fmaxf(fmaxf(g0, g1), fmaxf(g2, g3));  // (1e-7)^(1/6)
+        // Against the best of those that count (see GasPipe). 0.068 is (1e-7)^(1/6).
+        const float cut = 0.0681292069f * fmaxf(fmaxf(valid & 1 ? g0 : 0.0f, valid & 2 ? g1 : 0.0f),
+                                                fmaxf(valid & 4 ? g2 : 0.0f, valid & 8 ? g3 : 0.0f));
         const float k0 = (valid & 1) && g0 >= cut ? Teno0 : 0.0f;
         const float k1 = (valid & 2) && g1 >= cut ? Teno1 : 0.0f;
         const float k2 = (valid & 4) && g2 >= cut ? Teno2 : 0.0f;
@@ -608,7 +611,20 @@ namespace {
                         // A sudden change of width (GasPipe::junction).
                         const float zl = sRho[il] * sC[il], zr = sRho[ir] * sC[ir];
                         const float ratio = cellG[Area * n + j - 1] / cellG[Area * n + j];
-                        const float pl = sD[il] + zl * sU[il], pr = sD[ir] - zr * sU[ir];
+                        float pl = sD[il] + zl * sU[il], pr = sD[ir] - zr * sU[ir];
+                        // As they are at the face, not in the middle of the cells.
+                        const auto toFace = [PA](float d, float inner, float u, float uInner, float c) {
+                            const float dp = (d - inner) / (PA + d), du = (u - uInner) / c;
+                            return 0.5f / (1 + (dp * dp + du * du) / (SteepFace * SteepFace));
+                        };
+                        if (mask & BeforeToFace) {
+                            const float d = at(sD, j - 2), v = at(sU, j - 2);
+                            pl += toFace(sD[il], d, sU[il], v, sC[il]) * (sD[il] - d + zl * (sU[il] - v));
+                        }
+                        if (mask & AfterToFace) {
+                            const float d = at(sD, j + 1), v = at(sU, j + 1);
+                            pr += toFace(sD[ir], d, sU[ir], v, sC[ir]) * (sD[ir] - d - zr * (sU[ir] - v));
+                        }
                         const float b = zl + zr * ratio;
                         const float linear = (pl - pr) / b;
                         const bool forward = linear >= 0;
@@ -958,7 +974,14 @@ int GasPipeBatch::add(const std::vector<GasPipe *> &pipes) {
         for (int j = 0; j <= n; ++j) {
             faces[j] = static_cast<float>(pipe->m_faceArea[j]);
             if (j == 0 || j == n) continue;
-            if (pipe->m_area[j - 1] != pipe->m_area[j]) mask[j] |= Junction;
+            if (pipe->m_area[j - 1] != pipe->m_area[j]) {
+                mask[j] |= Junction;
+                const auto plain = [&](int i, int inner) {
+                    return inner >= 0 && inner < n && pipe->m_area[inner] == pipe->m_area[i] && pipe->m_kind[i] == GasPipe::Kind::Plain;
+                };
+                if (plain(j - 1, j - 2)) mask[j] |= BeforeToFace;
+                if (plain(j, j + 1)) mask[j] |= AfterToFace;
+            }
             for (int k = 0; k < 4; ++k) {
                 if (pipe->m_fromLeft[k][j] != 0) mask[j] |= 1 << k;
                 if (pipe->m_fromRight[k][j] != 0) mask[j] |= 1 << (k + 4);

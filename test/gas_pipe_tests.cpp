@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <complex>
 #include <thread>
 
 namespace {
@@ -217,6 +218,34 @@ TEST(GasPipeTests, AWideningReflectsAsAcousticsSays) {
         }
     }
     EXPECT_NEAR(back[1] / back[0], -0.6, 0.02);
+}
+
+TEST(GasPipeTests, StepsInWidthDoNotClick) {
+    // A slow swell through a throttle's tube, an airbox and a snorkel leaves no treble at the mouth. The cells beside a
+    // step used to leave out all their stencils for a moment, twice a cycle, and clicked.
+    GasPipe p = pipe({ plain(0.4, 0.07), plain(0.3, 0.2), plain(0.2, 0.06) });
+    GasSystem plenum;
+    GasPipe::End start;
+    start.type = GasPipe::End::Type::Volume;
+    start.volume = &plenum;
+    GasPipe::End end;
+    end.type = GasPipe::End::Type::Open;
+    const int cycle = static_cast<int>(0.01 / Step);
+    std::vector<double> flow;
+    for (int k = 0; k < 24 * cycle; ++k) {
+        const double swell = 5000.0 * std::sin(2 * constants::pi * k / cycle);
+        plenum.initialize(Atmosphere + swell, 1000.0, Room * std::pow(1 + swell / Atmosphere, 2 / 7.0));
+        p.step(Step, start, end);
+        if (k >= 16 * cycle) flow.push_back(p.endMass() / Step);
+    }
+    double treble = 0;  // 4 to 8 kHz
+    for (int f = 40; f < 80; ++f) {
+        std::complex<double> sum = 0;
+        for (int k = 0; k < static_cast<int>(flow.size()); ++k) sum += flow[k] * std::polar(1.0, -2 * constants::pi * f * k / cycle);
+        treble += std::norm(2.0 * sum / static_cast<double>(flow.size()));
+    }
+    // 3e-5 kg/s with the clicks, 3e-6 without, 2e-6 with cells a quarter as long.
+    EXPECT_LT(std::sqrt(treble), 1e-5);
 }
 
 TEST(GasPipeTests, ANarrowingCostsOnlyWhatTheAirGainsInSpeed) {
