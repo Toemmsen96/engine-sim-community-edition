@@ -198,6 +198,7 @@ private node _wankel_engine => __engine_sim__wankel_engine {
     input fuel [fuel];
     input throttle [throttle_channel];
 
+    input pipe_model [string];
     input simulation_frequency [float];
     input hf_gain [float];
     input jitter [float];
@@ -235,6 +236,7 @@ public node wankel_engine {
     input throttle:
         direct_throttle_linkage(gamma: throttle_gamma);
 
+    input pipe_model: "euler";
     input simulation_frequency: 10000;
     input hf_gain: 0.01;
     input jitter: 0.5;
@@ -276,6 +278,7 @@ public node wankel_engine {
             fuel: fuel,
             throttle: throttle,
 
+            pipe_model: pipe_model,
             simulation_frequency: simulation_frequency,
             hf_gain: hf_gain,
             jitter: jitter,
