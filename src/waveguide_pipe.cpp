@@ -24,7 +24,7 @@ namespace {
     // How much of what a front held back is given back in each step.
     constexpr float OwedRate = 1.0f / 32;
     // A silencer is cut into pieces about this long (m), at least 2 and at most MaxPieces.
-    constexpr double LinerSpacing = 0.06;
+    constexpr double LinerSpacing = 0.04;
     constexpr int MaxPieces = 16;
     // How much a silencer's pieces differ in length from their mean, at most (a share of it).
     constexpr double PieceSpread = 0.35;
@@ -85,6 +85,8 @@ namespace {
     // and waves of either sign carry it by y = a / a0 = 1 + x / (7 pa) (2 gamma / (gamma - 1) = 7, for air's
     // gamma of 1.4): p = pa y^7, its density against that at pa y^5. The least y is that of MinPressure.
     constexpr double WaveExponent = 7.0;
+    // The least y: that of a hundredth of the outside air's pressure.
+    constexpr double LeastRatio = 0.5172;
     // The most that a settling moves a section's waves for the gas missing in them, in shares of the outside air's
     // pressure. Near a vacuum it takes ever more of it to bring a little gas, and without a limit it ran away.
     constexpr double LeadLimit = 0.01;
@@ -92,7 +94,7 @@ namespace {
     // they were corrected once more changed from step to step.
     constexpr double FlowTolerance = 1e-8;
     double ratioOf(double x, double pa) {
-        return std::max(1 + x / (WaveExponent * pa), 0.5172);
+        return std::max(1 + x / (WaveExponent * pa), LeastRatio);
     }
     double pressureOf(double x, double pa) {
         const double y = ratioOf(x, pa), y2 = y * y;
@@ -491,21 +493,21 @@ double WaveguidePipe::flowOf(double admittance, double a, double x, double pa) {
     return admittance * densityRatio(a + x, pa) * (a - x);
 }
 
-// How much less that is for each pascal more of x: nothing where the gas reaches the speed of sound, so no less than
-// three tenths of what it is for gas at rest.
-double WaveguidePipe::flowSlope(double admittance, double a, double x, double pa) {
-    const double y = ratioOf(a + x, pa);
-    return admittance * std::max(densityRatio(a + x, pa) * (1 - 5 * (a - x) / (WaveExponent * pa * y)), 0.3);
-}
-
 // The wave that leaves where one of a arrives and q flows out, close to x: by Newton's method, mostly in one step.
 double WaveguidePipe::leavingWave(double admittance, double a, double q, double x, double pa) {
-    const double least = slowestBack(a, pa), most = fastestOn(a, pa);
+    const double least = slowestBack(a, pa), most = fastestOn(a, pa), scale = 1 / (WaveExponent * pa);
     x = std::clamp(x, least, most);
     for (int pass = 0; pass < 6; ++pass) {
-        const double missing = flowOf(admittance, a, x, pa) - q;
+        // The flow (see flowOf), and how much less it is for each pascal more of x: nothing where the gas reaches the
+        // speed of sound, so no less than three tenths of what it is for gas at rest.
+        const double y = std::max(1 + scale * (a + x), LeastRatio), y2 = y * y, y4 = y2 * y2;
+        const double missing = admittance * y4 * y * (a - x) - q;
         if (std::abs(missing) <= FlowTolerance) break;
-        x = std::clamp(x + missing / flowSlope(admittance, a, x, pa), least, most);
+        const double change = missing / (admittance * std::max(y4 * (y - 5 * scale * (a - x)), 0.3));
+        x = std::clamp(x + change, least, most);
+        // What a step leaves wrong goes with its square: about 10 / (7 pa) of it, and up to 3 times that where the gas
+        // is dense.
+        if (30 * scale * admittance * change * change <= FlowTolerance) break;
     }
     return x;
 }
@@ -642,22 +644,28 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
             const double freeBackward = leavingWave(Yl, a, free, p0 - a + lost * Yr, pa);
             const double freeForward = leavingWave(Yr, b, -free, p0 - b - lost * Yl, pa);
             const double back = (into < 0) ? mach : 0.0;
-            // Each side counts its flow as dense as at its own face. How far the pressure drops is what makes the two
-            // flows differ by what the packing takes: from its slope at p0, corrected until it does, mostly once. What
-            // was wrong with it, the pieces gained or lost, and strong pulses in a silencer blew it up.
-            double drop = into / (y5 * (Yl + Yr)), forward = 0, backward = 0, flowL = 0, flowR = 0;
-            for (int pass = 0;; ++pass) {
-                forward = freeForward - drop * (1 - back) / (1 + mach);
-                backward = freeBackward - drop * (1 + back) / (1 - mach);
+            // How far the pressure drops is what makes the flows on the two sides, each as dense as at its own face,
+            // differ by what the packing takes: by Newton's method, from none. What was wrong with it, the pieces
+            // gained or lost, and strong pulses in a silencer blew it up.
+            const double shareL = (1 + back) / (1 - mach), shareR = (1 - back) / (1 + mach);
+            const double leastF = slowestBack(b, pa), mostF = fastestOn(b, pa);
+            const double leastB = slowestBack(a, pa), mostB = fastestOn(a, pa);
+            const double scale = 1 / (WaveExponent * pa);
+            double drop = 0, forward = 0, backward = 0, flowL = 0, flowR = 0;
+            for (int pass = 0; pass < 6; ++pass) {
                 // No faster than its sound, as below.
-                forward = std::clamp(forward, slowestBack(b, pa), fastestOn(b, pa));
-                backward = std::clamp(backward, slowestBack(a, pa), fastestOn(a, pa));
-                flowL = flowOf(Yl, a, backward, pa);
-                flowR = -flowOf(Yr, b, forward, pa);
+                forward = std::clamp(freeForward - drop * shareR, leastF, mostF);
+                backward = std::clamp(freeBackward - drop * shareL, leastB, mostB);
+                const double yL = std::max(1 + scale * (a + backward), LeastRatio), yL2 = yL * yL, yL4 = yL2 * yL2;
+                const double yR = std::max(1 + scale * (b + forward), LeastRatio), yR2 = yR * yR, yR4 = yR2 * yR2;
+                flowL = Yl * yL4 * yL * (a - backward);
+                flowR = Yr * yR4 * yR * (forward - b);
                 const double missing = into - (flowL - flowR);
-                if (pass == 5 || std::abs(missing) <= FlowTolerance) break;
-                drop += missing / (flowSlope(Yl, a, backward, pa) * (1 + back) / (1 - mach)
-                    + flowSlope(Yr, b, forward, pa) * (1 - back) / (1 + mach));
+                if (std::abs(missing) <= FlowTolerance) break;
+                // As in leavingWave.
+                const double slopeL = Yl * std::max(yL4 * (yL - 5 * scale * (a - backward)), 0.3) * shareL;
+                const double slopeR = Yr * std::max(yR4 * (yR - 5 * scale * (b - forward)), 0.3) * shareR;
+                drop += missing / (slopeL + slopeR);
             }
             leaving[r.forward] = static_cast<float>(forward);
             leaving[l.backward] = static_cast<float>(backward);

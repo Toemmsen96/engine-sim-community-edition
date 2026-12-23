@@ -237,7 +237,6 @@ class WaveguidePipe {
         void take(EndState &e, double mass);
         static double slowestBack(double x, double pa), fastestOn(double x, double pa);
         static double flowOf(double admittance, double a, double x, double pa);
-        static double flowSlope(double admittance, double a, double x, double pa);
         static double leavingWave(double admittance, double a, double q, double x, double pa);
         // The face's pressure at a restriction into a volume, solved with the wave arriving.
         double orifice(EndState &e, const SectionState &s, double k, float arriving) const;
