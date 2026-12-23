@@ -65,6 +65,12 @@ add_library(engine-sim STATIC
     ${ENGINE_SIM_SOURCES} ${SCRIPT_SOURCES}
     ${PIRANHA_SOURCES} ${SOLVER_SOURCES} ${CSV_SOURCES}
     ${BISON_engine_sim_parser_OUTPUTS} ${FLEX_engine_sim_lexer_OUTPUTS})
+# GCC fuses multiplications and additions differently from loop to loop, and a pipe cut between threads would
+# come out different in its last digits.
+if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/gas_pipe.cpp" PROPERTIES
+        COMPILE_OPTIONS -ffp-contract=off)
+endif ()
 
 target_include_directories(engine-sim
     PUBLIC
