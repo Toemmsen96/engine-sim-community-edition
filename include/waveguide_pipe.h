@@ -17,8 +17,8 @@ class WaveguideBank;
 // valves, the throttle and the junctions into volumes as nozzles, solved together with the wave arriving there,
 // and the open end reflects the low frequencies and radiates the rest.
 //
-// The waves are pressures about the outside air's, whose sum is the pressure in the pipe; the gas's mass flow
-// is A (p+ - p-) / c. Each section has a temperature at its mean pressure, which the gas flowing in brings
+// The waves are Riemann's invariants x+ and x- in pascals about the outside air's pressure pa: with
+// y = 1 + (x+ + x-) / (7 pa) the pressure is pa y^7, and the gas's mass flow is A y^5 (x+ - x-) / a0. Each section has a temperature at its mean pressure, which the gas flowing in brings
 // and the walls take; as it warms, its pressure rises, and the speed of sound and with it the delay glide
 // after it. The mass of gas is kept, to the rounding of the floats. What the waves leave out: the gas does
 // not mix its kinds along the pipe (nor does GasPipe's), and the friction of steady flow along the walls.
@@ -135,6 +135,9 @@ class WaveguidePipe {
             // and its end (kg/s), and the gas that flowed in (kg) and that times its temperature, brought to
             // the section's mean pressure.
             double flowIn = 0, flowOut = 0, massIn = 0, heatIn = 0;
+            // The gas in it (kg), counted from what has crossed its faces since it was laid out: its waves are led
+            // to it, so that over time a pipe gives what it took and no more.
+            double gas = 0;
             // The lines of its forward and its backward wave in the bank.
             int forward = -1, backward = -1;
             // The packing at the junction after it, in m_liners, or -1.
@@ -201,9 +204,9 @@ class WaveguidePipe {
         // The temperatures, the walls and the delays, every few steps.
         void settle(double dt, int steps);
         void reset();
+        // The gas (kg) in a section as the waves in it now make it, each place as dense as its own pressure.
+        double heldGas(const SectionState &s) const;
         // Whether a bank has laid out its lines, at its first step.
-        // The gas its waves and its packing hold, as the samples in flight show it.
-        double waveMass() const;
         bool isLaidOut() const { return m_bank != nullptr && !m_sections.empty() && m_sections[0].forward >= 0; }
 
         // Sets each liner's numbers from the gas of the pieces around it.
@@ -230,9 +233,7 @@ class WaveguidePipe {
         double m_startMassFlow = 0, m_endMassFlow = 0;
 
         WaveguideBank *m_bank = nullptr;
-        // The gas in the pipe, from what has crossed its ends since it was laid out: the waves are led to
-        // it, so that over time a pipe gives what it took and no more.
-        double m_gas = 0;
+        // Whether each section's gas is counted yet: from the first step on.
         bool m_gasCounted = false;
         // The bank of step(), of this pipe alone.
         std::unique_ptr<WaveguideBank> m_ownBank;
@@ -292,10 +293,8 @@ class WaveguideBank {
         std::vector<int> m_lossOrder;
         // Per line: the wave arriving at its far end in this step, and the one leaving its near end.
         std::vector<float> m_arriving, m_leaving;
-        // Per line: the age it read at in the last step, the travel time it gave the last sample, and the
-        // gas the read passed over and didn't give (or gave twice), in steps' worth of pressure: the little
-        // that reading between samples misses over a wave, given back slowly.
-        std::vector<float> m_readAge, m_lastTravel, m_debt;
+        // Per line: the age it read at in the last step, and the travel time it gave the last sample.
+        std::vector<float> m_readAge, m_lastTravel;
         // Per line: its steady part, added to every sample as it is read (and taken off as it is written). The
         // samples hold only the moving part about it, so that as the delay changes, what enters or leaves the
         // line carries none of the steady pressure: under a runner's vacuum, it would move gas that never
@@ -306,7 +305,9 @@ class WaveguideBank {
         std::vector<float> m_level, m_raise, m_lastRaise, m_glide, m_glideStep;
         // The last sample written to each line: a front steeper than a few steps is spread over them.
         std::vector<float> m_written;
-        float m_meanCoefficient = 1, m_debtRate = 1;
+        // What that kept back of each line's wave and hasn't given yet, in steps' worth of pressure.
+        std::vector<float> m_owed;
+        float m_meanCoefficient = 1;
         // How much of the way to its gas's pressure a section's waves are led each time the gas settles.
         double m_levelRate = 1;
         // How far the smoothed values move towards their target each step, or each time the temperatures are
