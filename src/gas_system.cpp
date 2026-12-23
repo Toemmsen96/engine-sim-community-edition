@@ -562,11 +562,27 @@ double GasSystem::flow(double k_flow, double dt, double P_env, double T_env, con
             return n1 * constants::R * temperatureFromEnergyPerMol(E1 / n1) / V;
         };
         if (pressureAfter(flow) < P_env) {
+            // The pressure falls almost in proportion to what leaves, so the false position finds it in a few
+            // tries (Illinois's: an end that stays where it is counts half from the second time on).
             double low = 0, high = flow;
-            for (int i = 0; i < 60; ++i) {
-                const double mid = 0.5 * (low + high);
-                if (pressureAfter(mid) < P_env) high = mid;
-                else low = mid;
+            double above = pressureAfter(low) - P_env, below = pressureAfter(high) - P_env;
+            double lowWeight = above, highWeight = below;
+            int side = 0;
+            for (int i = 0; i < 60 && above > 1e-13 * P_env && high - low > 1e-15 * flow; ++i) {
+                const double mid = low + (high - low) * lowWeight / (lowWeight - highWeight);
+                const double off = pressureAfter(mid) - P_env;
+                if (off < 0) {
+                    high = mid;
+                    highWeight = off;
+                    if (side < 0) lowWeight *= 0.5;
+                    side = -1;
+                }
+                else {
+                    low = mid;
+                    above = lowWeight = off;
+                    if (side > 0) highWeight *= 0.5;
+                    side = 1;
+                }
             }
             flow = low;
         }
