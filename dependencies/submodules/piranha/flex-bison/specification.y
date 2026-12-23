@@ -402,7 +402,7 @@ connection_block
                                             $$->registerToken(&$1);
                                             $$->registerToken(&$3);
                                         }
-  | '(' error ')'                       { yyerrok; }
+  | '(' error ')'                       { $$ = nullptr; yyerrok; }
   ;
 
 attribute_list
@@ -458,7 +458,14 @@ atomic_value
 
 primary_exp
   : atomic_value                        { $$ = $1; }
-  | '(' value ')'                       { $$ = $2; $$->registerToken(&$1); $$->registerToken(&$3); }
+  | '(' value ')'                       {
+                                            /* There is none where it couldn't be read. */
+                                            $$ = $2;
+                                            if ($$ != nullptr) {
+                                                $$->registerToken(&$1);
+                                                $$->registerToken(&$3);
+                                            }
+                                        }
   | '(' error ')'                       { $$ = nullptr; yyerrok; }
   ;
 

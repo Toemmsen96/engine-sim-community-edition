@@ -34,7 +34,7 @@ namespace piranha {
             piranha::Parser::semantic_type *lval, piranha::Parser::location_type *location);
 
     private:
-        void comment();
+        bool comment();
         void count();
         void countChar(char c);
         void step();

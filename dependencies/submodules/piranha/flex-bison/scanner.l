@@ -3,6 +3,7 @@
 #include <string>
 #include <sstream>
 #include <iostream>
+#include <cstdlib>
 
 /* Implementation of yyFlexScanner */
 #include "../include/scanner.h"
@@ -74,24 +75,30 @@ H                   [a-fA-F0-9]
                         return (token::LABEL);
                     }
 0[xX]{H}+           {
-                        unsigned int value;
-                        value = std::stoul(yytext, nullptr, 16);
+                        // One of more than 32 bits is no number.
+                        const unsigned long long value = std::strtoull(yytext, nullptr, 16);
+                        if (value > 0xFFFFFFFFull) {
+                            BUILD_INVALID(location);
+                            return (token::UNRECOGNIZED);
+                        }
 
-                        buildValue<int>((int)value, location);
+                        buildValue<int>((int)(unsigned int)value, location);
                         return (token::INT);
                     }
 {D}+                {
-                        unsigned int value;
-                        value = std::stoul(yytext, nullptr, 10);
+                        // One too large for an int is a number all the same.
+                        const unsigned long long value = std::strtoull(yytext, nullptr, 10);
+                        if (value > 0x7FFFFFFFull) {
+                            buildValue<double>(std::strtod(yytext, nullptr), location);
+                            return (token::FLOAT);
+                        }
 
                         buildValue<int>((int)value, location);
                         return (token::INT);
                     }
 {D}+"."{D}+         {
-                        double value;
-                        value = std::stod(yytext);
-
-                        buildValue<double>(value, location);
+                        // Infinite where it is too large, zero where it is too small.
+                        buildValue<double>(std::strtod(yytext, nullptr), location);
                         return (token::FLOAT);
                     }
 \"(\\.|[^\\"\n])*\" {
@@ -125,21 +132,28 @@ H                   [a-fA-F0-9]
 "::"                { DEFAULT_BUILD(location); return (token::NAMESPACE_POINTER); }
 "="                 { DEFAULT_BUILD(location); return ('='); }
 
-[ \t\v\n\f]         { }
+[ \t\v\n\f\r]       { }
+"\xEF\xBB\xBF"      { /* The mark some editors start a file with. */ }
 "//"[^\n]*          { }
-"/*"                { comment(); }
+"/*"                {
+                        if (!comment()) {
+                            // It never ends: an error like any other, at the end of the file.
+                            buildValue<std::string>("/*", location, false);
+                            return (token::UNRECOGNIZED);
+                        }
+                    }
 .                   { BUILD_INVALID(location); return (token::UNRECOGNIZED); }
 %%
 
-void piranha::Scanner::comment(void) {
+bool piranha::Scanner::comment(void) {
     char c, prev = 0;
     while ((c = yyinput()) != 0) { /* (EOF maps to 0) */
         countChar(c);
-        if (c == '/' && prev == '*') return;
+        if (c == '/' && prev == '*') return true;
         prev = c;
     }
 
-    LexerError("Unterminated comment");
+    return false;
 }
 
 void piranha::Scanner::count() {
