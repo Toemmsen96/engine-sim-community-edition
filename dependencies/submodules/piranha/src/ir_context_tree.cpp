@@ -110,6 +110,15 @@ bool piranha::IrContextTree::isEqual(const IrContextTree *ref) const {
     return (currentNode->getContext() == currentRefNode->getContext());
 }
 
+size_t piranha::IrContextTree::hash() const {
+    size_t h = 0;
+    for (const IrContextTree *node = this; node != nullptr && !node->isEmpty(); node = node->getParent()) {
+        h = h * 1000003 + (reinterpret_cast<size_t>(node->getContext()) >> 4) + 1;
+    }
+
+    return h;
+}
+
 bool piranha::IrContextTree::isOutside(const IrContextTree *ref) const {
     const IrContextTree *currentRefNode = this;
 

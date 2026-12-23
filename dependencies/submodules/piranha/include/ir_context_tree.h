@@ -1,6 +1,7 @@
 #ifndef PIRANHA_IR_CONTEXT_TREE_H
 #define PIRANHA_IR_CONTEXT_TREE_H
 
+#include <cstddef>
 #include <vector>
 
 namespace piranha {
@@ -34,6 +35,8 @@ namespace piranha {
 
         bool operator==(const IrContextTree &ref) const { return isEqual(&ref); }
         bool isEqual(const IrContextTree *ref) const;
+        // The same for contexts that are equal.
+        size_t hash() const;
         bool isOutside(const IrContextTree *ref) const;
 
         int getChildCount() const { return (int)m_children.size(); }

@@ -3,6 +3,7 @@
 
 #include "memory_tracker.h"
 
+#include <unordered_map>
 #include <vector>
 
 namespace piranha {
@@ -30,6 +31,21 @@ namespace piranha {
 
         ValueType *lookup(const KeyType *key) const {
             int entryCount = getEntryCount();
+            if (entryCount > IndexedFrom && key != nullptr) {
+                // By its hash, looking only at those that share it: a library's node expanded in a few hundred
+                // contexts compared each with all before it, which took half of the time an engine loads in.
+                for (; m_indexed < entryCount; ++m_indexed) {
+                    const KeyType *k = m_lookupTable[m_indexed].key;
+                    if (k != nullptr) m_index.emplace(k->hash(), m_indexed);
+                }
+                const auto range = m_index.equal_range(key->hash());
+                for (auto it = range.first; it != range.second; ++it) {
+                    if (*m_lookupTable[it->second].key == *key) return m_lookupTable[it->second].value;
+                }
+
+                return nullptr;
+            }
+
             for (int i = 0; i < entryCount; i++) {
                 if (key == nullptr || m_lookupTable[i].key == nullptr) {
                     if (key == m_lookupTable[i].key) {
@@ -74,6 +90,11 @@ namespace piranha {
 
     protected:
         std::vector<KeyValuePair> m_lookupTable;
+
+        // The first m_indexed entries by their keys' hash, once there are more than a few.
+        static constexpr int IndexedFrom = 8;
+        mutable std::unordered_multimap<size_t, int> m_index;
+        mutable int m_indexed = 0;
     };
 
 } /* namespace piranha */
