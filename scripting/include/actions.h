@@ -477,7 +477,10 @@ namespace es_script {
             readAllInputs();
 
             const double angle = m_durationAt50Thou / 4;
-            const double s = std::pow(2 * units::distance(50, units::thou) / m_lift, 1 / m_gamma) - 1;
+            // A valve that never lifts 50 thou has no duration there: it is taken at half its lift. (Its cosine would be
+            // above 1, every sample not a number, and looking one up never ended.)
+            const double cosine = std::pow(2 * units::distance(50, units::thou) / m_lift, 1 / m_gamma) - 1;
+            const double s = (cosine < 0.99) ? cosine : 0.0;
             const double k = std::acos(s) / angle;
             const double extents = constants::pi / k;
 

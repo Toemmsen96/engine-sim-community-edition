@@ -236,7 +236,8 @@ int Function::closestSample(double x) const {
         else if (x < m_x[m]) {
             r = m;
         }
-        else if (x == m_x[m]) {
+        else {
+            // There, or that sample isn't a number.
             return m;
         }
     }

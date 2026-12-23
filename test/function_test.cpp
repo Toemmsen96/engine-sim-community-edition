@@ -2,6 +2,7 @@
 
 #include "../include/function.h"
 
+#include <cmath>
 #include <stdlib.h>
 
 TEST(FunctionTests, FunctionSanityCheck) {
@@ -24,6 +25,16 @@ TEST(FunctionTests, FunctionTriangleFilterTest) {
         EXPECT_NEAR(f.sampleTriangle((double)i), (double)i * 2, 1E-6);
     }
 
+    f.destroy();
+}
+
+TEST(FunctionTests, LookingUpAmongSamplesThatAreNoNumbersEnds) {
+    Function f;
+    f.initialize(0, 1.0);
+    f.addSample(0.0, 1.0);
+    for (int i = 0; i < 8; ++i) f.addSample(std::nan(""), 1.0);
+    f.addSample(5.0, 1.0);
+    f.sampleTriangle(2.5);
     f.destroy();
 }
 
