@@ -65,7 +65,7 @@ Simulator *WankelEngine::createSimulator(Vehicle *vehicle, Transmission *transmi
     simulator->initialize(simulatorParams);
 
     // Before loading, which sets up delays and the timing chain's whine for this frequency.
-    simulator->setSimulationFrequency(static_cast<int>(getSimulationFrequency()));
+    simulator->setSimulationFrequency(getSimulationFrequency());
     simulator->loadSimulation(this, vehicle, transmission);
     if (getFluidSteps() > 0) simulator->setFluidSimulationSteps(getFluidSteps());
 

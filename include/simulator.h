@@ -14,6 +14,7 @@
 #include "engine.h"
 
 #include <chrono>
+#include <cmath>
 #include <vector>
 
 #include "waveguide_pipe.h"
@@ -90,7 +91,12 @@ public:
     Vehicle *getVehicle() const { return m_vehicle; }
     atg_scs::RigidBodySystem *getSystem() { return m_system; }
 
-    void setSimulationFrequency(int frequency) { m_simulationFrequency = frequency; }
+    // Between these, whatever a script asks for: with less than one step a second the simulation never got anywhere.
+    static constexpr double MinSimulationFrequency = 400.0, MaxSimulationFrequency = 400000.0;
+    void setSimulationFrequency(double frequency) {
+        m_simulationFrequency = static_cast<int>(
+            std::fmin(std::fmax(frequency, MinSimulationFrequency), MaxSimulationFrequency));
+    }
     int getSimulationFrequency() const { return m_simulationFrequency; }
 
     double getTimestep() const { return 1.0 / m_simulationFrequency; }

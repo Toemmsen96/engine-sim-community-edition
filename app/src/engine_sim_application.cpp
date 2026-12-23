@@ -662,7 +662,7 @@ void EngineSimApplication::processEngineInput() {
 
         const double newSimulationFrequency = clamp(
             m_simulator->getSimulationFrequency() + mouseWheelDelta * rate * dt,
-            400.0, 400000.0);
+            Simulator::MinSimulationFrequency, Simulator::MaxSimulationFrequency);
 
         m_simulator->setSimulationFrequency(newSimulationFrequency);
         fineControlInUse = true;

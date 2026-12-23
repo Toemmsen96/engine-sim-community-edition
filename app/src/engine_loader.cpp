@@ -250,6 +250,10 @@ std::unique_ptr<LoadedEngine> engine_loader::load(
             + "\": the pipes are \"euler\". The models are \"euler\", \"waveguide\" and \"lumped\".\n";
     }
     loaded->scriptFrequency = engine->getSimulationFrequency();
+    if (!(loaded->scriptFrequency >= Simulator::MinSimulationFrequency
+          && loaded->scriptFrequency <= Simulator::MaxSimulationFrequency)) {
+        loaded->warnings += "simulation_frequency goes from 400 to 400000: the closest of them is taken.\n";
+    }
     if (settings.setsPipes) engine->setPipeModel(settings.pipes);
     if (settings.frequency > 0) engine->setSimulationFrequency(settings.frequency);
     if (settings.fluidSteps > 0) engine->setFluidSteps(settings.fluidSteps);
