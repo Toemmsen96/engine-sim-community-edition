@@ -53,7 +53,10 @@ struct SimulationSettings {
     double frequency = 0;       // steps a second, or 0 for the script's simulation_frequency
     int fluidSteps = 0;         // the gas's steps within each, or 0 for the simulator's own (4)
 
-    bool operator==(const SimulationSettings &) const = default;
+    bool operator==(const SimulationSettings &other) const {
+        return setsPipes == other.setsPipes && pipes == other.pipes && frequency == other.frequency
+            && fluidSteps == other.fluidSteps;
+    }
 };
 
 // An engine with all it needs to run, taken apart in the right order.

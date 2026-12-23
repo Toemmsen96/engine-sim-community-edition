@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 #include "../include/synthesizer.h"
 
 #include <chrono>
@@ -127,8 +129,7 @@ TEST(SynthesizerTests, SynthesizerSystemTestSingleThread) {
         synth.endInputBlock();
         synth.renderAudio();
 
-        totalSamples += synth.readAudioOutput(16, output + totalSamples);
-        int a = 0;
+        totalSamples += synth.readAudioOutput(std::min(16, outputSamples - totalSamples), output + totalSamples);
     }
 
     const int rem = synth.readAudioOutput(outputSamples - totalSamples, output + totalSamples);
