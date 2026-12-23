@@ -146,8 +146,22 @@ const piranha::ChannelType *piranha::IrAttributeDefinition::getImmediateChannelT
     else return nullptr;
 }
 
+namespace {
+    // How deep nodes may lie within one another. A node that contains itself, as when a brace is missing, would
+    // go on until the stack runs out. The engines here get to 10.
+    constexpr int MaxDepth = 100;
+}
+
 void piranha::IrAttributeDefinition::_expand(IrContextTree *context) {
     if (m_typeDefinition == nullptr) return;
+
+    int depth = 0;
+    for (const IrContextTree *c = context; c != nullptr; c = c->getParent()) ++depth;
+    if (depth > MaxDepth) {
+        getParentUnit()->addCompilationError(TRACK(new CompilationError(*getSummaryToken(),
+            ErrorCode::CircularDefinition, context)));
+        return;
+    }
 
     if (m_direction == Direction::Output && m_defaultValue == nullptr) {
         IrNode *expansion = TRACK(new IrNode);

@@ -134,6 +134,11 @@ piranha::IrParserStructure *piranha::IrParserStructure::getImmediateReference(
     return nullptr;
 }
 
+namespace {
+    // How many references may lead from one to the next.
+    constexpr size_t MaxReferenceDepth = 1000;
+}
+
 piranha::IrParserStructure *piranha::IrParserStructure::getReference(
     const IrReferenceQuery &query, IrReferenceInfo *output) 
 {
@@ -190,7 +195,12 @@ piranha::IrParserStructure *piranha::IrParserStructure::getReference(
 
     if (immediateReference != nullptr) {
         // Check for an infinite loop
-        const int infiniteLoop = chain->searchLink(immediateReference, immediateInfo.newContext);
+        int infiniteLoop = chain->searchLink(immediateReference, immediateInfo.newContext);
+        if (infiniteLoop < 0 && chain->list.size() >= MaxReferenceDepth) {
+            // A node that contains itself is a new one each time round, in a context of its own, until the
+            // stack runs out.
+            infiniteLoop = 0;
+        }
         if (infiniteLoop >= 0) {
             IR_FAIL();
             IR_INFO_OUT(infiniteLoop, infiniteLoop);
