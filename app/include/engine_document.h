@@ -58,7 +58,8 @@ class EngineDocument {
         std::string m_path;
         std::string m_text, m_saved, m_untouched;
         std::vector<Parameter> m_parameters;
-        std::vector<std::string> m_history;
+        // Never empty: the editor also takes text where no engine could be opened.
+        std::vector<std::string> m_history{ std::string() };
         int m_historyIndex = 0;
         long long m_fileTime = 0;
 };
