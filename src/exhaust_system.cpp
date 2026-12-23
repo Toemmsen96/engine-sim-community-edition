@@ -101,6 +101,10 @@ void ExhaustSystem::initialize(const Parameters &params) {
         s.push_back({ params.mufflerLength, area(params.mufflerDiameter), params.mufflerAbsorption });
         s.push_back({ params.tailpipeLength, m_pipeArea, 0.0 });
 
+        double total = 0;
+        for (const auto &section : s) total += std::max(section.length, 0.0);
+        if (!(total <= LongestPipe)) return;
+
         // Until the gas has a temperature of its own: about 690 K after the collector.
         setGasTemperature(690.0);
 

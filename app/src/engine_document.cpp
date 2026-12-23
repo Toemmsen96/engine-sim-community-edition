@@ -201,7 +201,8 @@ void EngineDocument::setParameter(int index, double value) {
     std::string literal(buffer, end);
     // The language has no exponents, and tells 1 from 1.0.
     if (literal.find('e') != std::string::npos) {
-        literal.assign(buffer, std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::fixed, 9).ptr);
+        literal.assign(buffer, std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::fixed,
+            p.integer ? 0 : 9).ptr);
     }
     const bool decimal = m_text.substr(p.begin, p.end - p.begin).find('.') != std::string::npos;
     if (decimal && literal.find('.') == std::string::npos) literal += ".0";

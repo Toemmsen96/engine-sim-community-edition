@@ -18,6 +18,10 @@ class ExhaustSystem : public Part {
     friend class Engine;
 
     public:
+        // In meters. Longer ones, which only a wrong unit gives, are left without gas in them, and the loader refuses the
+        // engine: they would take all the memory there is.
+        static constexpr double LongestPipe = 100.0;
+
         struct Parameters {
             double length;
             double collectorCrossSectionArea;

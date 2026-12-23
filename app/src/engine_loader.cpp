@@ -259,6 +259,56 @@ std::unique_ptr<LoadedEngine> engine_loader::load(
         return loaded;
     }
 
+    // The solver divides by these: with none, everything comes out as no number, and the pipes were blamed for it.
+    const auto isMissing = [&](double value, const std::string &what) {
+        if (value > 0) return false;
+        loaded->errors = "The " + what + " has to be more than 0.";
+        return true;
+    };
+    for (int i = 0; i < engine->getCrankshaftCount(); ++i) {
+        const Crankshaft *crankshaft = engine->getCrankshaft(i);
+        const std::string whose = " of crankshaft " + std::to_string(i + 1);
+        if (isMissing(crankshaft->getMass() + crankshaft->getFlywheelMass(), "mass" + whose)
+            || isMissing(crankshaft->getMomentOfInertia(), "moment_of_inertia" + whose)) return loaded;
+    }
+    for (int i = 0; i < engine->getCylinderCount(); ++i) {
+        const Piston *piston = engine->getPiston(i);
+        const ConnectingRod *rod = engine->getConnectingRod(i);
+        const std::string whose = " of cylinder " + std::to_string(i + 1);
+        if (isMissing(piston->getCylinderBank()->getBore(), "bore" + whose)
+            || isMissing(piston->getMass(), "piston's mass" + whose)
+            || isMissing(rod->getMass(), "connecting rod's mass" + whose)
+            || isMissing(rod->getMomentOfInertia(), "connecting rod's moment_of_inertia" + whose)) return loaded;
+    }
+
+    // Millimeters given as meters, for one: the pipes would take all the memory there is.
+    const auto isUnfit = [&](double length, const std::string &what) {
+        if (length >= 0 && length <= ExhaustSystem::LongestPipe) return false;
+        loaded->errors = (length > 0)
+            ? what + " is " + std::to_string(std::llround(std::min(length, 1e15))) + " m long. Pipes can be "
+                + std::to_string(std::lround(ExhaustSystem::LongestPipe)) + " m at most: is its unit right?"
+            : what + " has a length or volume below 0.";
+        return true;
+    };
+    const auto lengthOf = [](const std::vector<DuctFilter::Section> &sections) {
+        double length = 0;
+        for (const DuctFilter::Section &section : sections) length += std::max(section.length, 0.0);
+        return length;
+    };
+    for (int i = 0; i < engine->getExhaustSystemCount(); ++i) {
+        const ExhaustSystem *exhaust = engine->getExhaustSystem(i);
+        const std::string whose = " of exhaust system " + std::to_string(i + 1);
+        if (isUnfit(exhaust->getLength(), "The collector" + whose)
+            || isUnfit(exhaust->getPrimaryTubeLength(), "The primary tube" + whose)
+            || isUnfit(lengthOf(exhaust->getMufflerSections()), "The pipe" + whose)) return loaded;
+    }
+    for (int i = 0; i < engine->getIntakeCount(); ++i) {
+        const Intake *intake = engine->getIntake(i);
+        const std::string whose = " of intake " + std::to_string(i + 1);
+        if (isUnfit(intake->getRunnerLength(), "The runner" + whose)
+            || isUnfit(lengthOf(intake->getAirboxSections()), "The airbox" + whose)) return loaded;
+    }
+
     if (!engine->getUnknownPipeModel().empty()) {
         loaded->warnings += "There is no pipe model \"" + engine->getUnknownPipeModel()
             + "\": the pipes are \"euler\". The models are \"euler\", \"waveguide\" and \"lumped\".\n";

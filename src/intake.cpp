@@ -1,4 +1,5 @@
 #include "../include/intake.h"
+#include "../include/exhaust_system.h"
 
 #include "../include/units.h"
 #include "../include/constants.h"
@@ -66,7 +67,8 @@ void Intake::initialize(Parameters &params) {
 
     // The same ducts for the air, from the throttle out to the snorkel's mouth: the tube, the airbox as
     // an empty chamber, and the snorkel, which the air just outside lengthens by 0.6 radii.
-    m_hasPipes = params.TubeLength > 0 && params.TubeDiameter > 0;
+    m_hasPipes = params.TubeLength > 0 && params.TubeDiameter > 0
+        && params.TubeLength + params.AirboxLength + params.SnorkelLength <= ExhaustSystem::LongestPipe;
     m_pipeModel = !m_hasPipes ? PipeModel::Lumped : (m_engine != nullptr) ? m_engine->getPipeModel() : PipeModel::Euler;
     m_piped = m_pipeModel == PipeModel::Euler;
     if (m_pipeModel == PipeModel::Waveguide) {
