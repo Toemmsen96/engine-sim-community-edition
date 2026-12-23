@@ -518,19 +518,23 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
         const double y = ratioOf(p0, m_ambientPressure), y5 = densityRatio(p0, m_ambientPressure);
         double out, in;
         if (l.liner >= 0) {
-            double p = p0;
             // What flows into the packing in this step lowers the junction's pressure, as much as the
             // waves can't bring it: solved together with the layers.
             LinerState &liner = m_liners[l.liner];
-            const double into = liner.length * linerFlow(liner, pressureOf(p, m_ambientPressure), dt);
-            p -= into / (y5 * (Yl + Yr));
-            const float pf = static_cast<float>(p);
-            leaving[r.forward] = pf - b;
-            leaving[l.backward] = pf - a;
+            const double into = liner.length * linerFlow(liner, pressureOf(p0, m_ambientPressure), dt);
+            // Each wave gives to it for as long as it is beside it: the one that rides the flow passes sooner,
+            // and the one against it later. Taking the same from both, silencers took far more of the strong
+            // pulses, which bring their flow with them, than GasPipe's (9 dB more at 500 Hz).
+            const double mach = std::clamp(5 * (static_cast<double>(a) - b) / (WaveExponent * m_ambientPressure * y), -0.5, 0.5);
+            const double drop = into / (y5 * (Yl + Yr));
+            const double forward = p0 - b - drop / (1 + mach), backward = p0 - a - drop / (1 - mach);
+            leaving[r.forward] = static_cast<float>(forward);
+            leaving[l.backward] = static_cast<float>(backward);
             // Through the end of the one and the start of the other, towards the pipe's end: the same but for
             // what went into the packing.
-            out = y5 * Yl * (2.0 * a - pf);
-            in = y5 * Yr * (pf - 2.0 * b);
+            const double through = 0.5 * (y5 * Yl * (a - backward) + y5 * Yr * (forward - b));
+            out = through + 0.5 * into;
+            in = through - 0.5 * into;
         }
         else {
             // The mass flow q through it makes the faces' pressures 2 a - q / Yl and 2 b + q / Yr, which differ
