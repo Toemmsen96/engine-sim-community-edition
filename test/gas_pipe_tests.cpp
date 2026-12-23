@@ -148,6 +148,30 @@ TEST(GasPipeTests, OpenEndSendsBackARarefactionAndAClosedOneACompression) {
     }
 }
 
+TEST(GasPipeTests, AnOpenEndLetsShortWavesOut) {
+    // Levine and Schwinger's share of a wave that the open end of a pipe sends back, by its radius times the wave number.
+    GasPipe p = pipe({ plain(3.0, 0.1) });
+    pulse(p, 60, 200.0);
+    GasPipe::End start, end;
+    start.type = GasPipe::End::Type::Closed;
+    end.type = GasPipe::End::Type::Open;
+    // At 1.8 m the pulse passes after 3.5 ms, comes back after 10.5, and once more from the other end after 21.
+    std::vector<double> passing, back;
+    for (int k = 0; k < static_cast<int>(0.014 / Step); ++k) {
+        p.step(Step, start, end);
+        (k * Step < 0.007 ? passing : back).push_back(p.pressure(180) - Atmosphere);
+    }
+    const auto level = [&](const std::vector<double> &x, double frequency) {
+        std::complex<double> sum = 0;
+        for (size_t k = 0; k < x.size(); ++k) sum += x[k] * std::polar(1.0, -2 * constants::pi * frequency * k * Step);
+        return std::abs(sum);
+    };
+    for (const auto &[numbers, share] : { std::pair{ 0.25, 0.97 }, { 0.5, 0.89 }, { 1.0, 0.68 } }) {
+        const double frequency = numbers * soundSpeed(Room) / (2 * constants::pi * 0.05);
+        EXPECT_NEAR(level(back, frequency) / level(passing, frequency), share, 0.05) << numbers;
+    }
+}
+
 TEST(GasPipeTests, FlowFromAVolumeFollowsBernoulli) {
     GasPipe p = pipe({ plain(1.0, 0.05) });
     GasSystem tank;

@@ -83,6 +83,8 @@ namespace {
         float maxSpeed, wallTime, guess0, guess1;
         // The slope of each end's last solve (GasPipeBatch's own: the processor's solver has none).
         float slope0, slope1;
+        // GasPipe::m_openSpeed.
+        float open0, open1;
     };
 
     struct EndIn {
@@ -332,7 +334,16 @@ namespace {
     }
 
     // The flux through an end of the pipe, in the pipe's direction (GasPipe::boundary).
-    __device__ Flux boundary(const EndIn &end, const Prim &w, bool atStart, float faceArea, float PA, float TA, float &guess, float &slope) {
+    // GasPipe::radiate: what the outside air's pressure is raised by at an open end over a step.
+    __device__ __forceinline__ float radiated(const Prim &w, bool atStart, float faceArea, float PA, float h, float &open) {
+        const float c = soundSpeed(w, PA), radius = sqrtf(faceArea / static_cast<float>(constants::pi));
+        const float out = atStart ? -w.u : w.u;
+        open -= (out - open) * expm1f(-2 * h * c / radius);
+        return fmaxf(w.rho * c * (out - open), -0.5f * PA);
+    }
+
+    __device__ Flux boundary(const EndIn &end, const Prim &w, bool atStart, float faceArea, float PA, float TA, float raised,
+                             float &guess, float &slope) {
         const float sign = atStart ? -1.0f : 1.0f;
         const float out = sign * w.u;
         const float c = soundSpeed(w, PA);
@@ -342,7 +353,7 @@ namespace {
         }
         if (end.type == 3) return orifice(end, w, sign, c, faceArea, PA, guess, slope);
 
-        const float d0 = end.type == 1 ? 0.0f : end.dp;
+        const float d0 = end.type == 1 ? raised : end.dp;
         const float T0 = end.type == 1 ? TA : end.temperature;
         if (out >= c) return { w.rho * w.u, w.rho * w.u * w.u + w.d, w.u * energyPlusPressure(w.rho, w.u, PA + w.d) };
         const float impedance = w.rho * c;
@@ -539,6 +550,7 @@ namespace {
         const float endH = ends ? inputs[endPipe].dt / endSteps : 0.0f;
         float guess = atStart ? scalars[endPipe].guess0 : scalars[endPipe].guess1;
         float slope = atStart ? scalars[endPipe].slope0 : scalars[endPipe].slope1;
+        float open = atStart ? scalars[endPipe].open0 : scalars[endPipe].open1, raised = 0;
         float leftMass = 0, leftEnergy = 0, endFlow = 0, displaced = 0;
         const float airDensity = endShape.ambientPressure * (Molar / R) / endShape.ambientTemperature;
 
@@ -566,8 +578,9 @@ namespace {
                     const int cell = endOff + (atStart ? 0 : endN - 1);
                     const float T = temperatureOf(endShape.ambientPressure + sD[cell], sRho[cell]);
                     const Prim w = { sRho[cell], sU[cell], sD[cell], 1 + 1 / (CvA + CvB * T) };
+                    if (stage == 0 && endIn.type == 1) raised = radiated(w, atStart, endArea, endShape.ambientPressure, endH, open);
                     const Flux f = boundary(endIn, w, atStart, endArea, endShape.ambientPressure,
-                                            endShape.ambientTemperature, guess, slope);
+                                            endShape.ambientTemperature, raised, guess, slope);
                     float *b = segBound[endSeg] + (atStart ? 0 : 3);
                     b[0] = f.m;
                     b[1] = f.p;
@@ -804,12 +817,14 @@ namespace {
                 out.startMassFlow = endFlow;
                 scalars[endPipe].guess0 = guess;
                 scalars[endPipe].slope0 = slope;
+                scalars[endPipe].open0 = open;
             }
             else {
                 out.endMassFlow = endFlow;
                 out.endDisplaced = displaced;
                 scalars[endPipe].guess1 = guess;
                 scalars[endPipe].slope1 = slope;
+                scalars[endPipe].open1 = open;
             }
         }
     }
@@ -1022,7 +1037,8 @@ int GasPipeBatch::add(const std::vector<GasPipe *> &pipes) {
         dv.state.resize(dv.state.size() + StateArrays * n);
         dv.instances.push_back(inst);
         dv.scalars.push_back({ 0, static_cast<float>(pipe->m_wallTime), static_cast<float>(pipe->m_orificeGuess[0]),
-                               static_cast<float>(pipe->m_orificeGuess[1]), 0, 0 });
+                               static_cast<float>(pipe->m_orificeGuess[1]), 0, 0,
+                               static_cast<float>(pipe->m_openSpeed[0]), static_cast<float>(pipe->m_openSpeed[1]) });
         m_pipes.push_back(pipe);
 
         float *st = dv.state.data() + inst.state;
@@ -1164,5 +1180,7 @@ void GasPipeBatch::download() {
         pipe->m_wallTime = dv.scalars[p].wallTime;
         pipe->m_orificeGuess[0] = dv.scalars[p].guess0;
         pipe->m_orificeGuess[1] = dv.scalars[p].guess1;
+        pipe->m_openSpeed[0] = dv.scalars[p].open0;
+        pipe->m_openSpeed[1] = dv.scalars[p].open1;
     }
 }

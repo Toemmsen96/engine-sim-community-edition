@@ -142,12 +142,9 @@ void ExhaustSystem::initialize(const Parameters &params) {
             pipe.push_back(plain(params.midPipeLength, m_pipeArea));
         }
         pipe.push_back(packed(params.mufflerLength, area(params.mufflerDiameter), params.mufflerAbsorption));
-        // The air just outside moves with the gas at the open end, as if the pipe were 0.6 radii longer.
-        pipe.push_back(plain(params.tailpipeLength + 0.3 * params.pipeDiameter, m_pipeArea));
+        pipe.push_back(plain(params.tailpipeLength, m_pipeArea));
 
         if (m_pipeModel == PipeModel::Waveguide) {
-            // Its open end lags as the air just outside moves with the gas by itself.
-            pipe.back().length -= 0.3 * params.pipeDiameter;
             WaveguidePipe::Parameters waveParams;
             waveParams.sections = pipe;
             waveParams.temperature = units::celcius(25.0);

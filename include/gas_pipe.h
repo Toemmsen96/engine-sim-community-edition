@@ -164,6 +164,7 @@ class GasPipe {
         static double energyPerVolume(double rho, double u, double p, double gamma);
         static Primitive fromConserved(double rho, double momentum, double energy);
         static Flux hllc(const Primitive &l, const Primitive &r, double cl, double cr);
+        void radiate(const Primitive &inside, bool atStart);
         Flux boundary(const End &end, const Primitive &inside, bool atStart) const;
         Flux orifice(const End &end, const Primitive &w, double sign, double c) const;
         void blockStage(int k, int a, int b);
@@ -229,6 +230,9 @@ class GasPipe {
         double m_maxSpeed = 0;
         // The speed through each end's restriction in the last step, where the next one starts looking.
         mutable double m_orificeGuess[2] = { 0, 0 };
+        // At each open end, the speed out of it through a low-pass, and what the outside air's pressure is raised by there
+        // as short waves leave (Pa).
+        double m_openSpeed[2] = { 0, 0 }, m_radiated[2] = { 0, 0 };
         double m_wallTime = 0;
         double m_wallFollowTime = WallFollowTime;
 

@@ -261,6 +261,7 @@ void GasPipe::initialize(const Parameters &params) {
         if (i > 0 && m_area[i - 1] != m_area[i]) m_junctions.push_back(i);
     }
     m_maxSpeed = 0;
+    for (int i = 0; i < 2; ++i) m_openSpeed[i] = m_radiated[i] = 0;
 }
 
 double GasPipe::energyPerVolume(double rho, double u, double p, double) {
@@ -467,6 +468,19 @@ GasPipe::Flux GasPipe::orifice(const End &end, const Primitive &w, double sign, 
     return { -sign * rho * u, rho * u * u + p, -sign * rho * u * enthalpy };
 }
 
+// An open end sends long waves back inverted and lets those out that are short beside its radius: the wave that comes
+// back is the one arriving through a low-pass at c / (2 pi radius), as at WaveguidePipe's. That is to say, the pressure at
+// the end rises above the outside air's by rho c times what a high-pass at twice that leaves of the speed. (From the
+// arriving wave itself, p + rho c u, the cold air drawn in clicked as it left again and rho c fell.) Sent back in full,
+// short waves rang in the intake's ducts and in the tailpipe as in a flute.
+void GasPipe::radiate(const Primitive &w, bool atStart) {
+    const int i = atStart ? 0 : 1;
+    const double c = std::sqrt(w.gamma * w.p / w.rho), radius = std::sqrt(m_faceArea[atStart ? 0 : cellCount()] / constants::pi);
+    const double out = atStart ? -w.u : w.u;
+    m_openSpeed[i] += (out - m_openSpeed[i]) * (1 - std::exp(-2 * m_h * c / radius));
+    m_radiated[i] = std::max(w.rho * c * (out - m_openSpeed[i]), -0.5 * m_ambientPressure);
+}
+
 GasPipe::Flux GasPipe::boundary(const End &end, const Primitive &w, bool atStart) const {
     const double sign = atStart ? -1.0 : 1.0;  // turns velocities out of the pipe into +
     const double out = sign * w.u;
@@ -483,7 +497,7 @@ GasPipe::Flux GasPipe::boundary(const End &end, const Primitive &w, bool atStart
     // Open to a volume or to the air: a reservoir at rest at p0, T0.
     double p0, T0;
     if (end.type == End::Type::Open) {
-        p0 = m_ambientPressure;
+        p0 = m_ambientPressure + m_radiated[atStart ? 0 : 1];
         T0 = m_ambientTemperature;
     }
     else {
@@ -880,6 +894,7 @@ void GasPipe::blockStage(int k, int a, int b) {
 
     if (a == 0) {
         const Primitive first = { rho[0], u[0], pa + p[0], 1 + 1 / (A + B * (pa + p[0]) * M / (rho[0] * R)) };
+        if (k == 0 && m_start.type == End::Type::Open) radiate(first, true);
         m_startFlux = boundary(m_start, first, true);
         // What the volume gives is what the cell takes, to the last bit.
         m_startFlux.mass = gm[0] = static_cast<float>(m_startFlux.mass);
@@ -888,6 +903,7 @@ void GasPipe::blockStage(int k, int a, int b) {
     }
     if (b == n) {
         const Primitive last = { rho[n - 1], u[n - 1], pa + p[n - 1], 1 + 1 / (A + B * (pa + p[n - 1]) * M / (rho[n - 1] * R)) };
+        if (k == 0 && m_end.type == End::Type::Open) radiate(last, false);
         m_endFlux = boundary(m_end, last, false);
         m_endFlux.mass = fm[n] = static_cast<float>(m_endFlux.mass);
         m_endFlux.energy = fe[n] = static_cast<float>(m_endFlux.energy);

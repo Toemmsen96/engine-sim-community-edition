@@ -66,13 +66,12 @@ void Intake::initialize(Parameters &params) {
     };
 
     // The same ducts for the air, from the throttle out to the snorkel's mouth: the tube, the airbox as
-    // an empty chamber, and the snorkel, which the air just outside lengthens by 0.6 radii.
+    // an empty chamber, and the snorkel.
     m_hasPipes = params.TubeLength > 0 && params.TubeDiameter > 0
         && params.TubeLength + params.AirboxLength + params.SnorkelLength <= ExhaustSystem::LongestPipe;
     m_pipeModel = !m_hasPipes ? PipeModel::Lumped : (m_engine != nullptr) ? m_engine->getPipeModel() : PipeModel::Euler;
     m_piped = m_pipeModel == PipeModel::Euler;
     if (m_pipeModel == PipeModel::Waveguide) {
-        // The open end lags as the air just outside moves with it by itself.
         WaveguidePipe::Parameters pipe;
         WaveguidePipe::Section tube, airbox, snorkel;
         tube.length = params.TubeLength;
@@ -98,7 +97,7 @@ void Intake::initialize(Parameters &params) {
         pipe.sections = {
             plain(params.TubeLength, area(params.TubeDiameter)),
             plain(params.AirboxLength, area(params.AirboxDiameter)),
-            plain(params.SnorkelLength + 0.3 * params.SnorkelDiameter, area(params.SnorkelDiameter)) };
+            plain(params.SnorkelLength, area(params.SnorkelDiameter)) };
         pipe.cellLength = GasPipe::CellLength;
         pipe.temperature = units::celcius(25.0);
         pipe.wallTemperature = units::celcius(40.0);
