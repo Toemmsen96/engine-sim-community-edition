@@ -116,6 +116,7 @@ bool Simulator::simulateStep() {
     if (m_pipeThreads == nullptr && m_pipeThreadCount > 1 && !m_pipes.empty()) {
         m_pipeThreads = new PipeThreads(m_pipes, m_pipeThreadCount);
     }
+    m_waveguides.setThreads(m_pipeThreadCount);
     for (int i = 0; i < fluidStepCount(); ++i) {
         beginFluidStep(i);
         if (m_pipeBatch != nullptr) {

@@ -425,6 +425,68 @@ TEST(WaveguidePipeTests, RunnersOnAPlenumShareItsAirEvenly) {
     EXPECT_LT(*most / *least - 1, 0.002);
 }
 
+// However many threads step the pipes, and when that changes on the way, the gas is the same: also at the volumes that
+// pipes on two threads share.
+TEST(WaveguidePipeTests, ThreadsGiveTheSameGasToTheBit) {
+    constexpr double FluidStep = 25e-6;
+    constexpr int Cylinders = 6, Steps = 3000;
+    int most = 0;
+    const auto gasOf = [&](const std::vector<int> &threads) {
+        GasSystem plenum, collectors[2];
+        plenum.initialize(Atmosphere, 1e-3, Room);
+        for (GasSystem &collector : collectors) collector.initialize(Atmosphere, 5e-4, 900.0);
+        std::vector<GasSystem> cylinders(Cylinders);
+        // Two exhausts with silencers, an intake, and each cylinder's runner and primary.
+        std::vector<WaveguidePipe> pipes(3 + 2 * Cylinders);
+        WaveguideBank bank;
+        WaveguidePipe::Section silencer = plain(0.6, 0.05);
+        silencer.kind = WaveguidePipe::Kind::Packed;
+        silencer.packing = 10000;
+        silencer.packingArea = 3 * silencer.area;
+        for (size_t i = 0; i < pipes.size(); ++i) {
+            if (i < 2) initialize(pipes[i], { plain(0.8, 0.05), silencer, plain(0.4, 0.05) });
+            else initialize(pipes[i], { plain((i == 2) ? 0.6 : 0.4, (i == 2) ? 0.07 : 0.04) });
+            bank.add(&pipes[i]);
+        }
+        const auto at = [](GasSystem *volume, double cfm) {
+            WaveguidePipe::End e;
+            e.type = WaveguidePipe::End::Type::Orifice;
+            e.volume = volume;
+            e.flowK = GasSystem::k_carb(cfm);
+            return e;
+        };
+        WaveguidePipe::End open;
+        open.type = WaveguidePipe::End::Type::Open;
+        std::vector<double> gas;
+        for (int k = 0; k < Steps; ++k) {
+            bank.setThreads(threads[k * threads.size() / Steps]);
+            for (int i = 0; i < 2; ++i) pipes[i].prepare(FluidStep, at(&collectors[i], 400.0), open);
+            pipes[2].prepare(FluidStep, open, at(&plenum, 300.0));
+            for (int i = 0; i < Cylinders; ++i) {
+                const double phase = 2 * constants::pi * (50.0 * k * FluidStep + i / static_cast<double>(Cylinders));
+                cylinders[i].initialize(Atmosphere * (1 + 1.5 * std::sin(phase) * std::sin(phase / 2)), 5e-4, 700.0);
+                pipes[3 + 2 * i].prepare(FluidStep, at(&plenum, 200.0), at(&cylinders[i], 100.0));
+                pipes[4 + 2 * i].prepare(FluidStep, at(&cylinders[i], 100.0), at(&collectors[i % 2], 300.0));
+            }
+            bank.run();
+            most = std::max(most, bank.threads());
+            for (WaveguidePipe &pipe : pipes) {
+                pipe.finish();
+                gas.push_back(pipe.startMass());
+                gas.push_back(pipe.endMass());
+            }
+        }
+        return gas;
+    };
+    const std::vector<double> alone = gasOf({ 1 });
+    ASSERT_EQ(most, 1);
+    ASSERT_TRUE(std::all_of(alone.begin(), alone.end(), [](double m) { return std::isfinite(m); }));
+    for (const std::vector<int> &threads : { std::vector<int>{ 2 }, { 3 }, { 8 }, { 1, 4, 2, 1, 3 } }) {
+        EXPECT_TRUE(gasOf(threads) == alone) << threads[0] << " threads";
+    }
+    EXPECT_GT(most, 2);
+}
+
 // Pulses of several bars through a pipe that gets narrow, and through a narrow silencer: no faster than its sound, and
 // as much gas out as in. Both blew up, with hundreds of kg/s and more.
 TEST(WaveguidePipeTests, StrongPulsesThroughANarrowPipeStayWithinTheSpeedOfSound) {

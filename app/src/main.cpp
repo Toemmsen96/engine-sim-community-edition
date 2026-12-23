@@ -23,7 +23,7 @@ namespace {
         "  --pipes <model>      the pipe model: euler, waveguide or lumped (as the script has it)\n"
         "  --frequency <hz>     steps a second, in place of the script's simulation_frequency\n"
         "  --fluid-steps <n>    the gas's steps within each (4); the pipes step at the product of the two\n"
-        "  --threads <n>        steps the Euler model's pipes on this many threads (all but one core)\n"
+        "  --threads <n>        steps the pipes on up to this many threads (all but one core)\n"
         "  --estimate           measures how long it will take first, and says how long it took\n"
         "  --report             writes the mean torque, the air drawn in per cycle and the time it took\n";
 

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <numeric>
 
 namespace {
     constexpr double R = constants::R;
@@ -147,6 +148,12 @@ namespace {
     const NozzleTable &nozzleTable() {
         static const NozzleTable table;
         return table;
+    }
+
+    // Where the next pipe's floats start after these, never on the same cache line: another thread may write them.
+    int apart(int floats) {
+        constexpr int Line = 16;
+        return (floats + 2 * Line - 1) / Line * Line;
     }
 
     int ringSize(double samples) {
@@ -584,8 +591,7 @@ float WaveguidePipe::endWave(EndState &e, const SectionState &s, float arriving,
     return static_cast<float>(x - arriving);
 }
 
-void WaveguidePipe::scatter(const float *arriving, float *leaving) {
-    const int n = pieceCount();
+void WaveguidePipe::meetEnds(const float *arriving, float *leaving) {
     const double dt = m_dt;
     if (!m_linersSettled) settleLiners(dt);
     if (!m_gasCounted) {
@@ -597,12 +603,24 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
         s.stepAdmittance.step();
         s.stepSpeed.step();
     }
-    const double M = molarMass();
+    const SectionState &first = m_sections.front(), &last = m_sections.back();
+    for (int i = 0; i < 2; ++i) {
+        EndState &e = m_ends[i];
+        std::atomic<int> *done = (e.group >= 0) ? &m_bank->m_turns[e.group].done : nullptr;
+        while (done != nullptr && done->load(std::memory_order_acquire) != e.turn) SpinThreads::pause();
+        if (i == 0) leaving[first.forward] = endWave(e, first, arriving[first.backward], &m_flowIn[0], &m_face[0]);
+        else leaving[last.backward] = endWave(e, last, arriving[last.forward], &m_flowIn[1], &m_face[1]);
+        take(e, m_flowIn[i] * dt);
+        if (done != nullptr) done->store(e.turn + 1, std::memory_order_release);
+    }
+}
 
-    double flowIn[2], face[2];
+void WaveguidePipe::scatter(const float *arriving, float *leaving) {
+    const int n = pieceCount();
+    const double dt = m_dt;
+    const double M = molarMass();
+    const double *flowIn = m_flowIn, *face = m_face;
     SectionState &first = m_sections[0], &last = m_sections[n - 1];
-    leaving[first.forward] = endWave(m_ends[0], first, arriving[first.backward], &flowIn[0], &face[0]);
-    take(m_ends[0], flowIn[0] * dt);
     for (int i = 0; i + 1 < n; ++i) {
         // Where the width changes, the pressure is the same on both sides and the mass flow passes on:
         // p = 2 (Y1 a + Y2 b) / (Y1 + Y2), with the admittances Y = A / c. (A / (rho c) would keep the volume
@@ -743,8 +761,6 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
         if (in > 0) enter(r, 0, in * dt, fromL * adiabatic(r.pressure / l.pressure, l.kappa));
         if (out < 0) enter(l, 1, -out * dt, fromR * adiabatic(l.pressure / r.pressure, r.kappa));
     }
-    leaving[last.backward] = endWave(m_ends[1], last, arriving[last.forward], &flowIn[1], &face[1]);
-    take(m_ends[1], flowIn[1] * dt);
     if (!std::isfinite(flowIn[0] + flowIn[1]) && !m_reportedFailure) {
         // Once, so that what went wrong can be found: the ends and what the waves brought to them.
         m_reportedFailure = true;
@@ -1126,20 +1142,27 @@ void WaveguideBank::build(double dt) {
     const double fs = 1 / dt;
     // The volumes that the pipes meet: they are known from the step before the first.
     m_volumes.clear();
+    std::vector<int> ends;
     for (WaveguidePipe *pipe : m_pipes) {
         for (WaveguidePipe::EndState &e : pipe->m_ends) {
             e.group = -1;
             if (e.end.volume == nullptr || e.end.type == WaveguidePipe::End::Type::Open) continue;
             const auto found = std::find(m_volumes.begin(), m_volumes.end(), e.end.volume);
             e.group = static_cast<int>(found - m_volumes.begin());
-            if (found == m_volumes.end()) m_volumes.push_back(e.end.volume);
+            if (found == m_volumes.end()) m_volumes.push_back(e.end.volume), ends.push_back(0);
+            e.turn = ends[e.group]++;
         }
     }
+    m_turns = std::make_unique<Turn[]>(m_volumes.size());
     m_taken.assign(m_volumes.size(), 0.0);
     m_expected.assign(m_volumes.size(), 0.0);
     for (WaveguidePipe *pipe : m_pipes) pipe->m_ends[0].taken = pipe->m_ends[1].taken = 0;
     int lines = 0;
-    for (WaveguidePipe *pipe : m_pipes) lines += 2 * pipe->pieceCount();
+    for (WaveguidePipe *pipe : m_pipes) {
+        pipe->m_firstLine = lines;
+        pipe->m_lastLine = lines + 2 * pipe->pieceCount();
+        lines = apart(pipe->m_lastLine);
+    }
     for (auto *v : { &m_start, &m_mask, &m_write, &m_lossOrder }) v->assign(lines, 0);
     m_low.assign(static_cast<size_t>(lines) * WaveguidePipe::MaxLossOrder, 0.0f);
     for (auto *v : { &m_delay, &m_targetDelay, &m_delayGlide, &m_samplesPerPascal, &m_targetSamplesPerPascal, &m_steepGlide, &m_mean,
@@ -1149,8 +1172,10 @@ void WaveguideBank::build(double dt) {
         v->assign(lines, 0.0f);
     }
 
-    int line = 0, total = 0;
+    int total = 0;
     for (WaveguidePipe *pipe : m_pipes) {
+        int line = pipe->m_firstLine;
+        total = apart(total);
         const int pieces = pipe->pieceCount();
         for (int i = 0; i < pieces; ++i) {
             WaveguidePipe::SectionState &s = pipe->m_sections[i];
@@ -1199,9 +1224,11 @@ void WaveguideBank::build(double dt) {
     }
     m_buffer.assign(total, 0.0f);
     m_travel.assign(total, 0.0f);
-    for (int l = 0; l < lines; ++l) {
-        std::fill(m_buffer.begin() + m_start[l], m_buffer.begin() + m_start[l] + m_mask[l] + 1, m_leaving[l]);
-        std::fill(m_travel.begin() + m_start[l], m_travel.begin() + m_start[l] + m_mask[l] + 1, m_delay[l]);
+    for (WaveguidePipe *pipe : m_pipes) {
+        for (int l = pipe->m_firstLine; l < pipe->m_lastLine; ++l) {
+            std::fill(m_buffer.begin() + m_start[l], m_buffer.begin() + m_start[l] + m_mask[l] + 1, m_leaving[l]);
+            std::fill(m_travel.begin() + m_start[l], m_travel.begin() + m_start[l] + m_mask[l] + 1, m_delay[l]);
+        }
     }
     m_meanCoefficient = lowPassCoefficient(MeanCutoffHz, fs);
     m_settleSteps = std::max(4, static_cast<int>(std::lround(fs / SettleRate)));
@@ -1209,6 +1236,67 @@ void WaveguideBank::build(double dt) {
     m_flowRate = 1 - std::exp(-dt * m_settleSteps / FlowSmoothing);
     m_speedRate = 1 - std::exp(-dt * m_settleSteps / SpeedSmoothing);
     m_settleCount = 0;
+    m_shares.clear();
+}
+
+void WaveguideBank::setThreads(int threads) {
+    if (threads == m_threadsAllowed) return;
+    m_threadsAllowed = threads;
+    m_shares.clear();
+}
+
+void WaveguideBank::share() {
+    // What a step of a pipe costs, in some nanoseconds, as timed: its lines and their settling by the piece, the
+    // solves at its two ends, and those at its junctions, which take three times as long with a packing.
+    std::vector<int> costs;
+    int longest = 0, total = 0;
+    for (const WaveguidePipe *pipe : m_pipes) {
+        const int pieces = pipe->pieceCount(), liners = static_cast<int>(pipe->m_liners.size());
+        costs.push_back(130 + 75 * pieces + 40 * (pieces - 1 - liners) + 115 * liners);
+        longest = std::max(longest, costs.back());
+        total += costs.back();
+    }
+    // A step is never shorter than its longest pipe, so there is no use in more threads than that leaves work for.
+    const int useful = static_cast<int>(std::ceil(static_cast<double>(total) / longest - 0.1));
+    const int threads = std::clamp(useful, 1, std::max(m_threadsAllowed, 1));
+
+    // The long pipes each go where there is least to do. The short ones then fill the threads up in the bank's order,
+    // so that neighbours at a volume are mostly on one thread and their turns seldom pass between two.
+    std::vector<int> thread(m_pipes.size(), -1), load(threads, 0);
+    int left = total;
+    std::vector<int> order(m_pipes.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return costs[a] > costs[b]; });
+    for (const int i : order) {
+        if (2 * costs[i] < longest) break;
+        thread[i] = static_cast<int>(std::min_element(load.begin(), load.end()) - load.begin());
+        load[thread[i]] += costs[i];
+        left -= costs[i];
+    }
+    // How full: as water would stand over the loads.
+    std::vector<int> sorted = load;
+    std::sort(sorted.begin(), sorted.end());
+    double level = 0;
+    for (int t = 0, sum = left; t < threads; ++t) {
+        sum += sorted[t];
+        level = static_cast<double>(sum) / (t + 1);
+        if (t + 1 == threads || level <= sorted[t + 1]) break;
+    }
+    int t = 0;
+    for (size_t i = 0; i < m_pipes.size(); ++i) {
+        if (thread[i] >= 0) continue;
+        while (t + 1 < threads && load[t] + 0.5 * costs[i] > level) ++t;
+        thread[i] = t;
+        load[t] += costs[i];
+    }
+
+    m_shares.assign(threads, {});
+    for (size_t i = 0; i < m_pipes.size(); ++i) m_shares[thread[i]].push_back(m_pipes[i]);
+    if (threads == 1) m_workers.reset();
+    else if (m_workers == nullptr || m_workers->threads() != threads) {
+        m_workers.reset();
+        m_workers = std::make_unique<SpinThreads>(threads, [this](int thread) { work(thread); });
+    }
 }
 
 void WaveguideBank::raise(int line, float by) {
@@ -1219,13 +1307,38 @@ void WaveguideBank::run() {
     if (m_pipes.empty()) return;
     const double dt = m_pipes[0]->m_dt;
     if (dt != m_dt) build(dt);
-    const int lines = static_cast<int>(m_start.size());
+    if (m_shares.empty()) share();
 
+    m_expected.swap(m_taken);
+    std::fill(m_taken.begin(), m_taken.end(), 0.0);
+    for (size_t i = 0; i < m_volumes.size(); ++i) m_turns[i].done.store(0, std::memory_order_relaxed);
+    m_settles = ++m_settleCount == m_settleSteps;
+    if (m_settles) m_settleCount = 0;
+
+    if (m_workers != nullptr) m_workers->run();
+    else work(0);
+}
+
+void WaveguideBank::work(int thread) {
+    const std::vector<WaveguidePipe *> &pipes = m_shares[thread];
+    // The ends first, as other threads may wait for their turn after them.
+    for (WaveguidePipe *pipe : pipes) read(*pipe);
+    for (WaveguidePipe *pipe : pipes) pipe->meetEnds(m_arriving.data(), m_leaving.data());
+    for (WaveguidePipe *pipe : pipes) {
+        pipe->scatter(m_arriving.data(), m_leaving.data());
+        write(*pipe);
+        if (!m_settles) continue;
+        pipe->settle(m_dt, m_settleSteps);
+        glide(*pipe);
+    }
+}
+
+void WaveguideBank::read(const WaveguidePipe &pipe) {
     // The wave arriving at the far end of every line: the samples whose travel time their age reaches now,
     // read between them (four points of Lagrange's interpolation), less what the section takes.
     float *__restrict buffer = m_buffer.data();
     float *__restrict travel = m_travel.data();
-    for (int l = 0; l < lines; ++l) {
+    for (int l = pipe.m_firstLine; l < pipe.m_lastLine; ++l) {
         const int base = m_start[l], mask = m_mask[l], write = m_write[l];
         // How long ago the sample of that age arrived, in steps: rising with age by half a step to one and a
         // half, so the one arriving now is found from where the last step read, a step older. (The newest
@@ -1282,18 +1395,18 @@ void WaveguideBank::run() {
         low = before + (low - before) * m_lossBlend[l];
         m_arriving[l] = low + m_lossShelf[l] * (x - low);
     }
+}
 
-    m_expected.swap(m_taken);
-    std::fill(m_taken.begin(), m_taken.end(), 0.0);
-    for (WaveguidePipe *pipe : m_pipes) pipe->scatter(m_arriving.data(), m_leaving.data());
-
+void WaveguideBank::write(const WaveguidePipe &pipe) {
+    float *__restrict buffer = m_buffer.data();
+    float *__restrict travel = m_travel.data();
     // Each leaving sample, with its travel time: sooner the more it presses above the line's mean, and later the
     // more the wave it meets on its way does (a forward wave travels at u + a = a0 (1 + (6 x+ - 4 x-) / (7 pa))):
     // half of what it will meet is in the other line of its section now, between the sample arriving here and
     // the one that left the far end last. Passing through each other as if they were alone, waves of half an
     // atmosphere made or lost tenths of the gas they carried, and the lead that made up for it pumped the pipes.
     // But by no more than half a step from the last one's, so that no front overtakes another.
-    for (int l = 0; l < lines; ++l) {
+    for (int l = pipe.m_firstLine; l < pipe.m_lastLine; ++l) {
         const float leaving = m_leaving[l];
         // Never so much sooner that it would arrive before the interpolation has its points.
         const float most = std::max(std::min(MaxShift, m_delay[l] - 3.0f), 0.0f);
@@ -1319,24 +1432,20 @@ void WaveguideBank::run() {
         buffer[m_start[l] + m_write[l]] = written - m_level[l];
         travel[m_start[l] + m_write[l]] = time;
     }
+}
 
+void WaveguideBank::glide(const WaveguidePipe &pipe) {
+    // What each line rises by, as triangles over two periods of n steps: in the j-th step after now, the
+    // last period's rise r0 gives (n - 0.5 - j) / n^2 of itself and this one's r1 (j + 0.5) / n^2.
     const int steps = m_settleSteps;
-    if (++m_settleCount == steps) {
-        m_settleCount = 0;
-        for (WaveguidePipe *pipe : m_pipes) pipe->settle(dt, steps);
-        // What each line rises by, as triangles over two periods of n steps: in the j-th step after now, the
-        // last period's rise r0 gives (n - 0.5 - j) / n^2 of itself and this one's r1 (j + 0.5) / n^2.
-        const float Weight = 1.0f / (steps * steps);
-        for (int l = 0; l < lines; ++l) {
-            const float r1 = m_raise[l], r0 = m_lastRaise[l];
-            m_glide[l] = (0.5f * r1 + (steps - 0.5f) * r0) * Weight;
-            m_glideStep[l] = (r1 - r0) * Weight;
-            m_lastRaise[l] = r1;
-            m_raise[l] = 0;
-        }
-        for (int l = 0; l < lines; ++l) {
-            m_steepGlide[l] = (m_targetSamplesPerPascal[l] - m_samplesPerPascal[l]) * (1.0f / steps);
-            m_delayGlide[l] = std::clamp((m_targetDelay[l] - m_delay[l]) * (1.0f / steps), -DelayGlide, DelayGlide);
-        }
+    const float Weight = 1.0f / (steps * steps);
+    for (int l = pipe.m_firstLine; l < pipe.m_lastLine; ++l) {
+        const float r1 = m_raise[l], r0 = m_lastRaise[l];
+        m_glide[l] = (0.5f * r1 + (steps - 0.5f) * r0) * Weight;
+        m_glideStep[l] = (r1 - r0) * Weight;
+        m_lastRaise[l] = r1;
+        m_raise[l] = 0;
+        m_steepGlide[l] = (m_targetSamplesPerPascal[l] - m_samplesPerPascal[l]) * (1.0f / steps);
+        m_delayGlide[l] = std::clamp((m_targetDelay[l] - m_delay[l]) * (1.0f / steps), -DelayGlide, DelayGlide);
     }
 }

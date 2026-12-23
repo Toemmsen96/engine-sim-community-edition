@@ -3,25 +3,14 @@
 #include "../include/gas_pipe.h"
 
 #include <algorithm>
-#include <chrono>
 #include <numeric>
 
 namespace {
-    void pause() {
-#if defined(__x86_64__) || defined(__i386__)
-        __builtin_ia32_pause();
-#endif
-    }
-
     // Pieces are cut at multiples of this many cells from the start of their pipe, and none is shorter unless
     // its pipe is. The walls of a range of cells are worked out four cells at a time and those left over one by
     // one, which differ in the last bit (GasPipe::walls): cut anywhere else, a cell would change from one way
     // to the other, and the sound with it.
     constexpr int Cut = 8;
-
-    // How long a worker spins and yields without work before it sleeps. Work comes every 12.5 us while an
-    // engine runs, so only a pause of the host's sends it to sleep.
-    constexpr auto SleepAfter = std::chrono::milliseconds(5);
 }
 
 PipeThreads::PipeThreads(const std::vector<GasPipe *> &pipes, int threads) : m_pipes(pipes), m_requested(threads) {
@@ -72,17 +61,7 @@ PipeThreads::PipeThreads(const std::vector<GasPipe *> &pipes, int threads) : m_p
     }
     m_progress = std::make_unique<Progress[]>(m_pieces.size());
 
-    for (int t = 1; t < m_threads; ++t) m_workers.emplace_back([this, t] { work(t); });
-}
-
-PipeThreads::~PipeThreads() {
-    m_stop.store(true, std::memory_order_relaxed);
-    m_round.fetch_add(1);
-    {
-        std::lock_guard<std::mutex> lock(m_sleepLock);
-    }
-    m_wake.notify_all();
-    for (std::thread &w : m_workers) w.join();
+    m_workers = std::make_unique<SpinThreads>(m_threads, [this](int thread) { runPieces(thread); });
 }
 
 void PipeThreads::run() {
@@ -94,18 +73,7 @@ void PipeThreads::run() {
         m_progress[i].done.store(0, std::memory_order_relaxed);
         m_progress[i].fastest = -1;
     }
-    m_finished.store(0, std::memory_order_relaxed);
-    // Sequentially consistent, as is a sleeper's count: either it sees the new round before it sleeps, or
-    // this sees it asleep and wakes it.
-    m_round.fetch_add(1);
-    if (m_sleepers.load() > 0) {
-        {
-            std::lock_guard<std::mutex> lock(m_sleepLock);
-        }
-        m_wake.notify_all();
-    }
-    runPieces(0);
-    while (m_finished.load(std::memory_order_acquire) != m_threads - 1) pause();
+    m_workers->run();
 
     std::vector<double> fastest(m_pipes.size(), -1.0);
     for (size_t i = 0; i < m_pieces.size(); ++i) {
@@ -113,36 +81,6 @@ void PipeThreads::run() {
         f = std::max(f, m_progress[i].fastest);
     }
     for (size_t i = 0; i < m_pipes.size(); ++i) m_pipes[i]->endRun(fastest[i]);
-}
-
-void PipeThreads::work(int thread) {
-    unsigned seen = 0;
-    while (true) {
-        unsigned round;
-        int spins = 0;
-        std::chrono::steady_clock::time_point since;
-        while ((round = m_round.load(std::memory_order_acquire)) == seen) {
-            if (++spins < 1 << 16) {
-                pause();
-                continue;
-            }
-            if (spins == 1 << 16) since = std::chrono::steady_clock::now();
-            if (std::chrono::steady_clock::now() - since < SleepAfter) {
-                std::this_thread::yield();
-                continue;
-            }
-            m_sleepers.fetch_add(1);
-            {
-                std::unique_lock<std::mutex> lock(m_sleepLock);
-                m_wake.wait(lock, [&] { return m_round.load() != seen; });
-            }
-            m_sleepers.fetch_sub(1);
-        }
-        seen = round;
-        if (m_stop.load(std::memory_order_relaxed)) return;
-        runPieces(thread);
-        m_finished.fetch_add(1, std::memory_order_release);
-    }
 }
 
 // Takes the thread's pieces through their stages, one stage of each in turn, as far as their neighbours let
@@ -171,6 +109,6 @@ void PipeThreads::runPieces(int thread) {
             moved = true;
             if (done + 1 == stages) --left;
         }
-        if (!moved) pause();
+        if (!moved) SpinThreads::pause();
     }
 }

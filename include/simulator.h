@@ -64,8 +64,8 @@ public:
     }
     // From the next step on, simulateStep() steps this simulation's pipes on the GPU (GasPipeBatch).
     void setPipesOnGpu(bool on) { m_pipesOnGpu = on; }
-    // From the next step on, simulateStep() steps this simulation's pipes on this many threads, the
-    // caller's among them (PipeThreads); 1 steps them on the caller's alone.
+    // From the next step on, simulateStep() steps this simulation's pipes on up to this many threads, the
+    // caller's among them (PipeThreads, WaveguideBank); 1 steps them on the caller's alone.
     void setPipeThreads(int threads) { m_pipeThreadCount = threads; }
     // How long the walls of the simulated pipes take to follow their gas (s, GasPipe::WallFollowTime): shorter
     // while the engine settles, an exhaust gets as hot in a moment as it would in ten seconds.

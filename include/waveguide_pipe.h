@@ -2,7 +2,9 @@
 #define ATG_ENGINE_SIM_WAVEGUIDE_PIPE_H
 
 #include "gas_pipe.h"
+#include "spin_threads.h"
 
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -218,6 +220,8 @@ class WaveguidePipe {
             double stiffness = 0;
             // The volume's place in the bank's m_taken, or -1 for none.
             int group = -1;
+            // How many ends are worked out before it at that volume.
+            int turn = 0;
             // What it took from its volume in the last step (kg).
             double taken = 0;
             // Open: the reflection's low-pass.
@@ -240,7 +244,9 @@ class WaveguidePipe {
         static double leavingWave(double admittance, double a, double q, double x, double pa);
         // The face's pressure at a restriction into a volume, solved with the wave arriving.
         double orifice(EndState &e, const SectionState &s, double k, float arriving) const;
-        // One step's scattering of the waves arriving at every junction and end into those leaving.
+        // One step's scattering of the waves arriving into those leaving: first at the ends, each in its turn at
+        // its volume, then at every junction between.
+        void meetEnds(const float *arriving, float *leaving);
         void scatter(const float *arriving, float *leaving);
         // The temperatures, the walls and the delays, every few steps.
         void settle(double dt, int steps);
@@ -268,6 +274,11 @@ class WaveguidePipe {
         bool m_reportedFailure = false;
         double m_heatTransfer = 1.0, m_outsideHeat = 30.0;
         double m_dt = 0;
+        // What meetEnds() worked out: the mass flow into the pipe (kg/s) and the pressure at each end's face (Pa,
+        // about the outside air's).
+        double m_flowIn[2] = { 0, 0 }, m_face[2] = { 0, 0 };
+        // Its lines in the bank, from the first to before the last.
+        int m_firstLine = 0, m_lastLine = 0;
         // Over the step, the mass and energy that left through each end.
         double m_leftMass[2] = { 0, 0 }, m_leftEnergy[2] = { 0, 0 };
         double m_startMass = 0, m_endMass = 0, m_endDisplaced = 0;
@@ -281,7 +292,10 @@ class WaveguidePipe {
 };
 
 // Steps many WaveguidePipes together, a step at a time: the lines of all their sections in one set of arrays,
-// read, filtered and written in loops over all of them, and in between each pipe's junctions and ends.
+// read, filtered and written in loops over each pipe's, and in between its junctions and ends.
+//
+// It may share the pipes out among threads, each pipe whole. They meet only at the volumes: the ends there take
+// their turns in the order of the pipes, on whatever threads, so that the sound is the same to the bit.
 class WaveguideBank {
     public:
         WaveguideBank();
@@ -293,6 +307,11 @@ class WaveguideBank {
         // How long the walls take to follow the gas (s), as GasPipe's.
         void setWallFollowTime(double seconds) { m_wallFollowTime = seconds; }
 
+        // How many threads it may step the pipes on, the caller's among them (SpinThreads): it takes no more than
+        // the longest pipe leaves work for. threads() is how many it took, from the first run() on.
+        void setThreads(int threads);
+        int threads() const { return static_cast<int>(m_shares.size()); }
+
         // Steps every pipe added, each from what its prepare() set up; then each pipe's finish() hands what
         // crossed its ends to the volumes there. The step is the pipes' dt, the same for all.
         void run();
@@ -301,6 +320,15 @@ class WaveguideBank {
         friend class WaveguidePipe;
 
         void build(double dt);
+        // Shares the pipes out among the threads.
+        void share();
+        // A thread's part of a step.
+        void work(int thread);
+        // The waves arriving at the far ends of a pipe's lines, and those leaving written to them.
+        void read(const WaveguidePipe &pipe);
+        void write(const WaveguidePipe &pipe);
+        // After the pipe has settled: what its lines glide by until the next settling.
+        void glide(const WaveguidePipe &pipe);
         // Raises every sample of a line, and what its filters hold, gliding there over the steps until the
         // next settle: a step every few samples would buzz at their rate.
         void raise(int line, float by);
@@ -329,6 +357,9 @@ class WaveguideBank {
         // volumes, in the same order.
         std::vector<double> m_taken, m_expected;
         std::vector<const GasSystem *> m_volumes;
+        // How many ends have been worked out at each volume in this step, each on a cache line of its own.
+        struct alignas(64) Turn { std::atomic<int> done{ 0 }; };
+        std::unique_ptr<Turn[]> m_turns;
         std::vector<float> m_mean;
         // Per line: how far its level glided since the last settling (the rise and the lead, not the waves).
         std::vector<float> m_glided;
@@ -358,6 +389,14 @@ class WaveguideBank {
         // How far the smoothed values move towards their target each step, or each time the temperatures are
         // worked out: the mean flow and the speed of sound.
         double m_flowRate = 1, m_speedRate = 1;
+
+        int m_threadsAllowed = 1;
+        // Whether the gas settles in this step.
+        bool m_settles = false;
+        // The pipes of each thread, in the bank's order: so no two wait for each other. Empty before share().
+        std::vector<std::vector<WaveguidePipe *>> m_shares;
+        // The last to be made and the first to go: its threads use the rest.
+        std::unique_ptr<SpinThreads> m_workers;
 };
 
 #endif /* ATG_ENGINE_SIM_WAVEGUIDE_PIPE_H */

@@ -1,11 +1,10 @@
 #ifndef ATG_ENGINE_SIM_PIPE_THREADS_H
 #define ATG_ENGINE_SIM_PIPE_THREADS_H
 
+#include "spin_threads.h"
+
 #include <atomic>
-#include <condition_variable>
 #include <memory>
-#include <mutex>
-#include <thread>
 #include <vector>
 
 class GasPipe;
@@ -16,13 +15,10 @@ class GasPipe;
 // it have finished the stage before (GasPipe::stage), so threads wait only for their neighbours, not for all.
 // The sound comes out the same, to the bit, as with GasPipe::run().
 //
-// The other threads wait for work by spinning: it comes eighty thousand times a second, each time some
-// microseconds long. So give it no more threads than there are free cores. When none has come for a few
-// milliseconds, as between the frames of a window or while it shows a menu, they sleep until it does.
+// The other threads spin while they wait (SpinThreads): give it no more than there are free cores.
 class PipeThreads {
     public:
         PipeThreads(const std::vector<GasPipe *> &pipes, int threads);
-        ~PipeThreads();
 
         // Steps every pipe, on the caller's thread and the others, after each was prepared (GasPipe::prepare).
         void run();
@@ -49,7 +45,6 @@ class PipeThreads {
             double fastest = -1;
         };
 
-        void work(int thread);
         void runPieces(int thread);
 
         std::vector<GasPipe *> m_pipes;
@@ -61,14 +56,7 @@ class PipeThreads {
         std::vector<std::vector<int>> m_threadPieces;
 
         int m_requested = 1, m_threads = 1;
-        std::vector<std::thread> m_workers;
-        alignas(64) std::atomic<unsigned> m_round{ 0 };
-        alignas(64) std::atomic<int> m_finished{ 0 };
-        std::atomic<bool> m_stop{ false };
-        // The workers asleep, and what wakes them.
-        alignas(64) std::atomic<int> m_sleepers{ 0 };
-        std::mutex m_sleepLock;
-        std::condition_variable m_wake;
+        std::unique_ptr<SpinThreads> m_workers;
 };
 
 #endif /* ATG_ENGINE_SIM_PIPE_THREADS_H */
