@@ -5,6 +5,7 @@
 #include "../include/constants.h"
 #include "../include/engine.h"
 
+#include <algorithm>
 #include <cmath>
 
 Intake::Intake() {
@@ -65,8 +66,13 @@ void Intake::initialize(Parameters &params) {
         { params.SnorkelLength, area(params.SnorkelDiameter), 0.0 }
     };
 
-    // The same ducts for the air, from the throttle out to the snorkel's mouth: the tube, the airbox as
-    // an empty chamber, and the snorkel.
+    // The same ducts for the air, from the throttle out to the snorkel's mouth: the tube, the airbox and the
+    // snorkel. An airbox with absorption is lined, like a silencer: a way through of the tube's width, and the
+    // rest of the box behind it filled with fibre. An empty one lets the notes through whole of which half a
+    // wave fits into it (some 450 Hz for one of 38 cm), and trumpets whenever the engine's orders pass there.
+    const double airboxArea = area(params.AirboxDiameter);
+    const double wayThrough = area(params.TubeDiameter);
+    const bool lined = params.AirboxAbsorption > 0 && airboxArea > wayThrough;
     m_hasPipes = params.TubeLength > 0 && params.TubeDiameter > 0
         && params.TubeLength + params.AirboxLength + params.SnorkelLength <= ExhaustSystem::LongestPipe;
     m_pipeModel = !m_hasPipes ? PipeModel::Lumped : (m_engine != nullptr) ? m_engine->getPipeModel() : PipeModel::Euler;
@@ -77,7 +83,12 @@ void Intake::initialize(Parameters &params) {
         tube.length = params.TubeLength;
         tube.area = area(params.TubeDiameter);
         airbox.length = params.AirboxLength;
-        airbox.area = area(params.AirboxDiameter);
+        airbox.area = lined ? wayThrough : airboxArea;
+        if (lined) {
+            airbox.kind = GasPipe::Kind::Packed;
+            airbox.packingArea = airboxArea - wayThrough;
+            airbox.packing = std::min(params.AirboxAbsorption, 1.0);
+        }
         snorkel.length = params.SnorkelLength;
         snorkel.area = area(params.SnorkelDiameter);
         pipe.sections = { tube, airbox, snorkel };
@@ -93,10 +104,16 @@ void Intake::initialize(Parameters &params) {
             x.area = a;
             return x;
         };
+        GasPipe::Section airbox = plain(params.AirboxLength, lined ? wayThrough : airboxArea);
+        if (lined) {
+            airbox.kind = GasPipe::Kind::Packed;
+            airbox.packingArea = airboxArea - wayThrough;
+            airbox.packing = std::min(params.AirboxAbsorption, 1.0);
+        }
         GasPipe::Parameters pipe;
         pipe.sections = {
             plain(params.TubeLength, area(params.TubeDiameter)),
-            plain(params.AirboxLength, area(params.AirboxDiameter)),
+            airbox,
             plain(params.SnorkelLength, area(params.SnorkelDiameter)) };
         pipe.cellLength = GasPipe::CellLength;
         pipe.temperature = units::celcius(25.0);

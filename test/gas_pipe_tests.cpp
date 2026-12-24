@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "../include/gas_pipe.h"
+#include "../include/intake.h"
 #include "../include/pipe_threads.h"
 #include "../include/constants.h"
 #include "../include/units.h"
@@ -270,6 +271,39 @@ TEST(GasPipeTests, StepsInWidthDoNotClick) {
     }
     // 3e-5 kg/s with the clicks, 3e-6 without, 2e-6 with cells a quarter as long.
     EXPECT_LT(std::sqrt(treble), 1e-5);
+}
+
+TEST(GasPipeTests, ALinedAirboxDoesNotTrumpet) {
+    // The airbox_absorption of an intake was only heard with lumped pipes: with the simulated ones every airbox was a
+    // hard, empty box, which lets the note through whole of which half a wave fits into it, here 450 Hz.
+    const auto heard = [](double absorption, double frequency) {
+        Intake::Parameters params;
+        params.volume = units::volume(2.0, units::L);
+        params.CrossSectionArea = units::area(40.0, units::cm2);
+        params.InputFlowK = GasSystem::k_carb(400.0);
+        params.IdleFlowK = 0;
+        params.RunnerFlowRate = GasSystem::k_carb(100.0);
+        params.TubeLength = 0.5;
+        params.AirboxLength = 0.38;
+        params.AirboxDiameter = 0.2;
+        params.AirboxAbsorption = absorption;
+        Intake intake;
+        intake.initialize(params);
+        intake.m_throttle = 0;
+        const double step = 1.0 / 40000;
+        const int length = static_cast<int>(0.3 / step);
+        std::complex<double> sum = 0;
+        for (int k = 0; k < length; ++k) {
+            const double phase = 2 * constants::pi * frequency * k * step;
+            const double swell = 1000.0 * std::sin(phase);
+            intake.m_system.initialize(Atmosphere + swell, params.volume, Room * std::pow(1 + swell / Atmosphere, 2 / 7.0));
+            intake.process(step);
+            const double flow = intake.takeMouthMass() / step;
+            if (k >= length / 2) sum += flow * std::polar(1.0, -phase);
+        }
+        return std::abs(sum);
+    };
+    EXPECT_LT(heard(0.6, 450.0), 0.25 * heard(0.0, 450.0));
 }
 
 TEST(GasPipeTests, AnExhaustDoesNotHiss) {
