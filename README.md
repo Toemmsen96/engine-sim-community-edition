@@ -23,6 +23,8 @@ cmake --build build --parallel
 
 It needs OpenGL 3.3. Give it a script to open that one: `./build/engine-sim-app my_engine.mr`. Without SDL2 and OpenGL only the library is built; `-DENGINE_SIM_BUILD_APP=OFF` leaves the app out.
 
+`tools/build_profiled.sh` makes a faster one in `build-profiled/`: it builds the app twice, the second time for how the first ran while it rendered two engines. Rendering takes 7 to 20% less time, depending on the engine, and the sound is the same bit for bit. It needs clang with its profiling runtime (`libclang-rt-18-dev` and `llvm` on Ubuntu 24.04).
+
 *Browse...* opens the desktop's own file browser, through its portal (`xdg-desktop-portal`), `kdialog` or `zenity`: one of them comes with nearly every desktop.
 
 The panel on the right (F4 hides it) is the editor:
