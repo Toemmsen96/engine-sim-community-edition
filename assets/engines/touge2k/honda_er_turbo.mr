@@ -197,7 +197,7 @@ public node honda_er_turbo {
     )
 
     // Plenum, intercooler, compressor, its hose and the airbox. The compressor wheel lets little of the
-    // pulses through, hence the low audio_volume. Estimated sizes.
+    // pulses through, hence the lower audio_volume. Estimated sizes.
     intake intake(
         plenum_volume: 1.6 * units.L,
         plenum_cross_section_area: 18.0 * units.cm2,
@@ -206,7 +206,7 @@ public node honda_er_turbo {
         runner_length: 11.0 * units.inch,
         idle_flow_rate: k_carb(0.0),
         idle_throttle_plate_position: 0.9978,
-        audio_volume: 0.5,
+        audio_volume: 1.0,
         intake_tube_length: 0.7 * units.m,
         intake_tube_diameter: 5.0 * units.cm,
         airbox_length: 0.3 * units.m,
@@ -298,7 +298,7 @@ public node honda_er_turbo {
         .add_sample(7000 * units.rpm, 32 * units.deg)
 
     // The game runs its own limiter by cutting the throttle it sends; this one is a backstop.
-    ignition_module ignition(timing_curve: timing_curve, rev_limit: 6700 * units.rpm, limiter_duration: 0.05)
+    ignition_module ignition(timing_curve: timing_curve, rev_limit: 7000 * units.rpm, limiter_duration: 0.05)
     ignition
         .connect_wire(wires.wire1, 0 * units.deg)
         .connect_wire(wires.wire3, 180 * units.deg)
@@ -310,3 +310,5 @@ public node honda_er_turbo {
 public node main {
     set_engine(honda_er_turbo())
 }
+
+// Defining main doesn't run it; the game compiles this file on its own, so it is called here.

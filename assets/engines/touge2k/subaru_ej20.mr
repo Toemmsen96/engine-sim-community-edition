@@ -215,7 +215,7 @@ public node subaru_ej20 {
     )
 
     // The manifold on top of the engine, then the intercooler, the compressor, its long inlet hose and the
-    // airbox at the front right. The compressor wheel lets little of the pulses through, hence the low
+    // airbox at the front right. The compressor wheel lets little of the pulses through, hence the lower
     // audio_volume. Estimated sizes.
     intake intake(
         plenum_volume: 2.6 * units.L,
@@ -225,7 +225,7 @@ public node subaru_ej20 {
         runner_length: 11.0 * units.inch,
         idle_flow_rate: k_carb(0.0),
         idle_throttle_plate_position: 0.9985,
-        audio_volume: 0.5,
+        audio_volume: 1.0,
         intake_tube_length: 1.0 * units.m,
         intake_tube_diameter: 6.5 * units.cm,
         airbox_length: 0.35 * units.m,
@@ -346,3 +346,5 @@ public node subaru_ej20 {
 public node main {
     set_engine(subaru_ej20())
 }
+
+// Defining main doesn't run it; the game compiles this file on its own, so it is called here.

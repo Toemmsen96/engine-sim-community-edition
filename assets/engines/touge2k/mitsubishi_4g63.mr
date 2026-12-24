@@ -196,7 +196,7 @@ public node mitsubishi_4g63 {
     )
 
     // Plenum, intercooler, compressor, its hose and the airbox. The compressor wheel lets little of the
-    // pulses through, hence the low audio_volume. Estimated sizes.
+    // pulses through, hence the lower audio_volume. Estimated sizes.
     intake intake(
         plenum_volume: 2.5 * units.L,
         plenum_cross_section_area: 30.0 * units.cm2,
@@ -205,7 +205,7 @@ public node mitsubishi_4g63 {
         runner_length: 10.0 * units.inch,
         idle_flow_rate: k_carb(0.0),
         idle_throttle_plate_position: 0.9983,
-        audio_volume: 0.5,
+        audio_volume: 1.0,
         intake_tube_length: 1.0 * units.m,
         intake_tube_diameter: 6.5 * units.cm,
         airbox_length: 0.36 * units.m,
@@ -299,7 +299,7 @@ public node mitsubishi_4g63 {
         .add_sample(8000 * units.rpm, 34 * units.deg)
 
     // The game runs its own limiter by cutting the throttle it sends; this one is a backstop.
-    ignition_module ignition(timing_curve: timing_curve, rev_limit: 7600 * units.rpm, limiter_duration: 0.05)
+    ignition_module ignition(timing_curve: timing_curve, rev_limit: 7900 * units.rpm, limiter_duration: 0.05)
     ignition
         .connect_wire(wires.wire1, 0 * units.deg)
         .connect_wire(wires.wire3, 180 * units.deg)
@@ -311,3 +311,5 @@ public node mitsubishi_4g63 {
 public node main {
     set_engine(mitsubishi_4g63())
 }
+
+// Defining main doesn't run it; the game compiles this file on its own, so it is called here.

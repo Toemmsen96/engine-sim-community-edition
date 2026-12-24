@@ -204,7 +204,7 @@ public node toyota_2jz {
     )
 
     // Plenum, intercooler, compressor, its hose and the airbox. The compressor wheel lets little of the
-    // pulses through, hence the low audio_volume. Estimated sizes.
+    // pulses through, hence the lower audio_volume. Estimated sizes.
     intake intake(
         plenum_volume: 3.6 * units.L,
         plenum_cross_section_area: 38.0 * units.cm2,
@@ -213,7 +213,7 @@ public node toyota_2jz {
         runner_length: 12.0 * units.inch,
         idle_flow_rate: k_carb(0.0),
         idle_throttle_plate_position: 0.9985,
-        audio_volume: 0.45,
+        audio_volume: 0.9,
         intake_tube_length: 1.2 * units.m,
         intake_tube_diameter: 7.5 * units.cm,
         airbox_length: 0.4 * units.m,
@@ -315,7 +315,7 @@ public node toyota_2jz {
         .add_sample(7000 * units.rpm, 34 * units.deg)
 
     // The game runs its own limiter by cutting the throttle it sends; this one is a backstop.
-    ignition_module ignition(timing_curve: timing_curve, rev_limit: 7200 * units.rpm, limiter_duration: 0.05)
+    ignition_module ignition(timing_curve: timing_curve, rev_limit: 7600 * units.rpm, limiter_duration: 0.05)
     ignition
         .connect_wire(wires.wire1, 0 * units.deg)
         .connect_wire(wires.wire5, 120 * units.deg)
@@ -329,3 +329,5 @@ public node toyota_2jz {
 public node main {
     set_engine(toyota_2jz())
 }
+
+// Defining main doesn't run it; the game compiles this file on its own, so it is called here.

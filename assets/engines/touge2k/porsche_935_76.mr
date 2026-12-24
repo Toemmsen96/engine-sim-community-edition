@@ -219,7 +219,7 @@ public node porsche_935_76 {
     )
 
     // A plenum over each bank, taken as one, the intercoolers, compressors and their short inlets, with
-    // hardly an airbox. The compressor wheels let little of the pulses through, hence the low audio_volume.
+    // hardly an airbox. The compressor wheels let little of the pulses through, hence the lower audio_volume.
     // Estimated sizes.
     intake intake(
         plenum_volume: 4.5 * units.L,
@@ -229,7 +229,7 @@ public node porsche_935_76 {
         runner_length: 10.0 * units.inch,
         idle_flow_rate: k_carb(0.0),
         idle_throttle_plate_position: 0.9975,
-        audio_volume: 0.5,
+        audio_volume: 1.4,
         intake_tube_length: 0.8 * units.m,
         intake_tube_diameter: 9.0 * units.cm,
         airbox_length: 0.3 * units.m,
@@ -242,7 +242,8 @@ public node porsche_935_76 {
     // Each bank's three primaries meet in a short collector (front_pipe_length) at its turbine, a wide,
     // damping chamber (catalyst_*). Then one short, wide pipe to the car's side, with a short, barely
     // packed tube around it as the only silencer. The 956's own had none; a bare pipe turned harsh around
-    // 7,000 rpm, and the game sells one as the straight pipe. Estimated sizes; the sound is simulated
+    // 7,000 rpm, and the game sells one as the straight pipe. With less packing than this the tube whistled
+    // for a moment whenever the ignition was cut near the limiter. Estimated sizes; the sound is simulated
     // travelling through them, so the impulse response isn't used.
     exhaust_system_parameters es_params(
         outlet_flow_rate: k_carb(1000.0),
@@ -258,7 +259,7 @@ public node porsche_935_76 {
         mid_pipe_length: 0.1 * units.m,
         muffler_length: 0.3 * units.m,
         muffler_diameter: 3.8 * units.inch,
-        muffler_absorption: 0.05,
+        muffler_absorption: 0.15,
         tailpipe_length: 0.25 * units.m,
         // Only heard with the lumped pipe model: waveguides steepen the pulses by themselves.
         nonlinearity: 0.15
@@ -360,3 +361,5 @@ public node porsche_935_76 {
 public node main {
     set_engine(porsche_935_76())
 }
+
+// Defining main doesn't run it; the game compiles this file on its own, so it is called here.

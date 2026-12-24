@@ -199,7 +199,7 @@ public node peugeot_xu9ja {
         runner_length: 12.0 * units.inch,
         idle_flow_rate: k_carb(0.0),
         idle_throttle_plate_position: 0.9977,
-        audio_volume: 1.7,
+        audio_volume: 2.5,
         intake_tube_length: 0.5 * units.m,
         intake_tube_diameter: 7.0 * units.cm,
         airbox_length: 0.38 * units.m,
@@ -302,3 +302,5 @@ public node peugeot_xu9ja {
 public node main {
     set_engine(peugeot_xu9ja())
 }
+
+// Defining main doesn't run it; the game compiles this file on its own, so it is called here.
