@@ -311,5 +311,3 @@ public node mitsubishi_4g63 {
 public node main {
     set_engine(mitsubishi_4g63())
 }
-
-// Defining main doesn't run it; the game compiles this file on its own, so it is called here.

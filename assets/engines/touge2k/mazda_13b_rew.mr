@@ -1,8 +1,7 @@
 // Mazda 13B-REW for engine-sim, which makes the engine sound. The torque the car drives with comes from
-// the game's own engine data; this file only has to sound right. Based on the user's 13B script
-// (sounds/13b.mr) and the Prime Meridian twin rotor (sounds/Prime Meridian Twin Rotor.mr), with the
-// street engine's sizes and this fork's sound settings. Needs the fork's Wankel support (wankel_engine,
-// wankel_rotor, add_rotor).
+// the game's own engine data; this file only has to sound right. Begun from a 13B script of our own and the
+// community's "Prime Meridian" twin rotor, with the street engine's sizes and this fork's sound settings.
+// Needs the fork's Wankel support (wankel_engine, wankel_rotor, add_rotor).
 //
 // Known: two rotors of 654 cc, rotor radius (centre to apex) 105 mm, eccentricity 15 mm, rotor width
 // 80 mm, compression 9.0:1. The rotors sit half a turn of the eccentric shaft apart, so the engine fires
@@ -89,8 +88,6 @@ public node mazda_13b_rew {
         noise: 1.0,
         jitter: 0.2,
         simulation_frequency: 20000,
-        // Pressure waves along the pipes, instead of the gas simulated cell by cell ("euler").
-        pipe_model: "waveguide",
         // See bmw_m50b25.mr for these.
         exhaust_heat_transfer: 1.0,
         exhaust_wall_temperature: 750.0 * units.K,
@@ -267,5 +264,3 @@ public node mazda_13b_rew {
 public node main {
     set_engine(mazda_13b_rew())
 }
-
-// Defining main doesn't run it; the game compiles this file on its own, so it is called here.

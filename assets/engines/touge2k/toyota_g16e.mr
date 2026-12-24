@@ -305,5 +305,3 @@ public node toyota_g16e {
 public node main {
     set_engine(toyota_g16e())
 }
-
-// Defining main doesn't run it; the game compiles this file on its own, so it is called here.

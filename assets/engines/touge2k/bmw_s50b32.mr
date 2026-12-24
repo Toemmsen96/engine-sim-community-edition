@@ -135,8 +135,6 @@ public node bmw_s50b32 {
         // Twice engine-sim's usual rate, so the pulses keep detail up to about 8 kHz. Too slow to run inside
         // the game alongside everything else, but the game only plays loops rendered from it.
         simulation_frequency: 20000,
-        // Pressure waves along the pipes, instead of the gas simulated cell by cell ("euler").
-        pipe_model: "waveguide",
         // Turbulence in the exhaust gas, which gives the rasp and keeps each cycle from sounding exactly
         // like the last (an addition in our engine-sim fork).
         // Heat lost to the walls (also additions in our fork): Woschni's correlation in the cylinders,
@@ -148,7 +146,7 @@ public node bmw_s50b32 {
         // Each cycle burns a little faster or slower than the last, as in a real engine.
         combustion_variation: 0.1,
         // The engine's own clatter, heard from the engine bay: combustion knocking through the block and
-        // piston slap (also additions in our fork). The valves' ticks are recorded ones (render_loops.py).
+        // piston slap (also additions in our fork). The valves' ticks are recorded ones.
         mechanical_volume: 0.8,
         // A duplex timing chain, whose whine the engine bay carries.
         timing_chain_teeth: 21
@@ -341,5 +339,3 @@ public node bmw_s50b32 {
 public node main {
     set_engine(bmw_s50b32())
 }
-
-// Defining main doesn't run it; the game compiles this file on its own, so it is called here.

@@ -301,5 +301,3 @@ public node mazda_b3 {
 public node main {
     set_engine(mazda_b3())
 }
-
-// Defining main doesn't run it; the game compiles this file on its own, so it is called here.

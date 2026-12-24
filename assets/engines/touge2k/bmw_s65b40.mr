@@ -140,8 +140,6 @@ public node bmw_s65b40 {
         jitter: 0.2,
         // As the other engines: the pulses keep detail up to about 8 kHz.
         simulation_frequency: 20000,
-        // Pressure waves along the pipes, instead of the gas simulated cell by cell ("euler").
-        pipe_model: "waveguide",
         // Turbulence in the exhaust gas, which gives the rasp and keeps each cycle from sounding exactly
         // like the last (an addition in our engine-sim fork).
         // Heat lost to the walls (also additions in our fork): Woschni's correlation in the cylinders,
@@ -153,7 +151,7 @@ public node bmw_s65b40 {
         // Each cycle burns a little faster or slower than the last, as in a real engine.
         combustion_variation: 0.1,
         // The engine's own clatter, heard from the engine bay: combustion knocking through the block and
-        // piston slap (also additions in our fork). The valves' ticks are recorded ones (render_loops.py).
+        // piston slap (also additions in our fork). The valves' ticks are recorded ones.
         mechanical_volume: 0.8,
         // Timing chains, whose whine the engine bay carries.
         timing_chain_teeth: 22
@@ -372,5 +370,3 @@ public node bmw_s65b40 {
 public node main {
     set_engine(bmw_s65b40())
 }
-
-// Defining main doesn't run it; the game compiles this file on its own, so it is called here.

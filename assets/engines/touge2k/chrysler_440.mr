@@ -371,5 +371,3 @@ public node chrysler_440 {
 public node main {
     set_engine(chrysler_440())
 }
-
-// Defining main doesn't run it; the game compiles this file on its own, so it is called here.

@@ -310,5 +310,3 @@ public node honda_er_turbo {
 public node main {
     set_engine(honda_er_turbo())
 }
-
-// Defining main doesn't run it; the game compiles this file on its own, so it is called here.

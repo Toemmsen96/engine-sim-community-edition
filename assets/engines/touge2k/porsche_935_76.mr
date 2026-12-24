@@ -361,5 +361,3 @@ public node porsche_935_76 {
 public node main {
     set_engine(porsche_935_76())
 }
-
-// Defining main doesn't run it; the game compiles this file on its own, so it is called here.

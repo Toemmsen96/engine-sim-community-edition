@@ -329,5 +329,3 @@ public node toyota_2jz {
 public node main {
     set_engine(toyota_2jz())
 }
-
-// Defining main doesn't run it; the game compiles this file on its own, so it is called here.

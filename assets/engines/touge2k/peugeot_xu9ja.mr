@@ -302,5 +302,3 @@ public node peugeot_xu9ja {
 public node main {
     set_engine(peugeot_xu9ja())
 }
-
-// Defining main doesn't run it; the game compiles this file on its own, so it is called here.

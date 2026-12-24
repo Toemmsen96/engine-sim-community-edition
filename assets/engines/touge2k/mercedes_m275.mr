@@ -161,8 +161,6 @@ public node mercedes_m275 {
         jitter: 0.2,
         // As the other engines: the pulses keep detail up to about 8 kHz.
         simulation_frequency: 20000,
-        // Pressure waves along the pipes, instead of the gas simulated cell by cell ("euler").
-        pipe_model: "waveguide",
         // Heat lost to the walls (additions in our fork): Woschni's correlation in the cylinders, turbulent
         // pipe flow in the exhaust. Typical wall temperatures under load.
         cylinder_heat_transfer: 1.0,
@@ -423,5 +421,3 @@ public node mercedes_m275 {
 public node main {
     set_engine(mercedes_m275())
 }
-
-// Defining main doesn't run it; the game compiles this file on its own, so it is called here.

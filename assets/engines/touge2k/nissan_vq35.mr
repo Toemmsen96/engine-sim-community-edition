@@ -355,5 +355,3 @@ public node nissan_vq35 {
 public node main {
     set_engine(nissan_vq35())
 }
-
-// Defining main doesn't run it; the game compiles this file on its own, so it is called here.

@@ -346,5 +346,3 @@ public node subaru_ej20 {
 public node main {
     set_engine(subaru_ej20())
 }
-
-// Defining main doesn't run it; the game compiles this file on its own, so it is called here.
