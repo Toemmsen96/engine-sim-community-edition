@@ -344,10 +344,12 @@ void WaveguidePipe::initialize(const Parameters &params) {
         liner.inertance[0] -= std::min(liner.length * liner.length / (12 * pipeArea), 0.6 * liner.inertance[0]);
         // With gas flowing past it, it still took 1 dB more at 1 kHz and 2 dB at 2 kHz, from Mach 0.1 to 0.4. The flow
         // counted this much more makes up for most of that. In a resonator hardly wider than its pipe there is nothing to
-        // make up for, and it would whistle. Nor is there in one with hardly any packing: what the flow gives back
-        // is more than the few fibres take, and a racing silencer whistled 60 dB louder than GasPipe's at 4 kHz.
+        // make up for, and it would whistle. One with little packing still did, the more the narrower it is: what the
+        // flow gives back was more than the few fibres take, and a racing silencer whistled 60 dB louder than GasPipe's
+        // at 4 kHz. A wide one with a tenth of the packing needs this, though: without, it takes 10 dB too much at 2 kHz.
         const double packingArea = params.sections[linerFrom[j]].packingArea;
-        const double packed = std::clamp((params.sections[linerFrom[j]].packing - 0.05) / 0.1, 0.0, 1.0);
+        const double packing = params.sections[linerFrom[j]].packing, fibre = packing * packingArea / pipeArea;
+        const double packed = std::clamp((packing - 0.05) / 0.05, 0.0, 1.0) * std::clamp((fibre - 0.12) / 0.05, 0.0, 1.0);
         liner.carried = packed * (1 + Gathered * packingArea / (pipeArea + packingArea));
         // The packing at the pressure of the gas, and at its temperature.
         for (int k = 0; k < GasPipe::PackingLayers; ++k) {
