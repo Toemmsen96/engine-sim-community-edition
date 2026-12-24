@@ -227,7 +227,7 @@ public node nissan_vq35 {
         runner_length: 18.0 * units.inch,
         idle_flow_rate: k_carb(0.0),
         idle_throttle_plate_position: 0.9986,
-        audio_volume: 1.5,
+        audio_volume: 15.0,
         intake_tube_length: 0.4 * units.m,
         intake_tube_diameter: 7.5 * units.cm,
         airbox_length: 0.4 * units.m,

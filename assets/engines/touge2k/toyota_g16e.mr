@@ -15,10 +15,10 @@
 // A three fires every 240 degrees, so its note is 1.5 times the crank's speed: deep for its revs, and with a
 // growl of its own from the half orders beside it, because the three ways through the cast manifold differ.
 //
-// engine-sim has no turbochargers: the engine breathes as an atmospheric 1.6 of 10.5:1, which makes far less
-// torque than the real one. The game's sound only uses the share of full torque, so that doesn't matter. The
-// turbine is a wide, damping chamber in the exhaust, as on the M275 and the 13B-REW, and the compressor a lower
-// audio_volume of the intake. Its whistle is the game's own.
+// engine-sim has no turbochargers: the engine breathes as an atmospheric 1.6 of 10.5:1, which makes far
+// less torque than the real one. The game's sound only uses the share of full torque, so that doesn't
+// matter. The turbine is a wide, damping chamber in the exhaust, as on the M275 and the 13B-REW, and the
+// intake's audio_volume keeps the engine bay under the tailpipe. The compressor's whistle is the game's own.
 
 import "engine_sim.mr"
 
@@ -193,8 +193,9 @@ public node toyota_g16e {
         deck_height: stroke / 2 + rod_length + compression_height
     )
 
-    // Plenum, intercooler, compressor, its hose and the airbox. The compressor wheel lets little of the
-    // pulses through, hence the lower audio_volume. Estimated sizes.
+    // Plenum, intercooler, compressor, its hose and the airbox. The airbox is lined (airbox_absorption),
+    // which takes most of the sound, and the audio_volume keeps the engine bay a little under the
+    // tailpipe. Estimated sizes.
     intake intake(
         plenum_volume: 2.2 * units.L,
         plenum_cross_section_area: 30.0 * units.cm2,
@@ -203,7 +204,7 @@ public node toyota_g16e {
         runner_length: 9.0 * units.inch,
         idle_flow_rate: k_carb(0.0),
         idle_throttle_plate_position: 0.9985,
-        audio_volume: 1.4,
+        audio_volume: 4.0,
         intake_tube_length: 0.9 * units.m,
         intake_tube_diameter: 6.5 * units.cm,
         airbox_length: 0.35 * units.m,

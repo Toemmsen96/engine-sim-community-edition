@@ -13,9 +13,9 @@
 // on them.
 //
 // engine-sim has no turbochargers: the engine breathes as an atmospheric 1.2 of 7.6:1, which makes far less
-// torque than the real one. The game's sound only uses the share of full torque, so that doesn't matter. The
-// turbine is a wide, damping chamber in the exhaust, as on the M275 and the 13B-REW, and the compressor a lower
-// audio_volume of the intake. Its whistle is the game's own.
+// torque than the real one. The game's sound only uses the share of full torque, so that doesn't matter.
+// The turbine is a wide, damping chamber in the exhaust, as on the M275 and the 13B-REW, and the intake's
+// audio_volume keeps the engine bay under the tailpipe. The compressor's whistle is the game's own.
 
 import "engine_sim.mr"
 
@@ -196,8 +196,9 @@ public node honda_er_turbo {
         deck_height: stroke / 2 + rod_length + compression_height
     )
 
-    // Plenum, intercooler, compressor, its hose and the airbox. The compressor wheel lets little of the
-    // pulses through, hence the lower audio_volume. Estimated sizes.
+    // Plenum, intercooler, compressor, its hose and the airbox. The airbox is lined (airbox_absorption),
+    // which takes most of the sound, and the audio_volume keeps the engine bay a little under the
+    // tailpipe. Estimated sizes.
     intake intake(
         plenum_volume: 1.6 * units.L,
         plenum_cross_section_area: 18.0 * units.cm2,
@@ -206,7 +207,7 @@ public node honda_er_turbo {
         runner_length: 11.0 * units.inch,
         idle_flow_rate: k_carb(0.0),
         idle_throttle_plate_position: 0.9978,
-        audio_volume: 1.0,
+        audio_volume: 3.2,
         intake_tube_length: 0.7 * units.m,
         intake_tube_diameter: 5.0 * units.cm,
         airbox_length: 0.3 * units.m,

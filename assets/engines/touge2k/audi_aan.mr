@@ -19,9 +19,9 @@
 // the half orders around the firing note (1, 1.5, 2, 3 and 3.5 times the crank's speed).
 //
 // engine-sim has no turbochargers: the engine breathes as an atmospheric 2.2 of 9.3:1, which makes far less
-// torque than the real one. The game's sound only uses the share of full torque, so that doesn't matter. The
-// turbine is a wide, damping chamber in the exhaust, as on the M275 and the 13B-REW, and the compressor a lower
-// audio_volume of the intake. Its whistle is the game's own.
+// torque than the real one. The game's sound only uses the share of full torque, so that doesn't matter.
+// The turbine is a wide, damping chamber in the exhaust, as on the M275 and the 13B-REW, and the intake's
+// audio_volume keeps the engine bay under the tailpipe. The compressor's whistle is the game's own.
 
 import "engine_sim.mr"
 
@@ -205,8 +205,9 @@ public node audi_aan {
         deck_height: stroke / 2 + rod_length + compression_height
     )
 
-    // Plenum, intercooler, compressor, its hose and the airbox. The compressor wheel lets little of the
-    // pulses through, hence the lower audio_volume. Estimated sizes.
+    // Plenum, intercooler, compressor, its hose and the airbox. The airbox is lined (airbox_absorption),
+    // which takes most of the sound, and the audio_volume keeps the engine bay a little under the
+    // tailpipe. Estimated sizes.
     intake intake(
         plenum_volume: 2.8 * units.L,
         plenum_cross_section_area: 30.0 * units.cm2,
@@ -215,7 +216,7 @@ public node audi_aan {
         runner_length: 12.0 * units.inch,
         idle_flow_rate: k_carb(0.0),
         idle_throttle_plate_position: 0.9985,
-        audio_volume: 1.2,
+        audio_volume: 8.6,
         intake_tube_length: 1.0 * units.m,
         intake_tube_diameter: 6.5 * units.cm,
         airbox_length: 0.38 * units.m,
