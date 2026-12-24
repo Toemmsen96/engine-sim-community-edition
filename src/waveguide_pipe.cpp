@@ -814,8 +814,10 @@ bool WaveguidePipe::meetEnds(const float *arriving, float *leaving) {
 // Clang works out four junctions at a time, if it is told that it is worth it and that no array overlaps another.
 #if defined(__clang__)
 #define FOUR_AT_ONCE _Pragma("clang loop vectorize(assume_safety) vectorize_width(4) interleave(disable)")
+#define EIGHT_AT_ONCE _Pragma("clang loop vectorize(assume_safety) vectorize_width(8) interleave(disable)")
 #else
 #define FOUR_AT_ONCE
+#define EIGHT_AT_ONCE
 #endif
 
 namespace {
@@ -823,6 +825,9 @@ namespace {
     inline double greater(double a, double b) { return (a < b) ? b : a; }
     inline double lesser(double a, double b) { return (b < a) ? b : a; }
     inline double within(double x, double least, double most) { return (x < least) ? least : (most < x) ? most : x; }
+    inline float greater(float a, float b) { return (a < b) ? b : a; }
+    inline float lesser(float a, float b) { return (b < a) ? b : a; }
+    inline float within(float x, float least, float most) { return (x < least) ? least : (most < x) ? most : x; }
 }
 
 // Junctions of one kind in one step, as arrays, so that several are worked out at once: most of a pipe's time goes into
@@ -1859,9 +1864,15 @@ void WaveguideBank::work(int thread) {
 void WaveguideBank::read(const WaveguidePipe &pipe) {
     // The wave arriving at the far end of every line: the samples whose travel time their age reaches now,
     // read between them (four points of Lagrange's interpolation), less what the section takes.
-    float *__restrict buffer = m_buffer.data();
-    float *__restrict travel = m_travel.data();
-    for (int l = pipe.m_firstLine; l < pipe.m_lastLine; ++l) {
+    // First where each is, one line after another, and then the arithmetic on several at once.
+    for (int l = pipe.m_firstLine; l < pipe.m_lastLine; l += LinesAtOnce) read(l, std::min(l + LinesAtOnce, pipe.m_lastLine));
+}
+
+void WaveguideBank::read(int from, int to) {
+    const float *__restrict buffer = m_buffer.data();
+    const float *__restrict travel = m_travel.data();
+    alignas(32) float y0s[LinesAtOnce], y1s[LinesAtOnce], y2s[LinesAtOnce], y3s[LinesAtOnce], ts[LinesAtOnce], xs[LinesAtOnce];
+    for (int l = from; l < to; ++l) {
         const int base = m_start[l], mask = m_mask[l], write = m_write[l];
         // How long ago the sample of that age arrived, in steps: rising with age by half a step to one and a
         // half, so the one arriving now is found from where the last step read, a step older. (The newest
@@ -1884,31 +1895,51 @@ void WaveguideBank::read(const WaveguidePipe &pipe) {
 
         const float position = age + 1;
         const int whole = static_cast<int>(position);
-        const float t = position - whole;
         // The newest sample is one step old.
-        const float y0 = buffer[base + ((write - whole + 2) & mask)];
-        const float y1 = buffer[base + ((write - whole + 1) & mask)];
-        const float y2 = buffer[base + ((write - whole) & mask)];
-        const float y3 = buffer[base + ((write - whole - 1) & mask)];
+        const int n = l - from;
+        ts[n] = position - whole;
+        y0s[n] = buffer[base + ((write - whole + 2) & mask)];
+        y1s[n] = buffer[base + ((write - whole + 1) & mask)];
+        y2s[n] = buffer[base + ((write - whole) & mask)];
+        y3s[n] = buffer[base + ((write - whole - 1) & mask)];
+    }
+
+    // Every sample in flight rises with the line's level, and what its filters hold with it.
+    for (int l = from; l < to; ++l) {
+        for (int j = 0; j < m_lossOrder[l]; ++j) m_low[l * WaveguidePipe::MaxLossOrder + j] += m_glide[l];
+    }
+    float *__restrict glides = m_glide.data() + from, *__restrict levels = m_level.data() + from;
+    float *__restrict means = m_mean.data() + from, *__restrict glided = m_glided.data() + from;
+    float *__restrict delays = m_delay.data() + from, *__restrict delayGlides = m_delayGlide.data() + from;
+    float *__restrict arriving = m_arriving.data() + from;
+    const float *__restrict glideSteps = m_glideStep.data() + from, *__restrict delayGlideSteps = m_delayGlideStep.data() + from;
+    const float meanCoefficient = m_meanCoefficient;
+    const int count = to - from;
+    EIGHT_AT_ONCE
+    for (int n = 0; n < count; ++n) {
+        const float t = ts[n], y0 = y0s[n], y1 = y1s[n], y2 = y2s[n], y3 = y3s[n];
         const float c0 = -t * (t - 1) * (t - 2) * (1.0f / 6), c1 = (t + 1) * (t - 1) * (t - 2) * 0.5f;
         const float c2 = -(t + 1) * t * (t - 2) * 0.5f, c3 = (t + 1) * t * (t - 1) * (1.0f / 6);
-        // Every sample in flight rises with the line's level, and what its filters hold with it.
-        const float glide = m_glide[l];
-        m_glide[l] += m_glideStep[l];
-        const float level = (m_level[l] += glide);
-        m_mean[l] += glide;
-        m_glided[l] += glide;
-        for (int j = 0; j < m_lossOrder[l]; ++j) m_low[l * WaveguidePipe::MaxLossOrder + j] += glide;
+        const float glide = glides[n];
+        glides[n] += glideSteps[n];
+        const float level = (levels[n] += glide);
+        glided[n] += glide;
         // Across a steep front the cubic swings past the samples on either side, which would sound before the
         // front does: no further than Overshoot, which leaves weak sound as it is.
-        const float lowest = std::min(std::min(y0, y1), std::min(y2, y3)) - Overshoot;
-        const float highest = std::max(std::max(y0, y1), std::max(y2, y3)) + Overshoot;
-        const float raw = std::clamp(c0 * y0 + c1 * y1 + c2 * y2 + c3 * y3, lowest, highest);
-        const float x = raw + level;
-        m_mean[l] += (x - m_mean[l]) * m_meanCoefficient;
-        m_delay[l] += m_delayGlide[l];
-        m_delayGlide[l] += m_delayGlideStep[l];
+        const float lowest = lesser(lesser(y0, y1), lesser(y2, y3)) - Overshoot;
+        const float highest = greater(greater(y0, y1), greater(y2, y3)) + Overshoot;
+        const float raw = within(c0 * y0 + c1 * y1 + c2 * y2 + c3 * y3, lowest, highest);
+        const float x = raw + level, mean = means[n] + glide;
+        means[n] = mean + (x - mean) * meanCoefficient;
+        delays[n] += delayGlides[n];
+        delayGlides[n] += delayGlideSteps[n];
+        xs[n] = arriving[n] = x;
+    }
 
+    // What the sections take: most take nothing.
+    for (int l = from; l < to; ++l) {
+        if (m_lossOrder[l] == 0) continue;
+        const float x = xs[l - from];
         float low = x, before = x;
         float *__restrict poles = m_low.data() + l * WaveguidePipe::MaxLossOrder;
         for (int j = 0; j < m_lossOrder[l]; ++j) {
@@ -1922,36 +1953,57 @@ void WaveguideBank::read(const WaveguidePipe &pipe) {
 }
 
 void WaveguideBank::write(const WaveguidePipe &pipe) {
+    for (int l = pipe.m_firstLine; l < pipe.m_lastLine; l += LinesAtOnce) write(l, std::min(l + LinesAtOnce, pipe.m_lastLine), pipe.mostLate());
+}
+
+void WaveguideBank::write(int from, int to, float late) {
     float *__restrict buffer = m_buffer.data();
     float *__restrict travel = m_travel.data();
     float *__restrict changes = m_changes.data();
-    const float late = pipe.mostLate();
+    // As in read(), first the arithmetic on several lines at once.
     // Each leaving sample, with its travel time: sooner the more it presses above the line's mean, and later the
     // more the wave it meets on its way does (a forward wave travels at u + a = a0 (1 + (6 x+ - 4 x-) / (7 pa))):
     // half of what it will meet is in the other line of its section now, between the sample arriving here and
     // the one that left the far end last. Passing through each other as if they were alone, waves of half an
     // atmosphere made or lost tenths of the gas they carried, and the lead that made up for it pumped the pipes.
-    for (int l = pipe.m_firstLine; l < pipe.m_lastLine; ++l) {
-        const float leaving = m_leaving[l];
+    alignas(32) float mets[LinesAtOnce], aims[LinesAtOnce], jumps[LinesAtOnce];
+    const int count = to - from;
+    const float *__restrict leaves = m_leaving.data() + from, *__restrict arrives = m_arriving.data() + from;
+    const float *__restrict means = m_mean.data() + from, *__restrict delays = m_delay.data() + from;
+    const float *__restrict steepGlides = m_steepGlide.data() + from, *__restrict levels = m_level.data() + from;
+    float *__restrict perPascal = m_samplesPerPascal.data() + from;
+    float *__restrict lasts = m_written.data() + from, *__restrict owed = m_owed.data() + from;
+    for (int n = 0; n < count; n += 2) {
+        mets[n] = 0.5f * (arrives[n + 1] + leaves[n + 1]) - means[n + 1];
+        mets[n + 1] = 0.5f * (arrives[n] + leaves[n]) - means[n];
+    }
+    alignas(32) float moving[LinesAtOnce];
+    EIGHT_AT_ONCE
+    for (int n = 0; n < count; ++n) {
+        const float leaving = leaves[n];
         // Never so much sooner that it would arrive before the interpolation has its points.
-        const float most = std::max(std::min(MaxShift, m_delay[l] - 3.0f), 0.0f);
-        const int other = l ^ 1;
-        const float met = 0.5f * (m_arriving[other] + m_leaving[other]) - m_mean[other];
+        const float most = greater(lesser(MaxShift, delays[n] - 3.0f), 0.0f);
         // Faster by a share f it takes 1 / (1 + f) of the time: f / (1 + f) of it sooner.
-        const float sooner = m_samplesPerPascal[l] * (leaving - m_mean[l] - Crossing * met);
-        const float shift = std::clamp(sooner / std::max(1 + sooner / m_delay[l], 0.3f), -late, most);
-        m_samplesPerPascal[l] += m_steepGlide[l];
+        const float sooner = perPascal[n] * (leaving - means[n] - Crossing * mets[n]);
+        const float shift = within(sooner / greater(1 + sooner / delays[n], 0.3f), -late, most);
+        aims[n] = delays[n] - shift;
+        perPascal[n] += steepGlides[n];
         // A front much steeper than a few steps spreads over them, as GasPipe's shocks spread over two cells:
         // sharper, it would radiate a hiss at every frequency. Weaker changes pass as they are.
         // What it holds back comes after it, or a steep front followed by a gentle fall would lose its gas.
-        const float jump = leaving + OwedRate * m_owed[l] - m_written[l];
+        const float last = lasts[n], jump = leaving + OwedRate * owed[n] - last;
         const float ratio = jump * (1.0f / FrontJump);
-        const float written = m_written[l] + jump / std::sqrt(1 + ratio * ratio);
-        m_owed[l] += leaving - written;
-        const float change = 0.5f * std::abs(written - m_written[l]);
-        m_written[l] = written;
+        const float written = last + jump / std::sqrt(1 + ratio * ratio);
+        owed[n] += leaving - written;
+        jumps[n] = 0.5f * std::abs(written - last);
+        lasts[n] = written;
+        moving[n] = written - levels[n];
+    }
+
+    for (int l = from; l < to; ++l) {
+        const float change = jumps[l - from];
         const int base = m_start[l], mask = m_mask[l], at = m_write[l] = (m_write[l] + 1) & mask;
-        buffer[base + at] = written - m_level[l];
+        buffer[base + at] = moving[l - from];
 
         // Where the part of a wave catches up with those before it, a shock forms, and it goes as fast as the mean of
         // what it is between: those before it that are still on their way arrive sooner too, so that by each one's
@@ -1959,7 +2011,7 @@ void WaveguideBank::write(const WaveguidePipe &pipe) {
         // first, a shock was as slow as the trough before it, after a strong suction 0.9 ms late at the end of
         // 1.7 m, and brought more or less gas than it had taken.
         const float last = m_lastTravel[l];
-        const float wanted = std::min(std::clamp(m_delay[l] - shift, 3.0f, static_cast<float>(mask - 4)), last + MaxShiftRate);
+        const float wanted = std::min(std::clamp(aims[l - from], 3.0f, static_cast<float>(mask - 4)), last + MaxShiftRate);
         Front &front = m_front[l];
         front.weight += change;
         front.sum += change * front.wanted - MaxShiftRate * front.weight;

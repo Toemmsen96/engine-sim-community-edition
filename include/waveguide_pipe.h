@@ -398,7 +398,10 @@ class WaveguideBank {
         void work(int thread);
         // The waves arriving at the far ends of a pipe's lines, and those leaving written to them.
         void read(const WaveguidePipe &pipe);
+        static constexpr int LinesAtOnce = 32;
+        void read(int from, int to);
         void write(const WaveguidePipe &pipe);
+        void write(int from, int to, float late);
         // After the pipe has settled: what its lines glide by until the next settling.
         void glide(const WaveguidePipe &pipe);
         // Raises every sample of a line, and what its filters hold, gliding there over the steps until the
