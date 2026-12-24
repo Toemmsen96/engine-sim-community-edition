@@ -217,7 +217,8 @@ public node nissan_vq35 {
 
     // The plenum on top of the engine, one throttle, a short tube through the air-flow meter and the airbox
     // at the front. Estimated sizes; the airbox and snorkel ring below the firing frequency at idle, as on
-    // the M50.
+    // the M50. The tube rang harshly at 6,700 rpm with 50 cm: all six cylinders breathe through it, 335 times
+    // a second there.
     intake intake(
         plenum_volume: 4.0 * units.L,
         plenum_cross_section_area: 40.0 * units.cm2,
@@ -227,7 +228,7 @@ public node nissan_vq35 {
         idle_flow_rate: k_carb(0.0),
         idle_throttle_plate_position: 0.9986,
         audio_volume: 1.5,
-        intake_tube_length: 0.5 * units.m,
+        intake_tube_length: 0.4 * units.m,
         intake_tube_diameter: 7.5 * units.cm,
         airbox_length: 0.4 * units.m,
         airbox_diameter: 21.0 * units.cm,
