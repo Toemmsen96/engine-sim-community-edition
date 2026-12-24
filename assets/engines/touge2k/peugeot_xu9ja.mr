@@ -1,0 +1,304 @@
+// Peugeot XU9JA of the 205 GTI 1.9 for engine-sim, which makes the engine sound. The torque the car drives with
+// comes from the game's own engine data; this file only has to sound right. Built on the B230F's script,
+// another four with two valves per cylinder and one overhead camshaft, and on the M42's exhaust.
+//
+// Known: inline four, bore 83 mm, stroke 88 mm, 1,905 cc, compression 9.6:1, one belt-driven camshaft with two
+// valves per cylinder (ultimatespecs.com, 205 GTI 1.9), rod 143 mm (peugeot-tuning-parts.co.uk), firing order
+// 1-3-4-2 and valves of 41.8 and 34.7 mm (tech-racingcars.wikidot.com/peugeot-205-gti-1-9), the standard cam as
+// an owner measured it: 229 and 214 degrees at 1 mm, 11.05 and 10.66 mm of lift (205gtidrivers.com, topic
+// 101413), the fuel cut at 6,900 rpm (themotorhood.com, 205 GTI). 130 PS at 6,000 rpm and 161 to 165 Nm at
+// 4,750 (auto-data.net, fichacompleta.com.br). These figures were read in summaries of those pages, not on the
+// pages themselves. Red from 6,500 rpm, a manifold with two outlets and a twin downpipe are from memory; port
+// flow, runner sizes, lobe centres, idle speed, the exhaust's sizes and the spark are estimates.
+
+import "engine_sim.mr"
+
+units units()
+constants constants()
+impulse_response_library ir_lib()
+
+label cycle(2 * 360 * units.deg)
+
+private node wires {
+    output wire1: ignition_wire();
+    output wire2: ignition_wire();
+    output wire3: ignition_wire();
+    output wire4: ignition_wire();
+}
+
+// Lobes for the firing order 1-3-4-2, each 180 degrees after the last, at each cylinder's top dead centre of
+// firing.
+private node xu9_camshafts {
+    input intake_lobe_profile;
+    input exhaust_lobe_profile;
+    input intake_lobe_center;
+    input exhaust_lobe_center;
+    input base_radius;
+
+    output intake_cam: _intake_cam;
+    output exhaust_cam: _exhaust_cam;
+
+    camshaft_parameters params(advance: 0.0 * units.deg, base_radius: base_radius)
+    camshaft _intake_cam(params, lobe_profile: intake_lobe_profile)
+    camshaft _exhaust_cam(params, lobe_profile: exhaust_lobe_profile)
+
+    label rot360(360 * units.deg)
+
+    // cylinder 1 fires at 0, 2 at 540, 3 at 180, 4 at 360 degrees.
+    _exhaust_cam
+        .add_lobe(rot360 - exhaust_lobe_center + 0 * units.deg)
+        .add_lobe(rot360 - exhaust_lobe_center + 540 * units.deg)
+        .add_lobe(rot360 - exhaust_lobe_center + 180 * units.deg)
+        .add_lobe(rot360 - exhaust_lobe_center + 360 * units.deg)
+    _intake_cam
+        .add_lobe(rot360 + intake_lobe_center + 0 * units.deg)
+        .add_lobe(rot360 + intake_lobe_center + 540 * units.deg)
+        .add_lobe(rot360 + intake_lobe_center + 180 * units.deg)
+        .add_lobe(rot360 + intake_lobe_center + 360 * units.deg)
+}
+
+// Two valves per cylinder, 41.8 and 34.7 mm, in better ports than the B230F's: its flow figures, scaled up.
+private node xu9_head {
+    input intake_camshaft;
+    input exhaust_camshaft;
+    input chamber_volume;
+    input flow_attenuation: 1.0;
+    alias output __out: head;
+
+    function intake_flow(50 * units.thou)
+    intake_flow
+        .add_flow_sample(0, 0 * flow_attenuation)
+        .add_flow_sample(50, 39 * flow_attenuation)
+        .add_flow_sample(100, 74 * flow_attenuation)
+        .add_flow_sample(150, 110 * flow_attenuation)
+        .add_flow_sample(200, 140 * flow_attenuation)
+        .add_flow_sample(250, 161 * flow_attenuation)
+        .add_flow_sample(300, 179 * flow_attenuation)
+        .add_flow_sample(350, 190 * flow_attenuation)
+        .add_flow_sample(400, 197 * flow_attenuation)
+        .add_flow_sample(450, 199 * flow_attenuation)
+        .add_flow_sample(500, 200 * flow_attenuation)
+
+    function exhaust_flow(50 * units.thou)
+    exhaust_flow
+        .add_flow_sample(0, 0 * flow_attenuation)
+        .add_flow_sample(50, 30 * flow_attenuation)
+        .add_flow_sample(100, 56 * flow_attenuation)
+        .add_flow_sample(150, 81 * flow_attenuation)
+        .add_flow_sample(200, 103 * flow_attenuation)
+        .add_flow_sample(250, 120 * flow_attenuation)
+        .add_flow_sample(300, 131 * flow_attenuation)
+        .add_flow_sample(350, 138 * flow_attenuation)
+        .add_flow_sample(400, 141 * flow_attenuation)
+        .add_flow_sample(450, 142 * flow_attenuation)
+        .add_flow_sample(500, 143 * flow_attenuation)
+
+    generic_cylinder_head head(
+        chamber_volume: chamber_volume,
+        intake_runner_volume: 130.0 * units.cc,
+        intake_runner_cross_section_area: 1.55 * units.inch * 1.55 * units.inch,
+        exhaust_runner_volume: 50.0 * units.cc,
+        exhaust_runner_cross_section_area: 1.25 * units.inch * 1.25 * units.inch,
+        intake_port_flow: intake_flow,
+        exhaust_port_flow: exhaust_flow,
+        valvetrain: standard_valvetrain(intake_camshaft: intake_camshaft, exhaust_camshaft: exhaust_camshaft)
+    )
+}
+
+public node peugeot_xu9ja {
+    alias output __out: engine;
+
+    wires wires()
+
+    engine engine(
+        name: "Peugeot XU9JA",
+        starter_torque: 120 * units.lb_ft,
+        redline: 6500 * units.rpm,
+        // Gasoline's real lower heating value; engine-sim's default of 48.1 MJ/kg is high.
+        fuel: fuel(max_burning_efficiency: 1.0, energy_density: 43.5 * units.kJ / units.g),
+        hf_gain: 0.01,
+        noise: 1.0,
+        jitter: 0.2,
+        // See bmw_m50b25.mr for these.
+        simulation_frequency: 20000,
+        // Pressure waves along the pipes, instead of the gas simulated cell by cell ("euler").
+        pipe_model: "waveguide",
+        cylinder_heat_transfer: 1.0,
+        cylinder_wall_temperature: 450.0 * units.K,
+        exhaust_heat_transfer: 1.0,
+        exhaust_wall_temperature: 750.0 * units.K,
+        combustion_variation: 0.1,
+        // A thin aluminium block with wet liners and solid tappets: a rattly four.
+        mechanical_volume: 0.9,
+        // A toothed belt drives the cam, so no chain whines.
+        timing_chain_teeth: 0
+    )
+
+    label bore(83.0 * units.mm)
+    label stroke(88.0 * units.mm)
+    label rod_length(143.0 * units.mm)
+    label rod_mass(560 * units.g)
+    label compression_height(34.0 * units.mm)
+    label crank_mass(13 * units.kg)
+    label flywheel_mass(7 * units.kg)
+    label flywheel_radius(6.0 * units.inch)
+
+    crankshaft c0(
+        throw: stroke / 2,
+        flywheel_mass: flywheel_mass,
+        mass: crank_mass,
+        friction_torque: 5.0 * units.lb_ft,
+        moment_of_inertia:
+            disk_moment_of_inertia(mass: crank_mass, radius: stroke / 2)
+            + disk_moment_of_inertia(mass: flywheel_mass, radius: flywheel_radius)
+            + disk_moment_of_inertia(mass: 12 * units.kg, radius: 8.0 * units.cm),
+        position_x: 0.0,
+        position_y: 0.0,
+        tdc: constants.pi / 2
+    )
+
+    // A flat crank: 1 and 4 up together, 2 and 3 half a turn later. Each journal is where its cylinder's
+    // place in the firing order 1-3-4-2 puts it.
+    rod_journal rj1(angle: 0 * units.deg)
+    rod_journal rj2(angle: 540 * units.deg)
+    rod_journal rj3(angle: 180 * units.deg)
+    rod_journal rj4(angle: 360 * units.deg)
+    c0
+        .add_rod_journal(rj1)
+        .add_rod_journal(rj2)
+        .add_rod_journal(rj3)
+        .add_rod_journal(rj4)
+
+    piston_parameters piston_params(
+        mass: 420 * units.g,
+        blowby: 0,
+        compression_height: compression_height,
+        wrist_pin_position: 0 * units.mm,
+        displacement: 0.0
+    )
+
+    connecting_rod_parameters cr_params(
+        mass: rod_mass,
+        moment_of_inertia: rod_moment_of_inertia(mass: rod_mass, length: rod_length),
+        center_of_mass: 0.0,
+        length: rod_length
+    )
+
+    cylinder_bank_parameters bank_params(
+        bore: bore,
+        deck_height: stroke / 2 + rod_length + compression_height
+    )
+
+    // The cast plenum across the engine, the throttle, the hose through the flap air-flow meter and the
+    // airbox. Estimated sizes; the airbox and snorkel ring below the firing frequency, as on the M42.
+    intake intake(
+        plenum_volume: 2.0 * units.L,
+        plenum_cross_section_area: 14.0 * units.cm2,
+        intake_flow_rate: k_carb(400.0),
+        runner_flow_rate: k_carb(250.0),
+        runner_length: 12.0 * units.inch,
+        idle_flow_rate: k_carb(0.0),
+        idle_throttle_plate_position: 0.9977,
+        audio_volume: 1.7,
+        intake_tube_length: 0.5 * units.m,
+        intake_tube_diameter: 7.0 * units.cm,
+        airbox_length: 0.38 * units.m,
+        airbox_diameter: 19.0 * units.cm,
+        airbox_absorption: 0.5,
+        snorkel_length: 0.25 * units.m,
+        snorkel_diameter: 6.5 * units.cm
+    )
+
+    // A cast manifold with two outlets, for 1 and 4 and for 2 and 3, and a twin downpipe. No catalyst, a
+    // middle silencer about the pipe's width and one rear silencer. The two pipes really join in the
+    // middle; here each pair keeps its own way out, as on the M42. Estimated sizes; the sound is simulated
+    // travelling through them, so the impulse response isn't used.
+    exhaust_system_parameters es_params(
+        outlet_flow_rate: k_carb(600.0),
+        // The shared part of each runner; each cylinder adds its own primary_length below.
+        primary_tube_length: 0.1 * units.m,
+        primary_flow_rate: k_carb(330.0),
+        velocity_decay: 1.0,
+        audio_volume: 1.1,
+        pipe_diameter: 2.0 * units.inch,
+        front_pipe_length: 1.3 * units.m,
+        resonator_length: 0.4 * units.m,
+        resonator_diameter: 2.3 * units.inch,
+        mid_pipe_length: 1.2 * units.m,
+        muffler_length: 0.4 * units.m,
+        muffler_diameter: 6.0 * units.inch,
+        muffler_absorption: 0.25,
+        tailpipe_length: 0.25 * units.m
+    )
+    // The two pipes differ a little in length, so the pairs' pulses don't come out exactly alike.
+    exhaust_system outer(es_params, length: 150.0 * units.inch, front_pipe_length: 1.36 * units.m, impulse_response: ir_lib.mild_exhaust_0)
+    exhaust_system inner(es_params, length: 150.0 * units.inch, front_pipe_length: 1.26 * units.m, impulse_response: ir_lib.mild_exhaust_0)
+
+    // Each cylinder's runner in the cast manifold.
+    cylinder_bank b0(bank_params, angle: 0)
+    b0
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.1)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj1, intake: intake, exhaust_system: outer, ignition_wire: wires.wire1,
+            primary_length: 0.30 * units.m)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.05)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj2, intake: intake, exhaust_system: inner, ignition_wire: wires.wire2,
+            primary_length: 0.20 * units.m)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.1)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj3, intake: intake, exhaust_system: inner, ignition_wire: wires.wire3,
+            primary_length: 0.23 * units.m)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.05)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj4, intake: intake, exhaust_system: outer, ignition_wire: wires.wire4,
+            primary_length: 0.34 * units.m)
+
+    engine.add_cylinder_bank(b0)
+    engine.add_crankshaft(c0)
+
+    // 229 and 214 degrees at 1 mm of lift, some 224 and 209 at 0.05 inch.
+    harmonic_cam_lobe intake_lobe(duration_at_50_thou: 222 * units.deg, gamma: 1.1, lift: 11.05 * units.mm, steps: 100)
+    harmonic_cam_lobe exhaust_lobe(duration_at_50_thou: 212 * units.deg, gamma: 1.1, lift: 10.66 * units.mm, steps: 100)
+
+    xu9_camshafts camshaft(
+        intake_lobe_profile: intake_lobe,
+        exhaust_lobe_profile: exhaust_lobe,
+        intake_lobe_center: 109 * units.deg,
+        exhaust_lobe_center: 109 * units.deg,
+        base_radius: (34.0 / 2) * units.mm
+    )
+
+    // 9.6:1 compression on 476 cc per cylinder leaves about 55 cc above the piston.
+    b0.set_cylinder_head(
+        xu9_head(
+            chamber_volume: 55.4 * units.cc,
+            intake_camshaft: camshaft.intake_cam,
+            exhaust_camshaft: camshaft.exhaust_cam
+        )
+    )
+
+    function timing_curve(1000 * units.rpm)
+    timing_curve
+        .add_sample(0000 * units.rpm, 8 * units.deg)
+        .add_sample(1000 * units.rpm, 10 * units.deg)
+        .add_sample(2000 * units.rpm, 18 * units.deg)
+        .add_sample(3000 * units.rpm, 25 * units.deg)
+        .add_sample(4000 * units.rpm, 29 * units.deg)
+        .add_sample(5000 * units.rpm, 32 * units.deg)
+        .add_sample(6000 * units.rpm, 34 * units.deg)
+        .add_sample(7000 * units.rpm, 34 * units.deg)
+
+    // The game runs its own limiter by cutting the throttle it sends; this one is a backstop.
+    ignition_module ignition(timing_curve: timing_curve, rev_limit: 7000 * units.rpm, limiter_duration: 0.05)
+    ignition
+        .connect_wire(wires.wire1, 0 * units.deg)
+        .connect_wire(wires.wire3, 180 * units.deg)
+        .connect_wire(wires.wire4, 360 * units.deg)
+        .connect_wire(wires.wire2, 540 * units.deg)
+    engine.add_ignition_module(ignition)
+}
+
+public node main {
+    set_engine(peugeot_xu9ja())
+}

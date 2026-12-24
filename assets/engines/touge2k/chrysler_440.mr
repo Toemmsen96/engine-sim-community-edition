@@ -1,0 +1,373 @@
+// Chrysler 440 Magnum of the 1969 Dodge Charger R/T for engine-sim, which makes the engine sound. The torque
+// the car drives with comes from the game's own engine data; this file only has to sound right. The layout of
+// the banks follows the S65's script, the two-valve head the B230F's.
+//
+// Known: 90 degree V8, bore 109.7 mm (4.32 inch), stroke 95.25 mm (3.75), (440magnum-network.com), rod 171.9 mm
+// (6.768 inch, campbellenterprises.com), compression 10.0:1 (macsmotorcitygarage.com; others print 9.7), a
+// cross-plane crank and the firing order 1-8-4-3-6-5-7-2 with the odd cylinders on the left
+// (github.com/GearheadLydia/Engine-Sim-Engines, Chrysler_BB_RB_440_SixPack.mr, for the order), one cam in the
+// block with pushrods and hydraulic tappets, two valves per cylinder of 52.8 and 44.2 mm (forbbodiesonly.com,
+// thread 75113), 268 and 284 degrees from seat to seat with 46 of overlap, 11.4 and 11.6 mm of lift
+// (dodgecharger.com, topic 20637, from the 1969 service manual), true dual exhausts (jalopnik.com). 375 hp
+// gross at 4,600 rpm and 651 Nm at 3,200 (macsmotorcitygarage.com). These figures were read in summaries of
+// those pages, not on the pages themselves. There was no rev limiter; the redline of 5,000 and the limiter of
+// 5,500 rpm are that script's. Port flow, runner sizes, idle speed, the exhaust's sizes and the spark are
+// estimates.
+//
+// Gross horsepower was measured without the car's exhaust, air filter and fan, so on this script's whole
+// exhaust the torque should come out lower.
+//
+// The order fires each bank unevenly, after 270, 180, 90 and 180 degrees, and each bank has an exhaust of its
+// own: that is the lope and burble of a cross-plane V8.
+
+import "engine_sim.mr"
+
+units units()
+constants constants()
+impulse_response_library ir_lib()
+
+label cycle(2 * 360 * units.deg)
+
+private node wires {
+    output wire1: ignition_wire();
+    output wire2: ignition_wire();
+    output wire3: ignition_wire();
+    output wire4: ignition_wire();
+    output wire5: ignition_wire();
+    output wire6: ignition_wire();
+    output wire7: ignition_wire();
+    output wire8: ignition_wire();
+}
+
+// One cam in the block works all the valves; engine-sim needs one for the inlet and one for the exhaust valves
+// of each bank, which turn together. Lobes at each cylinder's top dead centre of firing.
+private node rb440_camshafts {
+    input intake_lobe_profile;
+    input exhaust_lobe_profile;
+    input intake_lobe_center;
+    input exhaust_lobe_center;
+    input base_radius;
+
+    output intake_cam_0: _intake_cam_0;
+    output exhaust_cam_0: _exhaust_cam_0;
+    output intake_cam_1: _intake_cam_1;
+    output exhaust_cam_1: _exhaust_cam_1;
+
+    camshaft_parameters params(advance: 0.0 * units.deg, base_radius: base_radius)
+    camshaft _intake_cam_0(params, lobe_profile: intake_lobe_profile)
+    camshaft _exhaust_cam_0(params, lobe_profile: exhaust_lobe_profile)
+    camshaft _intake_cam_1(params, lobe_profile: intake_lobe_profile)
+    camshaft _exhaust_cam_1(params, lobe_profile: exhaust_lobe_profile)
+
+    label rot360(360 * units.deg)
+
+    // Left bank: cylinder 1 fires at 0, 3 at 270, 5 at 450, 7 at 540 degrees.
+    _exhaust_cam_0
+        .add_lobe(rot360 - exhaust_lobe_center + 0 * units.deg)
+        .add_lobe(rot360 - exhaust_lobe_center + 270 * units.deg)
+        .add_lobe(rot360 - exhaust_lobe_center + 450 * units.deg)
+        .add_lobe(rot360 - exhaust_lobe_center + 540 * units.deg)
+    _intake_cam_0
+        .add_lobe(rot360 + intake_lobe_center + 0 * units.deg)
+        .add_lobe(rot360 + intake_lobe_center + 270 * units.deg)
+        .add_lobe(rot360 + intake_lobe_center + 450 * units.deg)
+        .add_lobe(rot360 + intake_lobe_center + 540 * units.deg)
+    // Right bank: cylinder 2 fires at 630, 4 at 180, 6 at 360, 8 at 90 degrees.
+    _exhaust_cam_1
+        .add_lobe(rot360 - exhaust_lobe_center + 630 * units.deg)
+        .add_lobe(rot360 - exhaust_lobe_center + 180 * units.deg)
+        .add_lobe(rot360 - exhaust_lobe_center + 360 * units.deg)
+        .add_lobe(rot360 - exhaust_lobe_center + 90 * units.deg)
+    _intake_cam_1
+        .add_lobe(rot360 + intake_lobe_center + 630 * units.deg)
+        .add_lobe(rot360 + intake_lobe_center + 180 * units.deg)
+        .add_lobe(rot360 + intake_lobe_center + 360 * units.deg)
+        .add_lobe(rot360 + intake_lobe_center + 90 * units.deg)
+}
+
+// Two large valves per cylinder in a wedge chamber: the B230F's flow figures, scaled up to 52.8 and 44.2 mm.
+private node rb440_head {
+    input intake_camshaft;
+    input exhaust_camshaft;
+    input chamber_volume;
+    input flow_attenuation: 1.0;
+    input flip_display: false;
+    alias output __out: head;
+
+    function intake_flow(50 * units.thou)
+    intake_flow
+        .add_flow_sample(0, 0 * flow_attenuation)
+        .add_flow_sample(50, 46 * flow_attenuation)
+        .add_flow_sample(100, 87 * flow_attenuation)
+        .add_flow_sample(150, 129 * flow_attenuation)
+        .add_flow_sample(200, 165 * flow_attenuation)
+        .add_flow_sample(250, 190 * flow_attenuation)
+        .add_flow_sample(300, 211 * flow_attenuation)
+        .add_flow_sample(350, 224 * flow_attenuation)
+        .add_flow_sample(400, 232 * flow_attenuation)
+        .add_flow_sample(450, 235 * flow_attenuation)
+        .add_flow_sample(500, 236 * flow_attenuation)
+
+    function exhaust_flow(50 * units.thou)
+    exhaust_flow
+        .add_flow_sample(0, 0 * flow_attenuation)
+        .add_flow_sample(50, 35 * flow_attenuation)
+        .add_flow_sample(100, 66 * flow_attenuation)
+        .add_flow_sample(150, 96 * flow_attenuation)
+        .add_flow_sample(200, 122 * flow_attenuation)
+        .add_flow_sample(250, 142 * flow_attenuation)
+        .add_flow_sample(300, 155 * flow_attenuation)
+        .add_flow_sample(350, 162 * flow_attenuation)
+        .add_flow_sample(400, 166 * flow_attenuation)
+        .add_flow_sample(450, 168 * flow_attenuation)
+        .add_flow_sample(500, 169 * flow_attenuation)
+
+    generic_cylinder_head head(
+        chamber_volume: chamber_volume,
+        intake_runner_volume: 230.0 * units.cc,
+        intake_runner_cross_section_area: 1.95 * units.inch * 1.95 * units.inch,
+        exhaust_runner_volume: 80.0 * units.cc,
+        exhaust_runner_cross_section_area: 1.55 * units.inch * 1.55 * units.inch,
+        intake_port_flow: intake_flow,
+        exhaust_port_flow: exhaust_flow,
+        valvetrain: standard_valvetrain(intake_camshaft: intake_camshaft, exhaust_camshaft: exhaust_camshaft),
+        flip_display: flip_display
+    )
+}
+
+public node chrysler_440 {
+    alias output __out: engine;
+
+    wires wires()
+
+    engine engine(
+        name: "Chrysler 440 Magnum",
+        starter_torque: 250 * units.lb_ft,
+        redline: 5000 * units.rpm,
+        // Gasoline's real lower heating value; engine-sim's default of 48.1 MJ/kg is high.
+        fuel: fuel(max_burning_efficiency: 1.0, energy_density: 43.5 * units.kJ / units.g),
+        hf_gain: 0.01,
+        noise: 1.0,
+        jitter: 0.2,
+        // See bmw_m50b25.mr for these.
+        simulation_frequency: 20000,
+        // Pressure waves along the pipes, instead of the gas simulated cell by cell ("euler").
+        pipe_model: "waveguide",
+        cylinder_heat_transfer: 1.0,
+        cylinder_wall_temperature: 450.0 * units.K,
+        exhaust_heat_transfer: 1.0,
+        exhaust_wall_temperature: 750.0 * units.K,
+        combustion_variation: 0.1,
+        // Heavy pistons, pushrods and rockers in a large iron block.
+        mechanical_volume: 0.8,
+        // A short chain to the cam in the block, whose whine hardly gets out: few teeth on a deep
+        // sprocket.
+        timing_chain_teeth: 25
+    )
+
+    label bore(109.7 * units.mm)
+    label stroke(95.25 * units.mm)
+    label rod_length(171.9 * units.mm)
+    label rod_mass(820 * units.g)
+    label compression_height(52.0 * units.mm)
+    label crank_mass(30 * units.kg)
+    label flywheel_mass(13 * units.kg)
+    label flywheel_radius(7.0 * units.inch)
+
+    crankshaft c0(
+        throw: stroke / 2,
+        flywheel_mass: flywheel_mass,
+        mass: crank_mass,
+        friction_torque: 12.0 * units.lb_ft,
+        moment_of_inertia:
+            disk_moment_of_inertia(mass: crank_mass, radius: stroke / 2)
+            + disk_moment_of_inertia(mass: flywheel_mass, radius: flywheel_radius)
+            + disk_moment_of_inertia(mass: 18 * units.kg, radius: 8.0 * units.cm),
+        position_x: 0.0,
+        position_y: 0.0,
+        tdc: 45 * units.deg
+    )
+
+    // Cross-plane: the four pins a quarter turn apart, each shared by two neighbours (1 and 2, 3 and 4, 5
+    // and 6, 7 and 8).
+    rod_journal rj1(angle: 0 * units.deg)
+    rod_journal rj2(angle: 0 * units.deg)
+    rod_journal rj3(angle: 270 * units.deg)
+    rod_journal rj4(angle: 270 * units.deg)
+    rod_journal rj5(angle: 450 * units.deg)
+    rod_journal rj6(angle: 450 * units.deg)
+    rod_journal rj7(angle: 540 * units.deg)
+    rod_journal rj8(angle: 180 * units.deg)
+    c0
+        .add_rod_journal(rj1)
+        .add_rod_journal(rj2)
+        .add_rod_journal(rj3)
+        .add_rod_journal(rj4)
+        .add_rod_journal(rj5)
+        .add_rod_journal(rj6)
+        .add_rod_journal(rj7)
+        .add_rod_journal(rj8)
+
+    piston_parameters piston_params(
+        mass: 850 * units.g,
+        blowby: 0,
+        compression_height: compression_height,
+        wrist_pin_position: 0 * units.mm,
+        displacement: 0.0
+    )
+
+    connecting_rod_parameters cr_params(
+        mass: rod_mass,
+        moment_of_inertia: rod_moment_of_inertia(mass: rod_mass, length: rod_length),
+        center_of_mass: 0.0,
+        length: rod_length
+    )
+
+    cylinder_bank_parameters bank_params(
+        bore: bore,
+        deck_height: stroke / 2 + rod_length + compression_height
+    )
+
+    // A four-barrel carburettor on a low iron manifold, and the round air cleaner on top with its snorkels:
+    // a very short way to the open. Estimated sizes.
+    intake intake(
+        plenum_volume: 4.5 * units.L,
+        plenum_cross_section_area: 70.0 * units.cm2,
+        intake_flow_rate: k_carb(750.0),
+        runner_flow_rate: k_carb(250.0),
+        runner_length: 9.0 * units.inch,
+        idle_flow_rate: k_carb(0.0),
+        idle_throttle_plate_position: 0.9985,
+        audio_volume: 1.3,
+        intake_tube_length: 0.15 * units.m,
+        intake_tube_diameter: 11.0 * units.cm,
+        airbox_length: 0.3 * units.m,
+        airbox_diameter: 25.0 * units.cm,
+        airbox_absorption: 0.5,
+        snorkel_length: 0.2 * units.m,
+        snorkel_diameter: 9.0 * units.cm
+    )
+
+    // A cast log manifold on each bank, a pipe back to a silencer each side and a tailpipe over the axle.
+    // No catalysts, and the pipe that joins the two sides is left out. Estimated sizes; the sound is
+    // simulated travelling through them, so the impulse response isn't used.
+    exhaust_system_parameters es_params(
+        outlet_flow_rate: k_carb(1000.0),
+        // The shared part of each runner; each cylinder adds its own primary_length below.
+        primary_tube_length: 0.1 * units.m,
+        primary_flow_rate: k_carb(400.0),
+        velocity_decay: 1.0,
+        audio_volume: 1.0,
+        pipe_diameter: 2.4 * units.inch,
+        front_pipe_length: 1.7 * units.m,
+        mid_pipe_length: 1.2 * units.m,
+        muffler_length: 0.6 * units.m,
+        muffler_diameter: 6.0 * units.inch,
+        muffler_absorption: 0.25,
+        tailpipe_length: 1.1 * units.m
+    )
+    // Heard equally, the two banks' uneven pulses would add up to an even eight, as on the S65. The far
+    // side's pipe is heard less, as in a recording made at one side.
+    exhaust_system exhaust_left(es_params, length: 150.0 * units.inch, impulse_response: ir_lib.mild_exhaust_0)
+    exhaust_system exhaust_right(es_params, length: 150.0 * units.inch, front_pipe_length: 1.52 * units.m, audio_volume: 0.55, impulse_response: ir_lib.mild_exhaust_0)
+
+    // Each cylinder's way along the log manifold to its outlet, near the back.
+    cylinder_bank b0(bank_params, angle: -45 * units.deg)
+    cylinder_bank b1(bank_params, angle: 45 * units.deg)
+    b0
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.08)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj1, intake: intake, exhaust_system: exhaust_left, ignition_wire: wires.wire1,
+            primary_length: 0.52 * units.m)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.06)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj3, intake: intake, exhaust_system: exhaust_left, ignition_wire: wires.wire3,
+            primary_length: 0.37 * units.m)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.1)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj5, intake: intake, exhaust_system: exhaust_left, ignition_wire: wires.wire5,
+            primary_length: 0.22 * units.m)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.07)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj7, intake: intake, exhaust_system: exhaust_left, ignition_wire: wires.wire7,
+            primary_length: 0.14 * units.m)
+    b1
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.07)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj2, intake: intake, exhaust_system: exhaust_right, ignition_wire: wires.wire2,
+            primary_length: 0.49 * units.m)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.1)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj4, intake: intake, exhaust_system: exhaust_right, ignition_wire: wires.wire4,
+            primary_length: 0.34 * units.m)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.06)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj6, intake: intake, exhaust_system: exhaust_right, ignition_wire: wires.wire6,
+            primary_length: 0.20 * units.m)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.09)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj8, intake: intake, exhaust_system: exhaust_right, ignition_wire: wires.wire8,
+            primary_length: 0.15 * units.m)
+
+    engine.add_cylinder_bank(b0)
+    engine.add_cylinder_bank(b1)
+    engine.add_crankshaft(c0)
+
+    // 268 and 284 degrees from seat to seat, 222 and 226 at 0.05 inch of lift (the hobby script's figures),
+    // on lobes 115 degrees apart.
+    harmonic_cam_lobe intake_lobe(duration_at_50_thou: 222 * units.deg, gamma: 1.1, lift: 11.4 * units.mm, steps: 100)
+    harmonic_cam_lobe exhaust_lobe(duration_at_50_thou: 226 * units.deg, gamma: 1.1, lift: 11.6 * units.mm, steps: 100)
+
+    rb440_camshafts camshaft(
+        intake_lobe_profile: intake_lobe,
+        exhaust_lobe_profile: exhaust_lobe,
+        intake_lobe_center: 111 * units.deg,
+        exhaust_lobe_center: 117 * units.deg,
+        base_radius: (38.0 / 2) * units.mm
+    )
+
+    // 10.0:1 compression on 900 cc per cylinder leaves about 100 cc above the piston.
+    b0.set_cylinder_head(
+        rb440_head(
+            chamber_volume: 100.0 * units.cc,
+            intake_camshaft: camshaft.intake_cam_0,
+            exhaust_camshaft: camshaft.exhaust_cam_0,
+            flip_display: false
+        )
+    )
+    b1.set_cylinder_head(
+        rb440_head(
+            chamber_volume: 100.0 * units.cc,
+            intake_camshaft: camshaft.intake_cam_1,
+            exhaust_camshaft: camshaft.exhaust_cam_1,
+            flip_display: true
+        )
+    )
+
+    function timing_curve(1000 * units.rpm)
+    timing_curve
+        .add_sample(0000 * units.rpm, 10 * units.deg)
+        .add_sample(1000 * units.rpm, 14 * units.deg)
+        .add_sample(2000 * units.rpm, 26 * units.deg)
+        .add_sample(3000 * units.rpm, 33 * units.deg)
+        .add_sample(4000 * units.rpm, 35 * units.deg)
+        .add_sample(5000 * units.rpm, 35 * units.deg)
+        .add_sample(6000 * units.rpm, 35 * units.deg)
+
+    // The game runs its own limiter by cutting the throttle it sends; this one is a backstop.
+    ignition_module ignition(timing_curve: timing_curve, rev_limit: 5700 * units.rpm, limiter_duration: 0.05)
+    ignition
+        .connect_wire(wires.wire1, 0 * units.deg)
+        .connect_wire(wires.wire8, 90 * units.deg)
+        .connect_wire(wires.wire4, 180 * units.deg)
+        .connect_wire(wires.wire3, 270 * units.deg)
+        .connect_wire(wires.wire6, 360 * units.deg)
+        .connect_wire(wires.wire5, 450 * units.deg)
+        .connect_wire(wires.wire7, 540 * units.deg)
+        .connect_wire(wires.wire2, 630 * units.deg)
+    engine.add_ignition_module(ignition)
+}
+
+public node main {
+    set_engine(chrysler_440())
+}

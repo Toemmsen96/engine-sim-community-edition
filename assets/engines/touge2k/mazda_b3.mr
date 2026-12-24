@@ -1,0 +1,303 @@
+// Mazda B3, the 1.3 litre 16V of the Autozam Revue and 121 for engine-sim, which makes the engine sound. The
+// torque the car drives with comes from the game's own engine data; this file only has to sound right. Built on
+// the 4A-GE's script, another small Japanese four with four valves per cylinder.
+//
+// Known: inline four, bore 71 mm, stroke 83.6 mm, 1,323 cc, compression 9.4:1 (en.mazdaclub.cz, Mazda 121 DB),
+// 16 valves worked by one belt-driven camshaft with hydraulic tappets (mymotorlist.com, B3). 72 to 76 PS at
+// 5,500 to 6,500 rpm by market and year, 100 to 108 Nm at about 4,000 (car.motor-fan.jp, Autozam Revue;
+// mazdaclub.cz). These figures were read in summaries of those pages, not on the pages themselves. The valves
+// are taken from its sister, the B5-ME (29 and 25 mm, enginetechspecs.com), and the cam a little milder than
+// dbilas's regrind for this head (256 and 260 degrees, 8.8 and 8.4 mm). The firing order 1-3-4-2 is from
+// memory. The rod (133 mm), port flow, runner sizes, idle speed, redline (6,500 rpm), the exhaust and the spark
+// are estimates; nothing was found on them.
+
+import "engine_sim.mr"
+
+units units()
+constants constants()
+impulse_response_library ir_lib()
+
+label cycle(2 * 360 * units.deg)
+
+private node wires {
+    output wire1: ignition_wire();
+    output wire2: ignition_wire();
+    output wire3: ignition_wire();
+    output wire4: ignition_wire();
+}
+
+// Lobes for the firing order 1-3-4-2, each 180 degrees after the last, at each cylinder's top dead centre of
+// firing.
+private node b3_camshafts {
+    input intake_lobe_profile;
+    input exhaust_lobe_profile;
+    input intake_lobe_center;
+    input exhaust_lobe_center;
+    input base_radius;
+
+    output intake_cam: _intake_cam;
+    output exhaust_cam: _exhaust_cam;
+
+    camshaft_parameters params(advance: 0.0 * units.deg, base_radius: base_radius)
+    camshaft _intake_cam(params, lobe_profile: intake_lobe_profile)
+    camshaft _exhaust_cam(params, lobe_profile: exhaust_lobe_profile)
+
+    label rot360(360 * units.deg)
+
+    // cylinder 1 fires at 0, 2 at 540, 3 at 180, 4 at 360 degrees.
+    _exhaust_cam
+        .add_lobe(rot360 - exhaust_lobe_center + 0 * units.deg)
+        .add_lobe(rot360 - exhaust_lobe_center + 540 * units.deg)
+        .add_lobe(rot360 - exhaust_lobe_center + 180 * units.deg)
+        .add_lobe(rot360 - exhaust_lobe_center + 360 * units.deg)
+    _intake_cam
+        .add_lobe(rot360 + intake_lobe_center + 0 * units.deg)
+        .add_lobe(rot360 + intake_lobe_center + 540 * units.deg)
+        .add_lobe(rot360 + intake_lobe_center + 180 * units.deg)
+        .add_lobe(rot360 + intake_lobe_center + 360 * units.deg)
+}
+
+// Four small valves per cylinder, 29 and 25 mm: the M42's flow figures, scaled down.
+private node b3_head {
+    input intake_camshaft;
+    input exhaust_camshaft;
+    input chamber_volume;
+    input flow_attenuation: 1.0;
+    alias output __out: head;
+
+    function intake_flow(50 * units.thou)
+    intake_flow
+        .add_flow_sample(0, 0 * flow_attenuation)
+        .add_flow_sample(50, 37 * flow_attenuation)
+        .add_flow_sample(100, 67 * flow_attenuation)
+        .add_flow_sample(150, 101 * flow_attenuation)
+        .add_flow_sample(200, 136 * flow_attenuation)
+        .add_flow_sample(250, 158 * flow_attenuation)
+        .add_flow_sample(300, 170 * flow_attenuation)
+        .add_flow_sample(350, 175 * flow_attenuation)
+        .add_flow_sample(400, 177 * flow_attenuation)
+        .add_flow_sample(450, 178 * flow_attenuation)
+        .add_flow_sample(500, 179 * flow_attenuation)
+
+    function exhaust_flow(50 * units.thou)
+    exhaust_flow
+        .add_flow_sample(0, 0 * flow_attenuation)
+        .add_flow_sample(50, 22 * flow_attenuation)
+        .add_flow_sample(100, 43 * flow_attenuation)
+        .add_flow_sample(150, 67 * flow_attenuation)
+        .add_flow_sample(200, 93 * flow_attenuation)
+        .add_flow_sample(250, 113 * flow_attenuation)
+        .add_flow_sample(300, 126 * flow_attenuation)
+        .add_flow_sample(350, 133 * flow_attenuation)
+        .add_flow_sample(400, 135 * flow_attenuation)
+        .add_flow_sample(450, 136 * flow_attenuation)
+        .add_flow_sample(500, 137 * flow_attenuation)
+
+    generic_cylinder_head head(
+        chamber_volume: chamber_volume,
+        intake_runner_volume: 90.0 * units.cc,
+        intake_runner_cross_section_area: 1.35 * units.inch * 1.35 * units.inch,
+        exhaust_runner_volume: 35.0 * units.cc,
+        exhaust_runner_cross_section_area: 1.05 * units.inch * 1.05 * units.inch,
+        intake_port_flow: intake_flow,
+        exhaust_port_flow: exhaust_flow,
+        valvetrain: standard_valvetrain(intake_camshaft: intake_camshaft, exhaust_camshaft: exhaust_camshaft)
+    )
+}
+
+public node mazda_b3 {
+    alias output __out: engine;
+
+    wires wires()
+
+    engine engine(
+        name: "Mazda B3",
+        starter_torque: 80 * units.lb_ft,
+        redline: 6500 * units.rpm,
+        // Gasoline's real lower heating value; engine-sim's default of 48.1 MJ/kg is high.
+        fuel: fuel(max_burning_efficiency: 1.0, energy_density: 43.5 * units.kJ / units.g),
+        hf_gain: 0.01,
+        noise: 1.0,
+        jitter: 0.2,
+        // See bmw_m50b25.mr for these.
+        simulation_frequency: 20000,
+        // Pressure waves along the pipes, instead of the gas simulated cell by cell ("euler").
+        pipe_model: "waveguide",
+        cylinder_heat_transfer: 1.0,
+        cylinder_wall_temperature: 450.0 * units.K,
+        exhaust_heat_transfer: 1.0,
+        exhaust_wall_temperature: 750.0 * units.K,
+        combustion_variation: 0.1,
+        // A small, light four with little to keep its noise in.
+        mechanical_volume: 0.9,
+        // A toothed belt drives the cam, so no chain whines.
+        timing_chain_teeth: 0
+    )
+
+    label bore(71.0 * units.mm)
+    label stroke(83.6 * units.mm)
+    label rod_length(133.0 * units.mm)
+    label rod_mass(420 * units.g)
+    label compression_height(30.0 * units.mm)
+    label crank_mass(10 * units.kg)
+    label flywheel_mass(6 * units.kg)
+    label flywheel_radius(5.5 * units.inch)
+
+    crankshaft c0(
+        throw: stroke / 2,
+        flywheel_mass: flywheel_mass,
+        mass: crank_mass,
+        friction_torque: 3.5 * units.lb_ft,
+        moment_of_inertia:
+            disk_moment_of_inertia(mass: crank_mass, radius: stroke / 2)
+            + disk_moment_of_inertia(mass: flywheel_mass, radius: flywheel_radius)
+            + disk_moment_of_inertia(mass: 8 * units.kg, radius: 8.0 * units.cm),
+        position_x: 0.0,
+        position_y: 0.0,
+        tdc: constants.pi / 2
+    )
+
+    // A flat crank: 1 and 4 up together, 2 and 3 half a turn later. Each journal is where its cylinder's
+    // place in the firing order 1-3-4-2 puts it.
+    rod_journal rj1(angle: 0 * units.deg)
+    rod_journal rj2(angle: 540 * units.deg)
+    rod_journal rj3(angle: 180 * units.deg)
+    rod_journal rj4(angle: 360 * units.deg)
+    c0
+        .add_rod_journal(rj1)
+        .add_rod_journal(rj2)
+        .add_rod_journal(rj3)
+        .add_rod_journal(rj4)
+
+    piston_parameters piston_params(
+        mass: 280 * units.g,
+        blowby: 0,
+        compression_height: compression_height,
+        wrist_pin_position: 0 * units.mm,
+        displacement: 0.0
+    )
+
+    connecting_rod_parameters cr_params(
+        mass: rod_mass,
+        moment_of_inertia: rod_moment_of_inertia(mass: rod_mass, length: rod_length),
+        center_of_mass: 0.0,
+        length: rod_length
+    )
+
+    cylinder_bank_parameters bank_params(
+        bore: bore,
+        deck_height: stroke / 2 + rod_length + compression_height
+    )
+
+    // A small plenum with long, thin runners for torque low down, the throttle, the air-flow meter and the
+    // airbox. Estimated sizes; the airbox and snorkel ring below the firing frequency, as on the M42.
+    intake intake(
+        plenum_volume: 1.4 * units.L,
+        plenum_cross_section_area: 12.0 * units.cm2,
+        intake_flow_rate: k_carb(250.0),
+        runner_flow_rate: k_carb(250.0),
+        runner_length: 19.0 * units.inch,
+        idle_flow_rate: k_carb(0.0),
+        idle_throttle_plate_position: 0.9972,
+        audio_volume: 1.5,
+        intake_tube_length: 0.45 * units.m,
+        intake_tube_diameter: 5.5 * units.cm,
+        airbox_length: 0.36 * units.m,
+        airbox_diameter: 19.0 * units.cm,
+        airbox_absorption: 0.6,
+        snorkel_length: 0.25 * units.m,
+        snorkel_diameter: 5.0 * units.cm
+    )
+
+    // A cast four-into-one manifold, a pipe down to the catalyst, a straight-through middle silencer and a
+    // rear silencer. Estimated sizes; the sound is simulated travelling through them, so the impulse
+    // response isn't used.
+    exhaust_system_parameters es_params(
+        outlet_flow_rate: k_carb(450.0),
+        // The shared part of each runner; each cylinder adds its own primary_length below.
+        primary_tube_length: 0.08 * units.m,
+        primary_flow_rate: k_carb(250.0),
+        velocity_decay: 1.0,
+        audio_volume: 1.1,
+        pipe_diameter: 1.6 * units.inch,
+        front_pipe_length: 1.1 * units.m,
+        catalyst_length: 0.25 * units.m,
+        catalyst_diameter: 2.0 * units.inch,
+        resonator_length: 0.35 * units.m,
+        resonator_diameter: 1.9 * units.inch,
+        mid_pipe_length: 1.1 * units.m,
+        muffler_length: 0.38 * units.m,
+        muffler_diameter: 4.5 * units.inch,
+        muffler_absorption: 0.35,
+        tailpipe_length: 0.2 * units.m
+    )
+    exhaust_system exhaust0(es_params, length: 150.0 * units.inch, impulse_response: ir_lib.mild_exhaust_0)
+
+    // Each cylinder's runner in the cast manifold, the outer ones longer.
+    cylinder_bank b0(bank_params, angle: 0)
+    b0
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.06)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj1, intake: intake, exhaust_system: exhaust0, ignition_wire: wires.wire1,
+            primary_length: 0.28 * units.m)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.04)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj2, intake: intake, exhaust_system: exhaust0, ignition_wire: wires.wire2,
+            primary_length: 0.19 * units.m)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.06)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj3, intake: intake, exhaust_system: exhaust0, ignition_wire: wires.wire3,
+            primary_length: 0.21 * units.m)
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.04)), connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj4, intake: intake, exhaust_system: exhaust0, ignition_wire: wires.wire4,
+            primary_length: 0.31 * units.m)
+
+    engine.add_cylinder_bank(b0)
+    engine.add_crankshaft(c0)
+
+    // About 200 and 200 degrees at 0.05 inch of lift: a mild cam. Estimates (see above).
+    harmonic_cam_lobe intake_lobe(duration_at_50_thou: 200 * units.deg, gamma: 1.1, lift: 8.2 * units.mm, steps: 100)
+    harmonic_cam_lobe exhaust_lobe(duration_at_50_thou: 200 * units.deg, gamma: 1.1, lift: 8.0 * units.mm, steps: 100)
+
+    b3_camshafts camshaft(
+        intake_lobe_profile: intake_lobe,
+        exhaust_lobe_profile: exhaust_lobe,
+        intake_lobe_center: 110 * units.deg,
+        exhaust_lobe_center: 111 * units.deg,
+        base_radius: (34.0 / 2) * units.mm
+    )
+
+    // 9.4:1 compression on 331 cc per cylinder leaves about 39 cc above the piston.
+    b0.set_cylinder_head(
+        b3_head(
+            chamber_volume: 39.4 * units.cc,
+            intake_camshaft: camshaft.intake_cam,
+            exhaust_camshaft: camshaft.exhaust_cam
+        )
+    )
+
+    function timing_curve(1000 * units.rpm)
+    timing_curve
+        .add_sample(0000 * units.rpm, 8 * units.deg)
+        .add_sample(1000 * units.rpm, 10 * units.deg)
+        .add_sample(2000 * units.rpm, 18 * units.deg)
+        .add_sample(3000 * units.rpm, 25 * units.deg)
+        .add_sample(4000 * units.rpm, 29 * units.deg)
+        .add_sample(5000 * units.rpm, 32 * units.deg)
+        .add_sample(6000 * units.rpm, 34 * units.deg)
+        .add_sample(7000 * units.rpm, 34 * units.deg)
+
+    // The game runs its own limiter by cutting the throttle it sends; this one is a backstop.
+    ignition_module ignition(timing_curve: timing_curve, rev_limit: 7000 * units.rpm, limiter_duration: 0.05)
+    ignition
+        .connect_wire(wires.wire1, 0 * units.deg)
+        .connect_wire(wires.wire3, 180 * units.deg)
+        .connect_wire(wires.wire4, 360 * units.deg)
+        .connect_wire(wires.wire2, 540 * units.deg)
+    engine.add_ignition_module(ignition)
+}
+
+public node main {
+    set_engine(mazda_b3())
+}
