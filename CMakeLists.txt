@@ -25,7 +25,7 @@ if (ENGINE_SIM_NATIVE)
     add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-march=native>)
 endif ()
 
-# A build that is told how the code really runs is up to 20% faster and makes the same sound, bit for bit.
+# A build that is told how the code really runs is some 2 to 6% faster and makes the same sound, bit for bit.
 # tools/build_profiled.sh does it in two builds: the first writes down how often each branch is taken while it
 # renders, the second is laid out for that. Needs clang.
 set(ENGINE_SIM_PROFILE_GENERATE "" CACHE PATH "Folder where the built programs write their profiles")

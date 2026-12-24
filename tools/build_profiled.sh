@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds engine-sim-app for how it really runs (profile-guided optimisation): up to 20% faster, the same sound.
+# Builds engine-sim-app for how it really runs (profile-guided optimisation): some 2 to 6% faster, the same sound.
 #
 #   tools/build_profiled.sh [folder]        the result, build-profiled/ as it comes
 #
