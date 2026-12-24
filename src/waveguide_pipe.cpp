@@ -811,31 +811,181 @@ bool WaveguidePipe::meetEnds(const float *arriving, float *leaving) {
     return true;
 }
 
-void WaveguidePipe::scatter(const float *arriving, float *leaving) {
-    const int n = pieceCount();
-    const double dt = m_dt;
-    for (int i = 0; i + 1 < n; ++i) {
-        // Where the width changes, the pressure is the same on both sides and the mass flow passes on:
-        // p = 2 (Y1 a + Y2 b) / (Y1 + Y2), with the admittances Y = A / c. (A / (rho c) would keep the volume
-        // flow, which isn't kept where the gas is hotter on one side than on the other.)
-        SectionState &l = m_sections[i], &r = m_sections[i + 1];
-        const float a = arriving[l.forward], b = arriving[r.backward];
-        double Yl = l.airAdmittance, Yr = r.airAdmittance;
-        // Where air is drawn in, the two sides differ in what is in them: the gas has one speed there, not one flow of
-        // mass. Counted as if both were as dense as their mean.
-        const bool hasAir = i + 1 >= n - m_airPieces && (l.hasAir() || r.hasAir());
-        const double coolMean = hasAir ? 2 / (1 / l.stepCool + 1 / r.stepCool) : 1;
-        if (hasAir) Yl *= l.stepCool / coolMean, Yr *= r.stepCool / coolMean;
-        const double p0 = 2 * (Yl * a + Yr * b) / (Yl + Yr);
-        // The mass flow is Y r (x - 2 w), r the density at the junction's own pressure, which both sides share:
-        // so what leaves the one section enters the other, whatever their means, and as the valves count it.
-        const double y = ratioOf(p0, m_ambientPressure), y5 = densityRatio(p0, m_ambientPressure);
-        double out, in;
-        if (l.liner >= 0) {
-            // What flows into the packing in this step lowers the junction's pressure, as much as the
-            // waves can't bring it: solved together with the layers.
-            LinerState &liner = m_liners[l.liner];
-            double into = liner.length * linerFlow(liner, pressureOf(p0, m_ambientPressure), dt);
+// Clang works out four junctions at a time, if it is told that it is worth it and that no array overlaps another.
+#if defined(__clang__)
+#define FOUR_AT_ONCE _Pragma("clang loop vectorize(assume_safety) vectorize_width(4) interleave(disable)")
+#else
+#define FOUR_AT_ONCE
+#endif
+
+namespace {
+    // As std::max, min and clamp, but of values: those give references, which keep Clang from it.
+    inline double greater(double a, double b) { return (a < b) ? b : a; }
+    inline double lesser(double a, double b) { return (b < a) ? b : a; }
+    inline double within(double x, double least, double most) { return (x < least) ? least : (most < x) ? most : x; }
+}
+
+// Junctions of one kind in one step, as arrays, so that several are worked out at once: most of a pipe's time goes into
+// their divisions and square roots, and four of those take hardly longer than one. Up to a multiple of four they are
+// filled with copies of the first. What each comes to is the same to the bit as one after another.
+struct WaveguidePipe::Junctions {
+    static constexpr int Most = 32;
+    int count = 0;
+    int at[Most];
+    // The waves arriving from the left and from the right (Pa), the admittances there, and how dense the sections are.
+    alignas(32) double a[Most], b[Most], Yl[Most], Yr[Most], ratioL[Most], ratioR[Most];
+    // The pressure without a loss, its y and the density there.
+    alignas(32) double p0[Most], y[Most], y5[Most];
+    alignas(32) double lossForward[Most], lossBackward[Most];
+    // Without a packing.
+    alignas(32) double speedForward[Most], speedBackward[Most], resistance[Most];
+    // With one: what flows into it, and how much more the flow past it counts.
+    alignas(32) double into[Most], carried[Most];
+    // The waves leaving to the left and to the right, and the flows there.
+    alignas(32) double back[Most], on[Most], flowL[Most], flowR[Most];
+
+    void add(int i, double arrivingL, double arrivingR, double admittanceL, double admittanceR, const SectionState &l, const SectionState &r) {
+        const int j = count++;
+        at[j] = i;
+        a[j] = arrivingL, b[j] = arrivingR, Yl[j] = admittanceL, Yr[j] = admittanceR;
+        ratioL[j] = l.ratio, ratioR[j] = r.ratio;
+        lossForward[j] = l.lossForward, lossBackward[j] = l.lossBackward;
+        if (l.liner < 0) speedForward[j] = l.speedForward, speedBackward[j] = l.speedBackward, resistance[j] = l.resistance;
+    }
+    // How many there are with the copies.
+    int filled() const { return (count + 3) & ~3; }
+    void fill(double *values) const {
+        for (int j = count; j < filled(); ++j) values[j] = values[0];
+    }
+
+    // Where the width changes, the pressure is the same on both sides and the mass flow passes on:
+    // p = 2 (Y1 a + Y2 b) / (Y1 + Y2), with the admittances Y = A / c. (A / (rho c) would keep the volume
+    // flow, which isn't kept where the gas is hotter on one side than on the other.)
+    void meet(double pa) {
+        for (double *values : { a, b, Yl, Yr, ratioL, ratioR, lossForward, lossBackward }) fill(values);
+        const int n = filled();
+        FOUR_AT_ONCE
+        for (int j = 0; j < n; ++j) {
+            p0[j] = 2 * (Yl[j] * a[j] + Yr[j] * b[j]) / (Yl[j] + Yr[j]);
+            // The mass flow is Y r (x - 2 w), r the density at the junction's own pressure, which both sides share:
+            // so what leaves the one section enters the other, whatever their means, and as the valves count it.
+            y[j] = ratioOf(p0[j], pa), y5[j] = densityRatio(p0[j], pa);
+        }
+    }
+
+    // Through neither side faster than its sound.
+    void limit(double *q, double pa) const {
+        const int n = filled();
+        // Far below it, there is nothing to work out: with waves of no less than -pa / 2, the least of the limits is
+        // 0.186 Y pa, from y = 5 / 6 + 10 a / (42 pa) and a - x = (2 a + 7 pa) / 6 at slowestBack.
+        const double low = -0.5 * pa;
+        long long near = 0;
+        FOUR_AT_ONCE
+        for (int j = 0; j < n; ++j) {
+            const double most = 0.18 * pa * lesser(Yl[j], Yr[j]);
+            near |= static_cast<long long>(!(std::abs(q[j]) <= most)) | static_cast<long long>(!(a[j] >= low))
+                | static_cast<long long>(!(b[j] >= low));
+        }
+        if (near == 0) return;
+        FOUR_AT_ONCE
+        for (int j = 0; j < n; ++j) {
+            const double least = greater(flowOf(Yl[j], a[j], fastestOn(a[j], pa), pa), -flowOf(Yr[j], b[j], slowestBack(b[j], pa), pa));
+            const double most = lesser(flowOf(Yl[j], a[j], slowestBack(a[j], pa), pa), -flowOf(Yr[j], b[j], fastestOn(b[j], pa), pa));
+            q[j] = within(q[j], least, most);
+        }
+    }
+
+    // As leavingWave(), for each junction: from x, which becomes the wave.
+    void leavingWaves(const double *admittance, const double *arriving, const double *q, double *x, double pa) const {
+        const int n = filled();
+        const double scale = 1 / (WaveExponent * pa);
+        alignas(32) double least[Most], most[Most];
+        alignas(32) double goesOn[Most];
+        FOUR_AT_ONCE
+        for (int j = 0; j < n; ++j) {
+            least[j] = slowestBack(arriving[j], pa), most[j] = fastestOn(arriving[j], pa);
+            x[j] = within(x[j], least[j], most[j]);
+            goesOn[j] = 1;
+        }
+        for (int pass = 0; pass < 6; ++pass) {
+            long long any = 0;
+            FOUR_AT_ONCE
+            for (int j = 0; j < n; ++j) {
+                const double a = arriving[j], Y = admittance[j];
+                const double y = greater(1 + scale * (a + x[j]), LeastRatio), y2 = y * y, y4 = y2 * y2;
+                const double missing = Y * y4 * y * (a - x[j]) - q[j];
+                const double full = missing / (Y * greater(y4 * (y - 5 * scale * (a - x[j])), 0.3));
+                const double change = (goesOn[j] == 0 || std::abs(missing) <= FlowTolerance) ? 0.0 : full;
+                x[j] = within(x[j] + change, least[j], most[j]);
+                const bool ends = 30 * scale * Y * change * change <= FlowTolerance;
+                goesOn[j] = ends ? 0.0 : 1.0;
+                any |= static_cast<long long>(!ends);
+            }
+            if (any == 0) break;
+        }
+    }
+
+    // The mass flow q through it makes the faces' pressures 2 a - q / Yl and 2 b + q / Yr, which differ
+    // by the loss k q |q| + r q: q is the root of k q^2 + (1 / Yl + 1 / Yr + r) q - 2 (a - b) = 0 of its
+    // sign.
+    // Without a loss that is p = 2 (Yl a + Yr b) / (Yl + Yr) on both sides.
+    // The loss is a pressure, over dp/dx = y^6 in x.
+    static double flowThrough(double Gl, double Gr, double resistance, double k, double d) {
+        const double sum = 1 / Gl + 1 / Gr + resistance;
+        return 2 * d / (sum + std::sqrt(greater(sum * sum + 4 * k * std::abs(d), 0.0)));
+    }
+
+    void solvePlain(double pa) {
+        if (count == 0) return;
+        meet(pa);
+        for (double *values : { speedForward, speedBackward, resistance }) fill(values);
+        const int n = filled();
+        alignas(32) double q[Most], against[Most];
+        FOUR_AT_ONCE
+        for (int j = 0; j < n; ++j) {
+            // A honeycomb's goes with the gas's speed, so with q over the density it has now. Over the mean density, a pulse
+            // was held back too much, and an M42's exhaust was 1 to 5 dB too dull from 500 Hz on.
+            const double thin = 0.5 * (ratioL[j] + ratioR[j]) / y[j], thin2 = thin * thin;
+            const double y6 = y5[j] * y[j], r = resistance[j] * within(thin2 * thin2 * thin, 0.25, 4.0) / y6;
+            const double d = 2.0 * (a[j] - b[j]);
+            double k = ((d >= 0) ? lossForward[j] : lossBackward[j]) / y6;
+            double Gl = y5[j] * Yl[j], Gr = y5[j] * Yr[j];
+            const double first = flowThrough(Gl, Gr, r, k, d);
+            // Each side counts it as dense as at its own face, before the loss or after it, as its section does
+            // at the other end. At the density of p0 on both sides, a steady flow left each section at another
+            // density than it came in with: its waves lost gas at every junction, the lead made up for it without
+            // end, and at Mach 0.4 a section counted four times the gas its waves held.
+            const double perPascal = 5 / (WaveExponent * pa * y[j]);
+            const double denseL = greater(1 + perPascal * (2.0 * a[j] - first / Gl - p0[j]), 0.1);
+            const double denseR = greater(1 + perPascal * (2.0 * b[j] + first / Gr - p0[j]), 0.1);
+            Gl *= denseL, Gr *= denseR;
+            // Thinner behind the step, the gas has to go faster still.
+            k += ((d >= 0) ? speedForward[j] * (denseL / denseR - 1) : speedBackward[j] * (denseR / denseL - 1)) / y6;
+            q[j] = flowThrough(Gl, Gr, r, k, d);
+            flowL[j] = Gl, flowR[j] = Gr;
+        }
+        // The rest is thrown back at the side it comes from. And the
+        // waves that leave carry just that flow, as dense as each side's face then is: what was wrong with it, the
+        // one section gained and the other lost.
+        limit(q, pa);
+        FOUR_AT_ONCE
+        for (int j = 0; j < n; ++j) {
+            back[j] = a[j] - q[j] / flowL[j], on[j] = b[j] + q[j] / flowR[j];
+            against[j] = -q[j];
+        }
+        leavingWaves(Yl, a, q, back, pa);
+        leavingWaves(Yr, b, against, on, pa);
+        for (int j = 0; j < n; ++j) flowL[j] = flowR[j] = q[j];
+    }
+
+    // What flows into the packing in this step lowers the junction's pressure, as much as the
+    // waves can't bring it: solved together with the layers. `into` is that flow at p0.
+    void solvePacked(double pa) {
+        for (double *values : { into, carried }) fill(values);
+        const int n = filled();
+        alignas(32) double free[Most], against[Most], freeBackward[Most], freeForward[Most], shareL[Most], shareR[Most];
+        FOUR_AT_ONCE
+        for (int j = 0; j < n; ++j) {
             // Each wave gives to it for as long as it is beside it: the one that rides the flow passes sooner,
             // and the one against it later. Taking the same from both, silencers took far more of the strong
             // pulses, which bring their flow with them, than GasPipe's (9 dB more at 500 Hz). And gas goes in with
@@ -846,108 +996,124 @@ void WaveguidePipe::scatter(const float *arriving, float *leaving) {
             // too much of what is above 1 kHz where the gas flows fast. And less where the pressure is high, from
             // 1.4 bar on and none at 1.8: with such pulses their waves lost gas, half of what was counted, and the lead
             // that made up for it pumped them up without end.
-            const double fastest = std::clamp(0.4 - 12 * (std::max({ l.ratio, r.ratio, y }) - 1.05), 0.0, 0.4);
-            const double mach = std::clamp(
-                liner.carried * 5 * (static_cast<double>(a) - b) / (WaveExponent * m_ambientPressure * y), -fastest, fastest);
-            // And the walls' friction and the change of speed, as below, from the flow there is without them.
-            const double y6 = y5 * y, sum = (1 / Yl + 1 / Yr) / y5, d = 2.0 * (static_cast<double>(a) - b);
-            const double k = ((d >= 0) ? l.lossForward : l.lossBackward) / y6;
-            const double q = 2 * d / (sum + std::sqrt(std::max(sum * sum + 4 * k * std::abs(d), 0.0)));
-            const double lost = k * q * std::abs(q) / (Yl + Yr);
+            const double fastest = within(0.4 - 12 * (greater(greater(ratioL[j], ratioR[j]), y[j]) - 1.05), 0.0, 0.4);
+            const double mach = within(carried[j] * 5 * (a[j] - b[j]) / (WaveExponent * pa * y[j]), -fastest, fastest);
+            // And the walls' friction and the change of speed, as in solvePlain(), from the flow there is without them.
+            const double y6 = y5[j] * y[j], sum = (1 / Yl[j] + 1 / Yr[j]) / y5[j], d = 2.0 * (a[j] - b[j]);
+            const double k = ((d >= 0) ? lossForward[j] : lossBackward[j]) / y6;
+            const double q = 2 * d / (sum + std::sqrt(greater(sum * sum + 4 * k * std::abs(d), 0.0)));
+            const double lost = k * q * std::abs(q) / (Yl[j] + Yr[j]);
             // Those alone first, as exactly as at a junction without a packing: left to the pressure drop below, they
             // made it jump whenever the flow into the packing turned, and an exhaust hissed at full throttle.
-            const double pa = m_ambientPressure;
-            const double freeL = flowOf(Yl, a, p0 - a + lost * Yr, pa), freeR = -flowOf(Yr, b, p0 - b - lost * Yl, pa);
-            double free = 0.5 * (freeL + freeR);
-            free = std::clamp(free, std::max(flowOf(Yl, a, fastestOn(a, pa), pa), -flowOf(Yr, b, slowestBack(b, pa), pa)),
-                std::min(flowOf(Yl, a, slowestBack(a, pa), pa), -flowOf(Yr, b, fastestOn(b, pa), pa)));
-            const double freeBackward = leavingWave(Yl, a, free, p0 - a + lost * Yr, pa);
-            const double freeForward = leavingWave(Yr, b, -free, p0 - b - lost * Yl, pa);
-            const double back = (into < 0) ? mach : 0.0;
-            // How far the pressure drops is what makes the flows on the two sides, each as dense as at its own face,
-            // differ by what the packing takes: by Newton's method, from none. What was wrong with it, the pieces
-            // gained or lost, and strong pulses in a silencer blew it up.
-            const double shareL = (1 + back) / (1 - mach), shareR = (1 - back) / (1 + mach);
-            const double leastF = slowestBack(b, pa), mostF = fastestOn(b, pa);
-            const double leastB = slowestBack(a, pa), mostB = fastestOn(a, pa);
-            const double scale = 1 / (WaveExponent * pa);
-            double drop = 0, forward = 0, backward = 0, flowL = 0, flowR = 0;
-            for (int pass = 0; pass < 6; ++pass) {
-                // No faster than its sound, as below.
-                forward = std::clamp(freeForward - drop * shareR, leastF, mostF);
-                backward = std::clamp(freeBackward - drop * shareL, leastB, mostB);
-                const double yL = std::max(1 + scale * (a + backward), LeastRatio), yL2 = yL * yL, yL4 = yL2 * yL2;
-                const double yR = std::max(1 + scale * (b + forward), LeastRatio), yR2 = yR * yR, yR4 = yR2 * yR2;
-                flowL = Yl * yL4 * yL * (a - backward);
-                flowR = Yr * yR4 * yR * (forward - b);
-                const double missing = into - (flowL - flowR);
-                if (std::abs(missing) <= FlowTolerance) break;
+            freeBackward[j] = p0[j] - a[j] + lost * Yr[j], freeForward[j] = p0[j] - b[j] - lost * Yl[j];
+            const double freeL = flowOf(Yl[j], a[j], freeBackward[j], pa), freeR = -flowOf(Yr[j], b[j], freeForward[j], pa);
+            free[j] = 0.5 * (freeL + freeR);
+            const double comesBack = (into[j] < 0) ? mach : 0.0;
+            shareL[j] = (1 + comesBack) / (1 - mach), shareR[j] = (1 - comesBack) / (1 + mach);
+        }
+        limit(free, pa);
+        for (int j = 0; j < n; ++j) against[j] = -free[j];
+        leavingWaves(Yl, a, free, freeBackward, pa);
+        leavingWaves(Yr, b, against, freeForward, pa);
+        // How far the pressure drops is what makes the flows on the two sides, each as dense as at its own face,
+        // differ by what the packing takes: by Newton's method, from none. What was wrong with it, the pieces
+        // gained or lost, and strong pulses in a silencer blew it up.
+        const double scale = 1 / (WaveExponent * pa);
+        alignas(32) double drop[Most] = {};
+        for (int pass = 0; pass < 6; ++pass) {
+            long long any = 0;
+            FOUR_AT_ONCE
+            for (int j = 0; j < n; ++j) {
+                // No faster than its sound, as in limit().
+                const double leastF = slowestBack(b[j], pa), mostF = fastestOn(b[j], pa);
+                const double leastB = slowestBack(a[j], pa), mostB = fastestOn(a[j], pa);
+                const double forward = within(freeForward[j] - drop[j] * shareR[j], leastF, mostF);
+                const double backward = within(freeBackward[j] - drop[j] * shareL[j], leastB, mostB);
+                const double yL = greater(1 + scale * (a[j] + backward), LeastRatio), yL2 = yL * yL, yL4 = yL2 * yL2;
+                const double yR = greater(1 + scale * (b[j] + forward), LeastRatio), yR2 = yR * yR, yR4 = yR2 * yR2;
+                flowL[j] = Yl[j] * yL4 * yL * (a[j] - backward);
+                flowR[j] = Yr[j] * yR4 * yR * (forward - b[j]);
+                on[j] = forward, back[j] = backward;
+                const double missing = into[j] - (flowL[j] - flowR[j]);
                 // As in leavingWave.
                 // A side that has reached the speed of sound gives no more: the other has to.
-                const bool doneL = (missing > 0) ? backward <= leastB : backward >= mostB;
-                const bool doneR = (missing > 0) ? forward <= leastF : forward >= mostF;
-                if (doneL && doneR) break;
-                const double slopeL = doneL ? 0 : Yl * std::max(yL4 * (yL - 5 * scale * (a - backward)), 0.3) * shareL;
-                const double slopeR = doneR ? 0 : Yr * std::max(yR4 * (yR - 5 * scale * (b - forward)), 0.3) * shareR;
-                drop += missing / (slopeL + slopeR);
+                const bool more = missing > 0;
+                const bool doneL = (more & (backward <= leastB)) | (!more & (backward >= mostB));
+                const bool doneR = (more & (forward <= leastF)) | (!more & (forward >= mostF));
+                const double slopeL = doneL ? 0 : Yl[j] * greater(yL4 * (yL - 5 * scale * (a[j] - backward)), 0.3) * shareL[j];
+                const double slopeR = doneR ? 0 : Yr[j] * greater(yR4 * (yR - 5 * scale * (b[j] - forward)), 0.3) * shareR[j];
+                // One that is there stays as it is while the others go on.
+                const bool there = (std::abs(missing) <= FlowTolerance) | (doneL & doneR);
+                const double change = missing / (slopeL + slopeR);
+                drop[j] += there ? 0.0 : change;
+                any |= static_cast<long long>(!there);
             }
+            if (any == 0) break;
+        }
+    }
+};
+
+void WaveguidePipe::scatter(const float *arriving, float *leaving) {
+    const int n = pieceCount();
+    for (int from = 0; from + 1 < n; from += Junctions::Most) scatter(arriving, leaving, from, std::min(from + Junctions::Most, n - 1));
+}
+
+void WaveguidePipe::scatter(const float *arriving, float *leaving, int from, int to) {
+    const int n = pieceCount();
+    const double dt = m_dt, pa = m_ambientPressure;
+    Junctions plain, packed;
+    for (int i = from; i < to; ++i) {
+        const SectionState &l = m_sections[i], &r = m_sections[i + 1];
+        double Yl = l.airAdmittance, Yr = r.airAdmittance;
+        // Where air is drawn in, the two sides differ in what is in them: the gas has one speed there, not one flow of
+        // mass. Counted as if both were as dense as their mean.
+        if (i + 1 >= n - m_airPieces && (l.hasAir() || r.hasAir())) {
+            const double coolMean = 2 / (1 / l.stepCool + 1 / r.stepCool);
+            Yl *= l.stepCool / coolMean, Yr *= r.stepCool / coolMean;
+        }
+        ((l.liner >= 0) ? packed : plain).add(i, arriving[l.forward], arriving[r.backward], Yl, Yr, l, r);
+    }
+
+    // Through the end of the one and the start of the other, towards the pipe's end: the same but for
+    // what went into the packing.
+    double outs[Junctions::Most], ins[Junctions::Most];
+    plain.solvePlain(pa);
+    for (int j = 0; j < plain.count; ++j) outs[plain.at[j] - from] = ins[plain.at[j] - from] = plain.flowL[j];
+    if (packed.count > 0) {
+        packed.meet(pa);
+        for (int j = 0; j < packed.count; ++j) {
+            LinerState &liner = m_liners[m_sections[packed.at[j]].liner];
+            packed.into[j] = liner.length * linerFlow(liner, pressureOf(packed.p0[j], pa), dt);
+            packed.carried[j] = liner.carried;
+        }
+        packed.solvePacked(pa);
+        for (int j = 0; j < packed.count; ++j) {
+            LinerState &liner = m_liners[m_sections[packed.at[j]].liner];
+            const double flowL = packed.flowL[j], flowR = packed.flowR[j];
             // The packing gets what the waves gave it, and no more: the flow into it as linerFlow left it, and the half
             // of it that is in its first layer already. Counted in full where the waves had reached the speed of sound,
             // it filled with gas that never came, until the pieces around it held less than none and blew up.
-            const double tooMuch = (into - (flowL - flowR)) / liner.length;
+            const double tooMuch = (packed.into[j] - (flowL - flowR)) / liner.length;
             liner.flows[0] -= tooMuch;
             liner.layers[0] -= 0.5 * dt * tooMuch;
-            into = flowL - flowR;
-            leaving[r.forward] = static_cast<float>(forward);
-            leaving[l.backward] = static_cast<float>(backward);
-            // Through the end of the one and the start of the other, towards the pipe's end: the same but for
-            // what went into the packing.
-            const double through = 0.5 * (flowL + flowR);
-            out = through + 0.5 * into;
-            in = through - 0.5 * into;
+            const double into = flowL - flowR, through = 0.5 * (flowL + flowR);
+            outs[packed.at[j] - from] = through + 0.5 * into;
+            ins[packed.at[j] - from] = through - 0.5 * into;
         }
-        else {
-            // The mass flow q through it makes the faces' pressures 2 a - q / Yl and 2 b + q / Yr, which differ
-            // by the loss k q |q| + r q: q is the root of k q^2 + (1 / Yl + 1 / Yr + r) q - 2 (a - b) = 0 of its
-            // sign.
-            // Without a loss that is p = 2 (Yl a + Yr b) / (Yl + Yr) on both sides.
-            // The loss is a pressure, over dp/dx = y^6 in x.
-            // A honeycomb's goes with the gas's speed, so with q over the density it has now. Over the mean density, a pulse
-            // was held back too much, and an M42's exhaust was 1 to 5 dB too dull from 500 Hz on.
-            const double thin = 0.5 * (l.ratio + r.ratio) / y, thin2 = thin * thin;
-            const double y6 = y5 * y, resistance = l.resistance * std::clamp(thin2 * thin2 * thin, 0.25, 4.0) / y6;
-            const double d = 2.0 * (static_cast<double>(a) - b);
-            double k = ((d >= 0) ? l.lossForward : l.lossBackward) / y6;
-            double Gl = y5 * Yl, Gr = y5 * Yr;
-            const auto flow = [&]() {
-                const double sum = 1 / Gl + 1 / Gr + resistance;
-                return 2 * d / (sum + std::sqrt(std::max(sum * sum + 4 * k * std::abs(d), 0.0)));
-            };
-            double q = flow();
-            // Each side counts it as dense as at its own face, before the loss or after it, as its section does
-            // at the other end. At the density of p0 on both sides, a steady flow left each section at another
-            // density than it came in with: its waves lost gas at every junction, the lead made up for it without
-            // end, and at Mach 0.4 a section counted four times the gas its waves held.
-            const double perPascal = 5 / (WaveExponent * m_ambientPressure * y);
-            const double denseL = std::max(1 + perPascal * (2.0 * a - q / Gl - p0), 0.1);
-            const double denseR = std::max(1 + perPascal * (2.0 * b + q / Gr - p0), 0.1);
-            Gl *= denseL, Gr *= denseR;
-            // Thinner behind the step, the gas has to go faster still.
-            k += ((d >= 0) ? l.speedForward * (denseL / denseR - 1) : l.speedBackward * (denseR / denseL - 1)) / y6;
-            q = flow();
-            // Through neither side faster than its sound: the rest is thrown back at the side it comes from. And the
-            // waves that leave carry just that flow, as dense as each side's face then is: what was wrong with it, the
-            // one section gained and the other lost.
-            const double pa = m_ambientPressure;
-            if (q > 0) q = std::min({ q, flowOf(Yl, a, slowestBack(a, pa), pa), -flowOf(Yr, b, fastestOn(b, pa), pa) });
-            else q = std::max({ q, flowOf(Yl, a, fastestOn(a, pa), pa), -flowOf(Yr, b, slowestBack(b, pa), pa) });
-            const double back = leavingWave(Yl, a, q, a - q / Gl, pa), on = leavingWave(Yr, b, -q, b + q / Gr, pa);
-            leaving[l.backward] = static_cast<float>(back);
-            leaving[r.forward] = static_cast<float>(on);
-            out = in = q;
+    }
+    for (const Junctions *some : { &plain, &packed }) {
+        for (int j = 0; j < some->count; ++j) {
+            leaving[m_sections[some->at[j]].backward] = static_cast<float>(some->back[j]);
+            leaving[m_sections[some->at[j] + 1].forward] = static_cast<float>(some->on[j]);
         }
-        if (hasAir) {
+    }
+
+    for (int i = from; i < to; ++i) {
+        SectionState &l = m_sections[i], &r = m_sections[i + 1];
+        const double out = outs[i - from], in = ins[i - from];
+        if (i + 1 >= n - m_airPieces && (l.hasAir() || r.hasAir())) {
             // As much of its own gas on either side.
+            const double coolMean = 2 / (1 / l.stepCool + 1 / r.stepCool);
             const double fromLeft = out * coolMean / l.stepCool, intoRight = in * coolMean / r.stepCool;
             l.gas -= fromLeft * dt;
             r.gas += intoRight * dt;

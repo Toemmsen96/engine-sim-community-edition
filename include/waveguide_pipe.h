@@ -305,6 +305,9 @@ class WaveguidePipe {
         void glideOn(const float *arriving, const float *leaving);
         bool meetEnds(const float *arriving, float *leaving);
         void scatter(const float *arriving, float *leaving);
+        // The same for the junctions after the pieces from the one to before the other.
+        struct Junctions;
+        void scatter(const float *arriving, float *leaving, int from, int to);
         void countEnds(const float *arriving, const float *leaving);
         // The temperatures, the walls and the delays, every few steps.
         void settle(double dt, int steps);
