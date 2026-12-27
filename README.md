@@ -9,6 +9,7 @@ This is [Engine Simulator](https://github.com/ange-yaghi/engine-sim) by [AngeThe
 - The physics is more detailed: heat lost to the cylinder and pipe walls, a flame that burns over a realistic crank angle, gas properties that change with temperature, and slight variation from one combustion to the next.
 - The sound is more detailed: the exhaust and intake are simulated as pipes with a catalyst, resonator, muffler and airbox, nothing is added to the gas's own sound as noise, and mechanical noise comes from the engine's parts themselves: valves on their cams and seats, pistons, injectors, and the teeth of chains and gears, which shake castings of the engine's own size. The intake and mechanical sound can be read separately from the exhaust.
 - Rotary engines have the same simulated pipes, side ports in their housings, two spark plugs for each rotor and seals that leak.
+- Turbochargers are simulated (`engine.add_turbocharger`): a turbine in the exhaust drives a compressor in the intake through a shaft with its own inertia. Boost, lag, the wastegate, the flutter without a blow-off valve and the whistle all follow from that. See [Turbochargers](#turbochargers).
 - Some bugs are fixed (see the commit history).
 
 ## The simulator on Linux
@@ -47,6 +48,28 @@ The keys are those of the original (see "How do I use it?" below). Sound can als
 ```
 
 `--help` lists the options.
+
+## Turbochargers
+
+```
+engine.add_turbocharger(
+    intake: intake,
+    exhaust_system: exhaust0,
+    compressor_diameter: 62.0 * units.mm,
+    boost: 110 * units.kPa,
+    charge_volume: 7.0 * units.L
+)
+```
+
+One call for each turbocharger, in the engine's node after its intakes and exhausts. Several may share an exhaust or an intake. The settings, with what they are if left out, are in `es/actions/actions.mr`. `assets/engines/turbocharged` has nine engines with them.
+
+- The **turbine** lets the exhaust through like a nozzle and takes work out of it. It stands between the collector and the pipes, which quietens the tailpipe by some 6 to 9 dB at full throttle.
+- The **compressor** follows the usual curve of a wheel its size. Below the flow at the top of that curve it is unstable, so when the throttle shuts on it without a blow-off valve (`blow_off_area: 0.0`), its flow turns back and forth some 15 to 20 times a second: that is the flutter. A wheel too large for the engine surges at low revs too, and two on one intake can then trade the flow between them, as real ones can.
+- **Boost** is held by the wastegate. How soon it comes depends on `turbine_area`, the wheels' size and `moment_of_inertia`.
+- The **whistle** is at the turns of the shaft, from blades that are not quite alike (`blade_spread`). It leaves through the intake, the tailpipe and the wall of the hose behind the compressor. With blades all alike there is none.
+- The **blow-off valve** lets the air back in before the compressor or into the open (`blow_off_recirculates`). Its hiss is the noise of a turbulent jet, which a simulation of the gas in one dimension doesn't have, and nothing is added in its place: only the push of the air is heard.
+
+The compressor is after common wheels of 50 to 60 mm, and its curve is the same for all but for the size. Sequential turbochargers and variable vanes are not simulated.
 
 The free, ready-to-run *Engine Simulator - Community Edition* is at [Engine-Simulator/engine-sim-community-edition](https://github.com/Engine-Simulator/engine-sim-community-edition); its documentation and tutorial are in `docs/` and `tutorial/`.
 

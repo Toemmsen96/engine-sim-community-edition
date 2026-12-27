@@ -35,7 +35,7 @@ class Turbocharger {
             // Of the wheels that reach all the way in.
             int compressorBlades = 6, turbineBlades = 11;
             // How much the blades differ from each other, as a share of the flow between them.
-            double bladeSpread = 0.01;
+            double bladeSpread = 0.005;
         };
 
         // The gas around it. The compressor's outlet fills what lies before the throttle, through an intercooler that
