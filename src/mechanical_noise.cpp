@@ -29,10 +29,36 @@ namespace {
     // Between -1 and 1, spread evenly and the same every time: how far a part is off what it was meant to be.
     constexpr double PistonLoss = 0.7, PistonOil = 0.12;
 
+    // Of the force that presses two sliding faces together, how much their roughness shakes it. They stand for all that
+    // slides in the engine, so they are larger than for the rings and cams alone: set so that at idle the sound between
+    // the ticks is as far below them as in a recording of a real engine (11 dB).
+    constexpr double RingRoughness = 0.75, CamRoughness = 0.3;
+    // The rings' own spring (N), and how much of the gas on the piston gets behind them.
+    constexpr double RingTension = 90, RingGas = 0.03;
+
+    double heightAt(int cell, unsigned int face) {
+        unsigned int h = static_cast<unsigned int>(cell) * 0x9E3779B1u + face * 0x85EBCA77u;
+        h = (h ^ (h >> 15)) * 0x2C1B3C6Du;
+        h = (h ^ (h >> 12)) * 0x297A2D39u;
+        return static_cast<double>(h ^ (h >> 15)) / 2147483648.0 - 1;
+    }
+
     double spread(int i) {
         const double x = (i + 1) * 0.6180339887498949;
         return 2 * (x - std::floor(x)) - 1;
     }
+}
+
+double MechanicalNoise::roughness(double at, unsigned int face) {
+    constexpr double Lengths[] = { 6.1e-3, 2.7e-3, 1.2e-3, 0.53e-3, 0.24e-3 }, Heights[] = { 0.62, 0.44, 0.31, 0.22, 0.16 };
+    double height = 0;
+    for (int i = 0; i < 5; ++i) {
+        const double x = at / Lengths[i], cell = std::floor(x), s = x - cell;
+        const int from = static_cast<int>(cell);
+        const double a = heightAt(from, 8 * face + i), b = heightAt(from + 1, 8 * face + i);
+        height += Heights[i] * (a + (b - a) * s * s * (3 - 2 * s));
+    }
+    return height;
 }
 
 void MechanicalNoise::initialize(Engine *engine, double frequency) {
@@ -217,8 +243,12 @@ void MechanicalNoise::initializePistonEngine() {
                 Valve valve;
                 valve.cylinder = i;
                 valve.side = side;
-                valve.point = headWall.addPoint(
-                    along + (j - 0.5 * (m_valvesPerPort - 1)) * 0.4 / row, side == 0 ? 0.33 : 0.66);
+                const double seat = along + (j - 0.5 * (m_valvesPerPort - 1)) * 0.4 / row;
+                valve.point = headWall.addPoint(seat - 0.16 / row, side == 0 ? 0.27 : 0.60);
+                valve.across = headWall.addPoint(seat + 0.16 / row, side == 0 ? 0.39 : 0.72);
+                // Each lift turns a valve on its spring by some degrees.
+                valve.turned = 3 * spread(3 * k);
+                valve.turns = 0.6 * (1 + 0.5 * spread(7 * k + 1));
                 valve.motion.initialize(params);
                 m_valves.push_back(valve);
             }
@@ -338,6 +368,12 @@ void MechanicalNoise::pistonStep(int cylinder, double dt, double force[Fine]) {
     const double damping = 2 * PistonLoss * std::sqrt(Stiffness * state.mass);
     const double room = 0.5 * m_params.pistonClearance * (1 + 0.15 * spread(cylinder));
 
+    // The rings slide over the bore, pressed onto it by themselves, the gas behind them and the skirt.
+    const double pressed = mix.sliding * RingRoughness * (RingTension
+        + RingGas * std::fmax(pressure, 0.0) * bank->boreSurfaceArea() + 0.3 * std::abs(sideways));
+    const double place = piston->m_body.p_x * bank->getDx() + piston->m_body.p_y * bank->getDy() + 10;
+    for (int i = 0; i < Fine; ++i) force[i] += pressed * roughness(place + speed * i * dt / Fine, cylinder);
+
     const double step = dt / SubSteps;
     for (int i = 0; i < SubSteps; ++i) {
         double contact = 0;
@@ -435,18 +471,34 @@ double MechanicalNoise::step(double dt, double fine[Fine]) {
             // Shut, with the cam's round side to it: the same all the way through the step.
             const double turned = camSpeed * dt;
             const double gap = valve.motion.gap() - 1e-6;
+            if (valve.wasShut && !valve.motion.isShut()) valve.turned = std::fmod(valve.turned + valve.turns, 2 * constants::pi);
+            valve.wasShut = valve.motion.isShut();
             if (valve.motion.isShut() && profile.at(angle).lift < gap && profile.at(angle + turned).lift < gap) {
                 valve.motion.step(profile.at(angle), pressure, dt);
                 continue;
             }
             double taken = 0;
-            Forces &forces = pushed(m_pistons[valve.cylinder].head, valve.point);
+            double shaken[Fine] = {};
+            // The valve and its seat are never quite round, so it lands on one side first, and softer or harder.
+            const double leans = 0.5 + 0.4 * std::sin(valve.turned);
+            const double hard = 1 + 0.25 * std::sin(2 * valve.turned + 1) + 0.12 * std::sin(3 * valve.turned);
+            // The follower slides over a cam some 17 mm round its middle.
+            constexpr double CamRadius = 0.017;
+            const unsigned int face = 1000 + static_cast<unsigned int>(&valve - m_valves.data());
             for (int i = 0; i < SubSteps; ++i) {
                 CamProfile::Motion motion = profile.at(angle + camSpeed * i * step);
                 motion.speed *= camSpeed;
-                forces.at[i / Each] += ToHead * mix.valves * valve.motion.step(motion, pressure, step) / Each;
+                shaken[i / Each] += ToHead * mix.valves * hard * valve.motion.step(motion, pressure, step) / Each;
+                if (i % Each == 0 && mix.sliding > 0) {
+                    shaken[i / Each] += ToHead * mix.sliding * CamRoughness * valve.motion.camForce()
+                        * roughness(1 + CamRadius * (angle + camSpeed * i * step), face);
+                }
                 taken += valve.motion.camForce() * motion.speed;
             }
+            Forces &one = pushed(m_pistons[valve.cylinder].head, valve.point);
+            for (int i = 0; i < Fine; ++i) one.at[i] = shaken[i] * leans;
+            Forces &other = pushed(m_pistons[valve.cylinder].head, valve.across);
+            for (int i = 0; i < Fine; ++i) other.at[i] = shaken[i] * (1 - leans);
             if (speed > 1) camTorque += taken / SubSteps / speed;
         }
     }

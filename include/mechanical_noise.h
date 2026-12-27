@@ -16,9 +16,10 @@ class Camshaft;
 
 // The forces that shake an engine from inside and make its mechanical noise, each worked out from the parts that make
 // it: the gas knocking the block, the pistons thrown across their bores, the valves ticking on their cams and seats,
-// the gears and chains that drive them, and the air that the alternator's fan stirs. Nothing is recorded, and nothing
-// random is added: the parts move with the simulated engine, and what differs from one to the next (clearances, the
-// cut of the teeth) stays the same in every turn, as in the metal.
+// the gears and chains that drive them, the rough faces of the piston rings and cams that slide, and the air that the
+// alternator's fan stirs. Nothing is recorded, and nothing random is added: the parts move with the simulated engine, and
+// what differs from one to the next (clearances, the cut of the teeth, each scratch) stays the same in every turn, as in
+// the metal. Only the valves turn a little each time they open, as they do on their springs, and so land differently.
 //
 // The forces shake the walls of the block, the oil pan, each head and the timing cover (Casting), each where it acts, and what is
 // heard is the air that those move.
@@ -35,12 +36,16 @@ class MechanicalNoise {
 
         // What each source counts for, for tests and for measuring one alone.
         struct Mix {
-            double gas = 1, pistons = 1, valves = 1, drives = 1, fan = 1, injectors = 1;
+            double gas = 1, pistons = 1, valves = 1, drives = 1, fan = 1, injectors = 1, sliding = 1;
         };
         Mix mix;
 
         // The walls that are heard, for tests: the block's sides, the oil pan's, each head's and the timing cover's.
         const std::vector<Casting> &castings() const { return m_castings; }
+
+        // A machined face, some -1 to 1 high at a place on it (m): waves of the tool and scratches, the longer the higher. It
+        // is the same each time that something slides over the same place.
+        static double roughness(double at, unsigned int face);
 
         // Of a piston engine, for tests and gauges: valve i of a cylinder's intake (side 0) or exhaust (side 1).
         const ValveMotion &valve(int cylinder, int side, int i) const {
@@ -54,7 +59,9 @@ class MechanicalNoise {
         struct Valve {
             ValveMotion motion;
             int cylinder = 0, side = 0;
-            int point = 0;   // on its head
+            int point = 0, across = 0;   // on its head: one side of the seat and the other
+            double turned = 0, turns = 0;   // how far round it is, and by how much each lift moves it (rad)
+            bool wasShut = true;
         };
         struct Injector {
             InjectorNeedle needle;
