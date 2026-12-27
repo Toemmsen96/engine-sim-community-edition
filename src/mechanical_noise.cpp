@@ -511,6 +511,16 @@ double MechanicalNoise::step(double dt, double fine[Fine]) {
             for (int j = 0; j < 3; ++j) gas += chamber->m_chambers[j].pressure() * rotor->getFlankArea();
             double force[Fine];
             std::fill(force, force + Fine, mix.gas * gas);
+            // The three apex seals slide round the housing, a third as fast as the shaft turns, pressed onto it as rings are.
+            const double pressed = mix.sliding * RingRoughness * (RingTension / 3
+                + RingGas * std::fmax(gas / rotor->getFlankArea() / 3 - units::pressure(1.0, units::atm), 0.0) * rotor->getFlankArea());
+            const double turn = std::fmod(std::abs(crankshaft->m_body.theta) / 3, 2 * constants::pi);
+            for (int seal = 0; seal < 3; ++seal) {
+                const double from = std::fmod(turn + (seal + 0.5 * i) * 2 * constants::pi / 3, 2 * constants::pi);
+                for (int j = 0; j < Fine; ++j) {
+                    force[j] += pressed * roughness(1 + rotor->getRadius() * (from + speed / 3 * j * dt / Fine), i);
+                }
+            }
             pushBlock(m_pistons[i], force);
         }
     }
