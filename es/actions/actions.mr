@@ -130,6 +130,69 @@ public node add_turbocharger {
     )
 }
 
+private node _add_supercharger => __engine_sim__add_supercharger {
+    input engine [engine];
+    input intake [intake];
+    input displacement [float];
+    input drive_ratio [float];
+    input lobes [int];
+    input opening [float];
+    input leakage_area [float];
+    input friction_torque [float];
+    input hose_diameter [float];
+    input hose_length [float];
+    input charge_volume [float];
+    input intercooler_effectiveness [float];
+    input bypass_area [float];
+    input bypass_pressure [float];
+}
+
+// A Roots supercharger before an intake's throttle, driven by the crank. The intake's tube then ends at it.
+public node add_supercharger {
+    input intake;
+    // The air that it moves in one turn of its rotors, and how many turns they make for one of the crank. The boost
+    // follows from these and from what the engine takes: about displacement * drive_ratio over half the engine's
+    // displacement, times what of a cylinder's volume the engine fills.
+    input displacement: 1.5 * units.L;
+    input drive_ratio: 2.0;
+    // Of each rotor, and the share of a turn that a pocket between them takes to open to the outlet: straight lobes open
+    // at once and whine harshly (0.02), twisted ones slowly (0.1 and more).
+    input lobes: 3;
+    input opening: 0.08;
+    // The gaps past the rotors, and the friction of the bearings, gears and belt at the rotors.
+    input leakage_area: 0.4 * units.cm2;
+    input friction_torque: 0.8 * units.Nm;
+    // Of the rubber in the duct behind it, whose wall lets the whine out, or 0 if it sits right on the manifold.
+    input hose_diameter: 0.0;
+    input hose_length: 4.0 * units.cm;
+    // From the supercharger to the throttle, with the intercooler if there is one, and the share of the heat it takes.
+    input charge_volume: 3.0 * units.L;
+    input intercooler_effectiveness: 0.0;
+    // A valve that lets the air back to the inlet while the plenum's pressure is so much lower than the charge's. One
+    // too small for the supercharger keeps it whining with the throttle shut.
+    input bypass_area: 12.0 * units.cm2;
+    input bypass_pressure: 0.2 * 100.0 * units.kPa;
+    input this;
+    alias output __out: this;
+
+    _add_supercharger(
+        engine: this,
+        intake: intake,
+        displacement: displacement,
+        drive_ratio: drive_ratio,
+        lobes: lobes,
+        opening: opening,
+        leakage_area: leakage_area,
+        friction_torque: friction_torque,
+        hose_diameter: hose_diameter,
+        hose_length: hose_length,
+        charge_volume: charge_volume,
+        intercooler_effectiveness: intercooler_effectiveness,
+        bypass_area: bypass_area,
+        bypass_pressure: bypass_pressure
+    )
+}
+
 private node _add_cylinder_bank => __engine_sim__add_cylinder_bank {
     input engine [engine];
     input cylinder_bank [cylinder_bank];

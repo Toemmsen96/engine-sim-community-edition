@@ -10,6 +10,7 @@ This is [Engine Simulator](https://github.com/ange-yaghi/engine-sim) by [AngeThe
 - The sound is more detailed: the exhaust and intake are simulated as pipes with a catalyst, resonator, muffler and airbox, nothing is added to the gas's own sound as noise, and mechanical noise comes from the engine's parts themselves: valves on their cams and seats, pistons, injectors, and the teeth of chains and gears, which shake castings of the engine's own size. The intake and mechanical sound can be read separately from the exhaust.
 - Rotary engines have the same simulated pipes, side ports in their housings, two spark plugs for each rotor and seals that leak.
 - Turbochargers are simulated (`engine.add_turbocharger`): a turbine in the exhaust drives a compressor in the intake through a shaft with its own inertia. Boost, lag, the wastegate, the flutter without a blow-off valve and the whistle all follow from that. See [Turbochargers](#turbochargers).
+- Roots superchargers are simulated (`engine.add_supercharger`): the crank turns them, and their whine comes from the pockets between their lobes. See [Superchargers](#superchargers).
 - Some bugs are fixed (see the commit history).
 
 ## The simulator on Linux
@@ -70,6 +71,27 @@ One call for each turbocharger, in the engine's node after its intakes and exhau
 - The **blow-off valve** lets the air back in before the compressor or into the open (`blow_off_recirculates`). Its hiss is the noise of a turbulent jet, which a simulation of the gas in one dimension doesn't have, and nothing is added in its place: only the push of the air is heard.
 
 The compressor is after common wheels of 50 to 60 mm, and its curve is the same for all but for the size. Sequential turbochargers and variable vanes are not simulated.
+
+## Superchargers
+
+```
+engine.add_supercharger(
+    intake: intake,
+    displacement: 0.75 * units.L,
+    drive_ratio: 1.9,
+    hose_diameter: 60.0 * units.mm,
+    intercooler_effectiveness: 0.6
+)
+```
+
+A Roots supercharger, driven by the crank. Two engines in `assets/engines/supercharged` have one.
+
+- Its rotors carry the air round in **pockets** between their lobes and the housing. `lobes` is how many each rotor has, and there are twice as many pockets in a turn. Boost follows from `displacement`, `drive_ratio` and what the engine takes.
+- The **whine** comes from the pockets. Each is still at the pressure of the inlet when it opens to the outlet, and the charge rushes back into it. It gets louder with the boost, and harsher the faster the pockets open (`opening`). It leaves through the intake and, with a `hose_diameter`, through the rubber behind the supercharger.
+- The **work** that the pockets take, and their friction, hold the crank back.
+- The **bypass** lets the air back to the inlet while the throttle is shut, which ends the whine. One that is too small for the supercharger (`bypass_area`) keeps it going.
+
+The throttle always stands after the supercharger. Screw and centrifugal superchargers are not simulated.
 
 The free, ready-to-run *Engine Simulator - Community Edition* is at [Engine-Simulator/engine-sim-community-edition](https://github.com/Engine-Simulator/engine-sim-community-edition); its documentation and tutorial are in `docs/` and `tutorial/`.
 

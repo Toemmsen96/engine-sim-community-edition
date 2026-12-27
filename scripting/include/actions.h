@@ -147,6 +147,38 @@ namespace es_script {
         EngineNode::TurbochargerFitting m_fitting;
     };
 
+    class AddSuperchargerNode : public Node {
+    protected:
+        virtual void registerInputs() {
+            addInput("engine", &m_engine, InputTarget::Type::Object);
+            addInput("intake", &m_fitting.intake, InputTarget::Type::Object);
+            Supercharger::Parameters &supercharger = m_fitting.supercharger;
+            addInput("displacement", &supercharger.displacement);
+            addInput("drive_ratio", &supercharger.driveRatio);
+            addInput("lobes", &supercharger.lobes);
+            addInput("opening", &supercharger.opening);
+            addInput("leakage_area", &supercharger.leakage);
+            addInput("friction_torque", &supercharger.friction);
+            addInput("hose_diameter", &supercharger.hoseDiameter);
+            addInput("hose_length", &supercharger.hoseLength);
+            Intake::Charge &charge = m_fitting.charge;
+            addInput("charge_volume", &charge.volume);
+            addInput("intercooler_effectiveness", &charge.intercooler);
+            addInput("bypass_area", &charge.blowOffArea);
+            addInput("bypass_pressure", &charge.blowOffPressure);
+
+            Node::registerInputs();
+        }
+
+        virtual void _evaluate() {
+            readAllInputs();
+            m_engine->addSupercharger(m_fitting);
+        }
+
+        EngineNode *m_engine = nullptr;
+        EngineNode::SuperchargerFitting m_fitting;
+    };
+
     class AddCylinderBankNode : public Node {
     public:
         AddCylinderBankNode() { /* void */ }

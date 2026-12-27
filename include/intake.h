@@ -80,6 +80,8 @@ class Intake : public Part {
         // Puts compressors before the throttle: the ducts then end at m_inlet, and the throttle takes its air from
         // m_charge. The engine's turbochargers move it from the one to the other.
         void setCharge(const Charge &charge);
+        // The space before the compressor (m^3), small so that sound gets past it into the tube.
+        void setInletVolume(double volume) { m_inletVolume = volume; }
         bool isCharged() const { return m_isCharged; }
         const Charge &getCharge() const { return m_chargeParameters; }
         // What the air takes along where it is pushed into m_charge.
@@ -132,6 +134,7 @@ class Intake : public Part {
 
         bool m_isCharged = false;
         Charge m_chargeParameters;
+        double m_inletVolume = 1.5e-4;
         double m_blowOff = 0;      // how far the valve is open
 
         double m_crossSectionArea;

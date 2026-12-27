@@ -28,6 +28,12 @@ namespace es_script {
             IntakeNode *intake = nullptr;
             ExhaustSystemNode *exhaust = nullptr;
         };
+        struct SuperchargerFitting {
+            Supercharger::Parameters supercharger;
+            Intake::Charge charge;
+            IntakeNode *intake = nullptr;
+        };
+        void addSupercharger(const SuperchargerFitting &fitting) { m_superchargers.push_back(fitting); }
         void addTurbocharger(const TurbochargerFitting &fitting) { m_turbochargers.push_back(fitting); }
 
         virtual Engine *buildEngine() {
@@ -140,7 +146,7 @@ namespace es_script {
                 engine->getChamber(i)->initialize(ccParams);
             }
 
-            fitTurbochargers(engine, context);
+            fitCompressors(engine, context);
             return engine;
         }
 
@@ -164,7 +170,13 @@ namespace es_script {
 
     protected:
         // One on an intake or exhaust that no cylinder has is left out: there is no gas for it.
-        void fitTurbochargers(Engine *engine, const EngineContext &context) const {
+        void fitCompressors(Engine *engine, const EngineContext &context) const {
+            for (const SuperchargerFitting &fitting : m_superchargers) {
+                const Intake *intake = context.getIntake(fitting.intake);
+                for (int i = 0; i < engine->getIntakeCount(); ++i) {
+                    if (engine->getIntake(i) == intake) engine->addSupercharger(fitting.supercharger, fitting.charge, i);
+                }
+            }
             for (const TurbochargerFitting &fitting : m_turbochargers) {
                 const Intake *intake = context.getIntake(fitting.intake);
                 const ExhaustSystem *exhaust = context.getExhaust(fitting.exhaust);
@@ -178,6 +190,7 @@ namespace es_script {
             }
         }
 
+        std::vector<SuperchargerFitting> m_superchargers;
         std::vector<TurbochargerFitting> m_turbochargers;
         virtual void registerInputs() {
             addInput("name", &m_parameters.name);

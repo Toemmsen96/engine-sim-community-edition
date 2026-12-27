@@ -13,9 +13,6 @@ namespace {
     constexpr double TopHead = 0.52, ShutHead = 0.36;
     constexpr double TurbineEfficiency = 0.72, BestSpeedRatio = 0.65;
     constexpr double Slowest = 50.0;
-    // The hose behind the compressor: 5 mm of silicone rubber, how much of its length swings together, and how much
-    // of its swing it loses.
-    constexpr double HoseMass = 6.0, HoseLength = 0.25, HoseSound = 65.0, HoseLoss = 0.15;
 
     double cubic(double x) { return x * x * x; }
 
@@ -58,8 +55,7 @@ void Turbocharger::initialize(const Parameters &params) {
     m_angle = 0;
     m_airFlow = 0;
     m_wastegate = 0;
-    m_hoseOut = m_hoseSpeed = m_hoseMean = 0;
-    takeSound();
+    m_hose.initialize(D);
 }
 
 // Both after the maps of common wheels of 50 to 60 mm.
@@ -162,7 +158,7 @@ double Turbocharger::compressorStep(const Gas &gas, double dt) {
     const double ripple = m_airFlow * wheelRipple(m_compressorHarmonics, dt);
     // The swell of the flow is a wave in the hose, on top of the pressure that the whole charge has.
     const double sound = std::sqrt(1.4 * constants::R * gas.charge->temperature() / AirMass);
-    hoseStep(gas.charge->pressure() + sound * ripple / face, dt);
+    m_hose.step(gas.charge->pressure() + sound * ripple / face, dt);
     const double moles = (m_airFlow + ripple) * dt / AirMass;
     // What the wheel does to the air: less with blades that lean back the more flows.
     const double work = std::fmax(0.72 - 0.75 * std::abs(coefficient), 0.2) * tip * tip;
@@ -182,27 +178,6 @@ double Turbocharger::compressorStep(const Gas &gas, double dt) {
         gas.inlet->gainN(back, enthalpy);
     }
     return std::abs(m_airFlow) * work / m_speed;
-}
-
-// The wall gives way like a ring of rubber: stiff below the frequency at which it breathes, and only heavy above.
-void Turbocharger::hoseStep(double pressure, double dt) {
-    if (m_hoseMean <= 0) m_hoseMean = pressure;
-    m_hoseMean += (pressure - m_hoseMean) * std::fmin(dt / 0.02, 1.0);
-    const double radius = m_params.compressorDiameter / 2;
-    const double breathing = HoseSound / radius;
-    const double push = (pressure - m_hoseMean) / HoseMass
-        - 2 * HoseLoss * breathing * m_hoseSpeed - breathing * breathing * m_hoseOut;
-    m_hoseSpeed += push * dt;
-    m_hoseOut += m_hoseSpeed * dt;
-    m_sound += 1.2 * 2 * constants::pi * radius * HoseLength * push / (4 * constants::pi);
-    ++m_soundSteps;
-}
-
-double Turbocharger::takeSound() {
-    const double sound = m_soundSteps > 0 ? m_sound / m_soundSteps : 0;
-    m_sound = 0;
-    m_soundSteps = 0;
-    return sound;
 }
 
 void Turbocharger::step(const Gas &gas, double dt) {

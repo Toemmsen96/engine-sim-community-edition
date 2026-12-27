@@ -148,6 +148,7 @@ if (GTest_FOUND)
         test/constraint_solver_tests.cpp
         test/script_tests.cpp
         test/mechanical_noise_tests.cpp
+        test/supercharger_tests.cpp
         test/turbocharger_tests.cpp
         test/wankel_tests.cpp)
     target_link_libraries(engine-sim-test GTest::gtest_main engine-sim)

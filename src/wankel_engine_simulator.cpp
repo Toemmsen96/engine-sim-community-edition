@@ -232,10 +232,15 @@ void WankelEngineSimulator::endFluidStep(int) {
         m_intakeStepFlow[j] += intake->m_flow;
     }
     for (int j = 0; j < m_engine->getRotorCount(); ++j) m_engine->getRotorChamber(j)->endFlow(fluidTimestep);
-    m_engine->stepTurbochargers(fluidTimestep);
+    m_engine->stepCompressors(fluidTimestep);
 }
 
 void WankelEngineSimulator::endStep_() {
+    // A supercharger holds the crank back as friction does.
+    const double held = m_engine->getOutputCrankshaft()->getFrictionTorque()
+        + std::fmax(m_engine->takeSuperchargerTorque(), 0.0);
+    m_crankshaftFrictionConstraints[0].m_minTorque = -held;
+    m_crankshaftFrictionConstraints[0].m_maxTorque = held;
     m_engine->getIgnitionModule()->resetIgnitionEvents();
 }
 
@@ -419,7 +424,7 @@ void WankelEngineSimulator::writeToSynthesizer() {
     }
 
     m_exhaustFlowStagingBuffer[exhaustSystemCount + intakeCount] =
-        mechanicalSound(attenuation_3) + attenuation_3 * m_engine->takeTurbochargerSound();
+        mechanicalSound(attenuation_3) + attenuation_3 * m_engine->takeCompressorSound();
 
     synthesizer().writeInput(m_exhaustFlowStagingBuffer);
 }

@@ -11,6 +11,7 @@
 #include "exhaust_system.h"
 #include "ignition_module.h"
 #include "intake.h"
+#include "supercharger.h"
 #include "turbocharger.h"
 #include "combustion_chamber.h"
 #include "units.h"
@@ -152,10 +153,14 @@ class Engine : public Part {
         int getTurbochargerCount() const { return static_cast<int>(m_turbochargers.size()); }
         Turbocharger &getTurbocharger(int i) { return m_turbochargers[i].turbocharger; }
         const Intake &getTurbochargerIntake(int i) const { return m_intakes[m_turbochargers[i].intake]; }
-        // Moves the gas through all of them.
-        void stepTurbochargers(double dt);
-        // What their hoses radiate, since the last call (Pa at 1 m).
-        double takeTurbochargerSound();
+        // A supercharger before the throttle of an intake, driven by the crank.
+        void addSupercharger(const Supercharger::Parameters &params, const Intake::Charge &charge, int intake);
+        // Moves the gas through all of both kinds.
+        void stepCompressors(double dt);
+        // What their hoses radiate, and what the superchargers take from the crank (N m), both on average since the
+        // last call.
+        double takeCompressorSound();
+        double takeSuperchargerTorque();
 
         // In place of the script's simulation_frequency, and the gas's steps within each step (0: the
         // simulator's own). Only before createSimulator(): the pipes step at their product.
@@ -207,6 +212,13 @@ class Engine : public Part {
             int intake = 0, exhaust = 0;
         };
         std::vector<FittedTurbocharger> m_turbochargers;
+        struct FittedSupercharger {
+            Supercharger supercharger;
+            int intake = 0;
+        };
+        std::vector<FittedSupercharger> m_superchargers;
+        double m_superchargerTorque = 0;
+        int m_superchargerSteps = 0;
 
         ExhaustSystem *m_exhaustSystems;
         int m_exhaustSystemCount;

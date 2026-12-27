@@ -132,8 +132,7 @@ void Intake::setCharge(const Charge &charge) {
 void Intake::resetCharge() {
     if (!m_isCharged) return;
     const double pressure = units::pressure(1.0, units::atm), temperature = units::celcius(25.0);
-    // The eye of the compressor and the scroll before it: small, so that sound gets past into the tube.
-    m_inlet.initialize(pressure, units::volume(0.15, units::L), temperature);
+    m_inlet.initialize(pressure, m_inletVolume, temperature);
     m_charge.initialize(pressure, m_chargeParameters.volume, temperature, mainMix());
     for (GasSystem *gas : { &m_inlet, &m_charge }) gas->setGeometry(0.1, 0.1, 1.0, 0.0);
     m_blowOff = 0;

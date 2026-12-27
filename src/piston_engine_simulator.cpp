@@ -377,10 +377,15 @@ void PistonEngineSimulator::endFluidStep(int) {
     for (int j = 0; j < m_engine->getCylinderCount(); ++j) {
         m_engine->getChamber(j)->endFlow(fluidTimestep);
     }
-    m_engine->stepTurbochargers(fluidTimestep);
+    m_engine->stepCompressors(fluidTimestep);
 }
 
 void PistonEngineSimulator::endStep_() {
+    // A supercharger holds the crank back as friction does.
+    const double held = m_engine->getOutputCrankshaft()->getFrictionTorque()
+        + std::fmax(m_engine->takeSuperchargerTorque(), 0.0);
+    m_crankshaftFrictionConstraints[0].m_minTorque = -held;
+    m_crankshaftFrictionConstraints[0].m_maxTorque = held;
     m_engine->getIgnitionModule()->resetIgnitionEvents();
 }
 
@@ -631,7 +636,7 @@ void PistonEngineSimulator::writeToSynthesizer() {
     }
 
     m_exhaustFlowStagingBuffer[exhaustSystemCount + intakeCount] =
-        mechanicalSound(attenuation_3) + attenuation_3 * m_engine->takeTurbochargerSound();
+        mechanicalSound(attenuation_3) + attenuation_3 * m_engine->takeCompressorSound();
     playRecordedTicks(attenuation_3);
 
     synthesizer().writeInput(m_exhaustFlowStagingBuffer);

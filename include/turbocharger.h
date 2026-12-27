@@ -2,6 +2,7 @@
 #define ATG_ENGINE_SIM_TURBOCHARGER_H
 
 #include "gas_system.h"
+#include "hose.h"
 
 #include <vector>
 
@@ -57,7 +58,7 @@ class Turbocharger {
         double airFlow() const { return m_airFlow; }
         double wastegate() const { return m_wastegate; }
         // What the hose from the compressor radiates, on average since the last call (Pa at 1 m).
-        double takeSound();
+        double takeSound() { return m_hose.takeSound(); }
 
         // The isentropic head over the square of the blades' speed (m/s), by the flow coefficient: the flow over what the
         // blades would sweep of the wheel's face in outside air. The top of the curve, below which the flow is unstable,
@@ -71,7 +72,6 @@ class Turbocharger {
 
     private:
         double wheelRipple(const std::vector<double> &harmonics, double dt) const;
-        void hoseStep(double pressure, double dt);
         double turbineStep(const Gas &gas, double dt);
         double compressorStep(const Gas &gas, double dt);
 
@@ -82,10 +82,7 @@ class Turbocharger {
         double m_wastegate = 0;
         double m_haste = 1;
 
-        // The hose's wall: how far it stands out (m) and how fast it moves, and the pressure in it on average (Pa).
-        double m_hoseOut = 0, m_hoseSpeed = 0, m_hoseMean = 0;
-        double m_sound = 0;
-        int m_soundSteps = 0;
+        Hose m_hose;
 };
 
 #endif /* ATG_ENGINE_SIM_TURBOCHARGER_H */

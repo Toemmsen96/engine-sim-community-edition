@@ -453,7 +453,27 @@ void Engine::addTurbocharger(
     m_exhaustSystems[exhaust].setTurbine();
 }
 
-void Engine::stepTurbochargers(double dt) {
+void Engine::addSupercharger(const Supercharger::Parameters &params, const Intake::Charge &charge, int intake) {
+    FittedSupercharger &fitted = m_superchargers.emplace_back();
+    fitted.supercharger.initialize(params);
+    fitted.intake = intake;
+    // The hood over the rotors.
+    m_intakes[intake].setInletVolume(0.7 * params.displacement);
+    m_intakes[intake].setCharge(charge);
+}
+
+void Engine::stepCompressors(double dt) {
+    for (FittedSupercharger &fitted : m_superchargers) {
+        Intake &intake = m_intakes[fitted.intake];
+        Supercharger::Gas gas;
+        gas.inlet = &intake.m_inlet;
+        gas.charge = &intake.m_charge;
+        gas.mix = intake.mainMix();
+        gas.intercooler = intake.getCharge().intercooler;
+        m_superchargerTorque += fitted.supercharger.step(gas, getOutputCrankshaft()->m_body.v_theta, dt);
+    }
+    ++m_superchargerSteps;
+
     for (FittedTurbocharger &fitted : m_turbochargers) {
         Intake &intake = m_intakes[fitted.intake];
         ExhaustSystem &exhaust = m_exhaustSystems[fitted.exhaust];
@@ -468,8 +488,16 @@ void Engine::stepTurbochargers(double dt) {
     }
 }
 
-double Engine::takeTurbochargerSound() {
+double Engine::takeCompressorSound() {
     double sound = 0;
+    for (FittedSupercharger &fitted : m_superchargers) sound += fitted.supercharger.takeSound();
     for (FittedTurbocharger &fitted : m_turbochargers) sound += fitted.turbocharger.takeSound();
     return sound;
+}
+
+double Engine::takeSuperchargerTorque() {
+    const double torque = m_superchargerSteps > 0 ? m_superchargerTorque / m_superchargerSteps : 0;
+    m_superchargerTorque = 0;
+    m_superchargerSteps = 0;
+    return torque;
 }
