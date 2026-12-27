@@ -3,6 +3,7 @@
 #include "../include/engine_document.h"
 #include "../include/wave_file.h"
 
+#include "constants.h"
 #include "exhaust_system.h"
 #include "impulse_response.h"
 #include "scripting/include/compiler.h"
@@ -95,6 +96,10 @@ namespace {
         transmission->initialize(params);
         return transmission;
     }
+
+    // Of the idle control: over how long it takes the speed (s), how far it looks ahead (s), and how much of the air for
+    // idling it adds, at once and in each second, for a speed that is a whole idle too low. Tried on the engines of touge2k.
+    constexpr double Smooth = 0.03, Ahead = 1.0, Quickly = 1.5, Slowly = 0.4;
 }
 
 double IdleControl::update(Engine *engine, double throttle, double dt) {
@@ -102,17 +107,23 @@ double IdleControl::update(Engine *engine, double throttle, double dt) {
     const double idle = 0.1 * engine->getRedline();
     const double speed = engine->getSpeed();
     if (!engine->getIgnitionModule()->m_enabled || speed < 0.25 * idle || !std::isfinite(speed)) {
-        m_sum = 0;
-        m_lastSpeed = speed;
+        m_air = 1;
+        m_speed = speed;
         return throttle;
     }
 
-    // By where its speed is heading, as a light engine drops from idle to a stall in a few tenths of a second.
-    const double ahead = speed + 0.15 * (speed - m_lastSpeed) / dt;
-    m_lastSpeed = speed;
-    const double error = std::min(1.0, 1 - ahead / idle);
-    m_sum = std::clamp(m_sum + 0.3 * error * dt, 0.0, 0.2);
-    return std::max(throttle, std::clamp(m_sum + 0.3 * error, 0.0, 0.4));
+    // By where its speed is heading, without the ups and downs of each cycle: the air takes some tenths of a second
+    // through the plenum and the cylinders.
+    const double change = (speed - m_speed) / Smooth;
+    m_speed += change * std::min(dt, Smooth);
+    const double error = std::min(1.0, 1 - (m_speed + Ahead * change) / idle);
+    m_air = std::clamp(m_air + Slowly * error * dt, 0.0, 3.0);
+
+    // In parts of the air that fills a third of the cylinders at that speed, about what an engine needs to idle. The
+    // throttle of a powerful engine lets that through when it has hardly moved, and any more sent its speed up and down.
+    const double third = units::pressure(1.0, units::atm) / (constants::R * units::celcius(25.0))
+        * engine->getDisplacement() / 3 * idle / (4 * constants::pi);
+    return std::max(throttle, engine->speedControlForAir(third * std::clamp(m_air + Quickly * error, 0.0, 6.0)));
 }
 
 void StarterControl::update(Simulator *simulator, double dt) {

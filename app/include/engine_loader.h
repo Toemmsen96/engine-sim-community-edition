@@ -30,8 +30,9 @@ class IdleControl {
         double update(Engine *engine, double throttle, double dt);
 
     private:
-        double m_sum = 0;
-        double m_lastSpeed = 0;
+        // The air it lets in, in parts of what an engine needs to idle, and the speed without its ups and downs.
+        double m_air = 1;
+        double m_speed = 0;
 };
 
 // Keeps the starter on until the engine has run by itself for a moment: a first cough isn't enough.
