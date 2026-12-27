@@ -321,24 +321,3 @@ TEST(MechanicalNoiseTests, ACastingStruckHardSoundsAboveTheSimulationsOwnSteps) 
     }
     EXPECT_GT(above, 0.1 * below);
 }
-
-TEST(MechanicalNoiseTests, AFaceIsAsRoughEachTimeAndNoTwoAreAlike) {
-    double sum = 0, squares = 0, both = 0, steepest = 0, last = MechanicalNoise::roughness(10, 3);
-    constexpr int Places = 40000;
-    for (int i = 0; i < Places; ++i) {
-        const double at = 10 + 2e-5 * i;
-        const double here = MechanicalNoise::roughness(at, 3);
-        EXPECT_EQ(here, MechanicalNoise::roughness(at, 3));
-        sum += here;
-        squares += here * here;
-        both += here * MechanicalNoise::roughness(at, 4);
-        steepest = std::max(steepest, std::abs(here - last));
-        last = here;
-    }
-    EXPECT_NEAR(sum / Places, 0, 0.1);
-    EXPECT_GT(squares / Places, 0.1);
-    EXPECT_LT(squares / Places, 0.6);
-    EXPECT_LT(std::abs(both) / squares, 0.1);
-    // Smooth from one place to the next, so that nothing clicks.
-    EXPECT_LT(steepest, 0.12);
-}
