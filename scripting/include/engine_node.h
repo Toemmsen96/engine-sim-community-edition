@@ -184,6 +184,7 @@ namespace es_script {
 
         // What only an engine with cylinders has.
         virtual void registerParts() {
+            addInput("timing_chain_rollers", &m_parameters.mechanics.timingChainRollers);
             addInput("timing_gear_teeth", &m_parameters.mechanics.timingGearTeeth);
             addInput("valve_lash", &m_parameters.mechanics.valveLash);
             addInput("valves_per_port", &m_parameters.mechanics.valvesPerPort);

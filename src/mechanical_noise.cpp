@@ -19,19 +19,12 @@ namespace {
     constexpr double HydraulicRampSlope = 1.0e-5 * 180 / constants::pi;
     constexpr double HydraulicRamp = 1.0e-4;
 
-    constexpr double StiffBelow = 500.0;
-    // Of a cast iron or alloy block some 7 mm thick, a head, and thin covers (Hz).
-    constexpr double Coincidence[MechanicalNoise::Channels] = { 1700.0, 2500.0, 4000.0, 1.0 };
-    // How loud a force shakes the parts, in the synthesizer's samples: with mechanical_volume 1, about what is heard 1 m
-    // from an engine bay.
-    constexpr double SamplePerNewton = 0.022;
-    // How much more the same force shakes the head's thin covers and the timing cover than the heavy block. Set so that
-    // a Honda with solid lifters and open throttle bodies has as much of its sound above 1.5 kHz at idle as a recording
-    // of one has (13 dB below the whole).
-    constexpr double Mobility[] = { 1.0, 8.0, 6.0 };
-    // And of a light injector in the open on its rail, compared to the head.
-    constexpr double InjectorMobility = 4.0;
-    constexpr double SamplePerFanForce = 4.5e-10;
+    // How much of a force between the parts inside reaches the outer wall. Set so that a Honda with solid lifters and open
+    // throttle bodies has as much of its sound above 1.5 kHz at idle as a recording of one has (13 dB below the whole).
+    constexpr double ToBlock = 0.045, ToHead = 0.036, ToCover = 0.012, ToPan = 0.0012;
+    // An injector sits in the open on its rail, and shakes the light intake.
+    constexpr double InjectorShare = 4.0;
+    constexpr double PascalPerFanForce = 4.5e-13;
 
     // Between -1 and 1, spread evenly and the same every time: how far a part is off what it was meant to be.
     double spread(int i) {
@@ -42,12 +35,14 @@ namespace {
 
 void MechanicalNoise::initialize(Engine *engine, double frequency) {
     m_engine = engine;
+    m_dt = 1 / frequency;
     m_params = engine->getMechanics();
     m_valves.clear();
     m_pistons.clear();
     m_injectors.clear();
     m_profiles.clear();
     m_meshes.clear();
+    m_meshPoints.clear();
     m_started = false;
 
     m_rotary = dynamic_cast<WankelEngine *>(engine);
@@ -59,26 +54,90 @@ void MechanicalNoise::initialize(Engine *engine, double frequency) {
     m_blades.assign(Blades, 0.0);
     for (int i = 0; i < Blades; ++i) m_blades[i] = 2 * constants::pi * (i + 0.22 * spread(i)) / Blades;
     m_fanAngle = m_fanLag = m_fanLagSpeed = m_fanField = 0;
-
-    for (int i = 0; i < Channels; ++i) {
-        for (int j = 0; j < 2; ++j) {
-            m_highPassAlpha[i][j] = 1 - std::exp(-2 * constants::pi * (j == 0 ? StiffBelow : Coincidence[i]) / frequency);
-            m_highPass[i][j] = 0;
-        }
-    }
 }
 
-// A wall is heard by how fast it moves, and worse the lower the sound is below the pitch at which waves in the wall run
-// as fast as in the air (coincidence): there the air slips from its crests into its hollows. Below its lowest vibration
-// it only gives way to the force, and moves as fast as that changes.
-double MechanicalNoise::radiated(int channel, double force) {
-    for (int j = 0; j < 2; ++j) {
-        double &low = m_highPass[channel][j];
-        if (!m_started) low = (j == 0) ? force : 0;
-        low += m_highPassAlpha[channel][j] * (force - low);
-        force -= low;
+// The block's two sides, of which one is stiffer than the other, with what is cast and bolted onto each.
+void MechanicalNoise::addBlock(Casting::Parameters side) {
+    m_castings.emplace_back().initialize(side, m_dt);
+    side.bending *= 0.8;
+    m_castings.emplace_back().initialize(side, m_dt);
+}
+
+// Where a cylinder's or rotor's forces meet the block and the oil pan, at a share of their length.
+void MechanicalNoise::addBlockPoints(PistonState &state, double along) {
+    for (int i = 0; i < 2; ++i) state.points[i] = m_castings[i].addPoint(along, i == 0 ? 0.4 : 0.36);
+    state.points[2] = m_castings[2].addPoint(along, 0.35);
+}
+
+void MechanicalNoise::pushBlock(const PistonState &state, double force) {
+    m_castings[0].push(state.points[0], ToBlock * force);
+    m_castings[1].push(state.points[1], -ToBlock * force);
+    m_castings[2].push(state.points[2], ToPan * force);
+}
+
+// The walls that forces shake. Their sizes follow from the bore, the stroke and the cylinders in a row.
+void MechanicalNoise::initializeCastings() {
+    constexpr double Iron = 7200, Aluminium = 2700;
+    m_castings.clear();
+    // The oil pan, thin pressed steel under the whole engine, hangs on the block.
+    Casting::Parameters pan;
+    pan.width = 0.28;
+    pan.bending = 9;
+    pan.massPerArea = 0.0016 * 7800;
+    pan.loss = 0.15;
+    Casting::Parameters block;
+    block.massPerArea = 0.012 * Iron;
+    block.loss = 0.11;
+    if (m_rotary != nullptr) {
+        // Side housings of iron between the rotor housings, bolted together lengthways.
+        const WankelRotor *rotor = m_rotary->getRotor(0);
+        block.length = m_rotary->getRotorCount() * (rotor->getDepth() + 0.05) + 0.05;
+        block.width = 2 * (rotor->getRadius() + rotor->getCrankshaft()->getThrow()) + 0.06;
+        block.bending = 38;
+        addBlock(block);
+        pan.length = block.length;
+        m_castings.emplace_back().initialize(pan, m_dt);
+        return;
     }
-    return SamplePerNewton * Mobility[channel] * force;
+
+    const int banks = m_engine->getCylinderBankCount();
+    int row = 1;
+    double bore = 0.08;
+    for (int i = 0; i < banks; ++i) {
+        const CylinderBank *bank = m_engine->getHead(i)->getCylinderBank();
+        row = std::max(row, bank->getCylinderCount());
+        bore = std::fmax(bore, bank->getBore());
+    }
+    const double halfStroke = m_engine->getCrankshaft(0)->getThrow();
+    const double length = row * 1.09 * bore + 0.03;
+    const double height = halfStroke + m_engine->getConnectingRod(0)->getLength() + 0.09;
+
+    block.length = length;
+    block.width = height;
+    block.bending = 45;
+    addBlock(block);
+    pan.length = length;
+    m_castings.emplace_back().initialize(pan, m_dt);
+
+    // A head with the light cover over its cams.
+    for (int i = 0; i < banks; ++i) {
+        Casting::Parameters head;
+        head.length = length;
+        head.width = 2.5 * bore;
+        head.bending = 17 * (1 + 0.04 * spread(3 * i + 1));
+        head.massPerArea = 0.006 * Aluminium;
+        head.loss = 0.12;
+        m_castings.emplace_back().initialize(head, m_dt);
+    }
+
+    // The cover over the chain or gears, at the end of the block.
+    Casting::Parameters cover;
+    cover.length = height;
+    cover.width = banks > 1 ? 0.4 : 0.24;
+    cover.bending = 14;
+    cover.massPerArea = 0.005 * Aluminium;
+    cover.loss = 0.12;
+    m_castings.emplace_back().initialize(cover, m_dt);
 }
 
 const CamProfile &MechanicalNoise::profileOf(const Camshaft *cam) {
@@ -102,12 +161,19 @@ void MechanicalNoise::initializePistonEngine() {
     m_valvesPerPort = std::clamp(static_cast<int>(std::lround(m_params.valvesPerPort)), 1, 3);
     m_pistons.assign(cylinders, PistonState());
     if (cylinders == 0) return;
+    initializeCastings();
 
     for (int i = 0; i < cylinders; ++i) {
         Piston *piston = m_engine->getPiston(i);
         CylinderHead *head = m_engine->getHead(piston->getCylinderBank()->getIndex());
         const double bore = piston->getCylinderBank()->getBore();
         m_pistons[i].mass = piston->getMass();
+        const int bankIndex = piston->getCylinderBank()->getIndex();
+        const int row = piston->getCylinderBank()->getCylinderCount();
+        const double along = (piston->getCylinderIndex() + 0.5) / row;
+        addBlockPoints(m_pistons[i], along);
+        m_pistons[i].head = 3 + bankIndex;
+        Casting &headWall = m_castings[3 + bankIndex];
 
         for (int side = 0; side < 2; ++side) {
             // Valves as large as fit into a pent roof, or side by side.
@@ -142,6 +208,8 @@ void MechanicalNoise::initializePistonEngine() {
                 Valve valve;
                 valve.cylinder = i;
                 valve.side = side;
+                valve.point = headWall.addPoint(
+                    along + (j - 0.5 * (m_valvesPerPort - 1)) * 0.4 / row, side == 0 ? 0.33 : 0.66);
                 valve.motion.initialize(params);
                 m_valves.push_back(valve);
             }
@@ -155,6 +223,9 @@ void MechanicalNoise::initializePistonEngine() {
             params.mass = m_params.injectorNeedleMass;
             params.travel *= 1 + 0.1 * spread(i);
             m_injectors[i].needle.initialize(params);
+            const Piston *piston = m_engine->getPiston(i);
+            m_injectors[i].point = m_castings[m_pistons[i].head].addPoint(
+                (piston->getCylinderIndex() + 0.5) / piston->getCylinderBank()->getCylinderCount(), 0.12);
         }
     }
 
@@ -173,7 +244,14 @@ void MechanicalNoise::initializePistonEngine() {
         params.error = 0.15 * params.radius * (1 - std::cos(constants::pi / params.teeth));
         params.toothError = 1.0e-5;
         params.linkMass = 4.0e-3;
+        if (m_params.timingChainRollers <= 0) {
+            // A silent chain: its plates are teeth that roll into those of the sprocket, many at once.
+            params.error *= 0.1;
+            params.toothError = 3.0e-6;
+            params.linkMass = 0;
+        }
         m_meshes.emplace_back().initialize(params);
+        m_meshPoints.push_back(m_castings.back().addPoint(0.2, 0.45));
     }
     if (m_params.timingGearTeeth > 0) {
         ToothMesh::Parameters params;
@@ -187,10 +265,16 @@ void MechanicalNoise::initializePistonEngine() {
         params.toothError = 4.0e-6;
         params.play = 8.0e-5;
         m_meshes.emplace_back().initialize(params);
+        m_meshPoints.push_back(m_castings.back().addPoint(0.2, 0.45));
     }
 }
 
 void MechanicalNoise::initializeRotary(WankelEngine *engine) {
+    initializeCastings();
+    // The gas presses on the housings at each rotor.
+    const int rotors = engine->getRotorCount();
+    m_pistons.assign(rotors, PistonState());
+    for (int i = 0; i < rotors; ++i) addBlockPoints(m_pistons[i], (i + 0.5) / rotors);
     if (m_params.rotorGearTeeth <= 0) return;
     // Each rotor's ring gear rolls round a gear fixed to the side housing, as many of whose teeth pass in a turn of the
     // shaft as it has. The rotor turns a third as fast as the shaft, and they hold it to that.
@@ -208,6 +292,7 @@ void MechanicalNoise::initializeRotary(WankelEngine *engine) {
         params.toothError = 3.0e-6;
         params.play = 1.0e-4;
         m_meshes.emplace_back().initialize(params);
+        m_meshPoints.push_back(m_castings[0].addPoint((i == 0 ? 0.08 : (i + 0.92) / rotors), 0.5));
     }
     // The side and apex seals drag on the housing.
     m_rotorSealTorque = 3.0;
@@ -306,25 +391,26 @@ double MechanicalNoise::fanStep(double speed, double acceleration, double dt) {
     return change * turning * turning;
 }
 
-void MechanicalNoise::step(double dt, double *channels) {
-    double &block = channels[0], &head = channels[1], &cover = channels[2], &air = channels[3];
-    block = head = cover = air = 0;
-
+double MechanicalNoise::step(double dt) {
     const Crankshaft *crankshaft = m_engine->getOutputCrankshaft();
     const double turning = crankshaft->m_body.v_theta, speed = std::abs(turning);
-    if (!std::isfinite(turning)) return;
+    if (!std::isfinite(turning)) return 0;
     const double acceleration = m_started ? (speed - m_lastSpeed) / dt : 0;
     m_lastSpeed = speed;
     const double step = dt / SubSteps;
 
     // What the cams take from the chain or the gears that turn them, at the crank's own speed (Nm).
     double camTorque = 0;
+    if (m_castings.empty()) return 0;
     if (m_rotary == nullptr) {
         for (int i = 0; i < m_engine->getCylinderCount(); ++i) {
             const double pressure = m_engine->getChamber(i)->m_system.pressure();
-            block += mix.gas * pressure * m_engine->getPiston(i)->getCylinderBank()->boreSurfaceArea();
-            block += mix.pistons * pistonStep(i, dt);
-            if (!m_injectors.empty()) head += InjectorMobility * mix.injectors * injectorStep(i, speed, dt);
+            const double gas = pressure * m_engine->getPiston(i)->getCylinderBank()->boreSurfaceArea();
+            pushBlock(m_pistons[i], mix.gas * gas + mix.pistons * pistonStep(i, dt));
+            if (!m_injectors.empty()) {
+                m_castings[m_pistons[i].head].push(
+                    m_injectors[i].point, ToHead * InjectorShare * mix.injectors * injectorStep(i, speed, dt));
+            }
         }
 
         const double camSpeed = turning / 2;
@@ -352,7 +438,7 @@ void MechanicalNoise::step(double dt, double *channels) {
                 force += valve.motion.step(motion, pressure, step);
                 taken += valve.motion.camForce() * motion.speed;
             }
-            head += mix.valves * force / SubSteps;
+            m_castings[m_pistons[valve.cylinder].head].push(valve.point, ToHead * mix.valves * force / SubSteps);
             if (speed > 1) camTorque += taken / SubSteps / speed;
         }
     }
@@ -361,7 +447,9 @@ void MechanicalNoise::step(double dt, double *channels) {
             const WankelCombustionChamber *chamber = m_rotary->getRotorChamber(i);
             const WankelRotor *rotor = m_rotary->getRotor(i);
             // Each face presses the housing apart as it presses the rotor onto its shaft.
-            for (int j = 0; j < 3; ++j) block += mix.gas * chamber->m_chambers[j].pressure() * rotor->getFlankArea();
+            double gas = 0;
+            for (int j = 0; j < 3; ++j) gas += chamber->m_chambers[j].pressure() * rotor->getFlankArea();
+            pushBlock(m_pistons[i], mix.gas * gas);
         }
     }
 
@@ -378,34 +466,16 @@ void MechanicalNoise::step(double dt, double *channels) {
             force += mesh.step(from + speed * j * step, speed, acceleration, torque / params.radius, step);
         }
         // A rotary's fixed gears are bolted to its thick side housings.
-        (m_rotary != nullptr ? block : cover) += mix.drives * force / SubSteps;
+        const bool rotary = m_rotary != nullptr;
+        (rotary ? m_castings.front() : m_castings.back()).push(
+            m_meshPoints[i], (rotary ? ToBlock : ToCover) * mix.drives * force / SubSteps);
     }
 
+    double pressure = 0;
+    for (Casting &casting : m_castings) pressure += casting.step();
     if (m_params.accessoryVolume > 0) {
-        air = SamplePerFanForce * mix.fan * m_params.accessoryVolume * fanStep(speed, acceleration, dt);
+        pressure += PascalPerFanForce * mix.fan * m_params.accessoryVolume * fanStep(speed, acceleration, dt);
     }
-    for (int i = 0; i < 3; ++i) channels[i] = radiated(i, channels[i]);
     m_started = true;
-}
-
-// How a cast block, bolted to the car, with oil, gaskets and covers on it, answers a force: it is stiff below some
-// 600 Hz, and shakes in its own shapes above, each for a few milliseconds. Neighbouring shapes move against each other.
-std::vector<ModalFilter::Mode> MechanicalNoise::blockModes() {
-    return {
-        { 640.0, 0.010, 0.5 }, { 1080.0, 0.008, -0.6 }, { 1630.0, 0.007, 0.8 }, { 2270.0, 0.006, -0.7 },
-        { 3090.0, 0.005, 0.55 }, { 4210.0, 0.004, -0.45 }, { 5570.0, 0.003, 0.3 } };
-}
-
-// The head and the thin cover over its cams.
-std::vector<ModalFilter::Mode> MechanicalNoise::headModes() {
-    return {
-        { 890.0, 0.008, 0.35 }, { 1420.0, 0.007, -0.5 }, { 2130.0, 0.006, 0.7 }, { 2980.0, 0.005, -0.8 },
-        { 3870.0, 0.0045, 0.85 }, { 4960.0, 0.004, -0.8 }, { 6240.0, 0.0035, 0.7 }, { 7650.0, 0.003, -0.55 } };
-}
-
-// The timing cover, a wide thin casting.
-std::vector<ModalFilter::Mode> MechanicalNoise::coverModes() {
-    return {
-        { 520.0, 0.012, 0.4 }, { 870.0, 0.010, -0.6 }, { 1310.0, 0.008, 0.7 }, { 1960.0, 0.007, -0.75 },
-        { 2740.0, 0.006, 0.7 }, { 3650.0, 0.005, -0.6 }, { 4880.0, 0.004, 0.45 } };
+    return pressure;
 }

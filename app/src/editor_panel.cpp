@@ -31,7 +31,9 @@ namespace {
     // The inputs that only matter to the sound.
     bool isSound(const std::string &name) {
         static const std::set<std::string> names = {
-            "mechanical_volume", "timing_chain_teeth", "accessory_volume",
+            "mechanical_volume", "timing_chain_teeth", "timing_chain_rollers", "timing_gear_teeth", "accessory_volume",
+            "valve_lash", "valves_per_port", "valve_mass", "valvetrain_stiffness", "injector_needle_mass",
+            "piston_clearance", "rotor_gear_teeth",
             "combustion_variation", "hf_gain", "noise", "jitter", "audio_volume",
             "intake_tube_length", "intake_tube_diameter", "airbox_length", "airbox_diameter", "airbox_absorption",
             "snorkel_length", "snorkel_diameter", "pipe_diameter", "front_pipe_length", "catalyst_length",

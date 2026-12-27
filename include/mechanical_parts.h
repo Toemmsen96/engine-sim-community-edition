@@ -20,6 +20,8 @@ struct MechanicalParts {
     // The crank sprocket's teeth of a timing chain, or the crank gear's of gears up to the cams. 0 for a belt.
     double timingChainTeeth = 0.0;
     double timingGearTeeth = 0.0;
+    // 1 for a roller chain, 0 for a silent one, whose links are teeth themselves.
+    double timingChainRollers = 1.0;
     // How loud the alternator's fan is, 1 for a typical one.
     double accessoryVolume = 1.0;
     // Of a rotary's fixed gears, round which its rotors turn.

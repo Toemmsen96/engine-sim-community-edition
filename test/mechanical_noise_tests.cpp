@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "../include/camshaft.h"
+#include "../include/casting.h"
 #include "../include/constants.h"
 #include "../include/injector_needle.h"
 #include "../include/tooth_mesh.h"
@@ -172,4 +173,58 @@ TEST(MechanicalNoiseTests, AnInjectorStrikesItsStopAndItsSeat) {
     EXPECT_GE(stops, 1);
     EXPECT_GE(seats, 1);
     EXPECT_NEAR(needle.at(), 0, 1e-6);
+}
+
+TEST(MechanicalNoiseTests, ALongerCastingRingsLowerAndInMoreWays) {
+    Casting four, six;
+    Casting::Parameters params;
+    params.length = 0.38;
+    four.initialize(params, 1.0 / 20000);
+    params.length = 0.57;
+    six.initialize(params, 1.0 / 20000);
+    EXPECT_LT(six.frequencyOf(0), four.frequencyOf(0));
+    EXPECT_GT(six.modeCount(), four.modeCount());
+    // A plate held at its edges: pi / 2 * bending * (1 / length^2 + 1 / width^2).
+    EXPECT_NEAR(six.frequencyOf(0), 0.5 * constants::pi * 40 * (1 / (0.57 * 0.57) + 1 / 0.09), 0.1);
+}
+
+TEST(MechanicalNoiseTests, ACastingIsStruckHeardAndQuietAgain) {
+    Casting casting;
+    casting.initialize(Casting::Parameters(), 1.0 / 20000);
+    const int end = casting.addPoint(0.1, 0.4), middle = casting.addPoint(0.5, 0.4);
+    double loudest[2] = {}, after[2] = {}, unlike = 0;
+    std::vector<double> heard[2];
+    for (int k = 0; k < 2; ++k) {
+        casting.initialize(Casting::Parameters(), 1.0 / 20000);
+        casting.addPoint(0.1, 0.4);
+        casting.addPoint(0.5, 0.4);
+        for (int i = 0; i < 4000; ++i) {
+            if (i < 4) casting.push(k == 0 ? end : middle, 100);
+            const double p = casting.step();
+            ASSERT_TRUE(std::isfinite(p));
+            heard[k].push_back(p);
+            (i < 200 ? loudest : after)[k] = std::max((i < 200 ? loudest : after)[k], std::abs(p) * (i > 2000 || i < 200));
+        }
+        EXPECT_GT(loudest[k], 0);
+        EXPECT_LT(after[k], 1e-4 * loudest[k]);
+    }
+    // Each place sounds different.
+    for (int i = 0; i < 200; ++i) unlike = std::max(unlike, std::abs(heard[0][i] / loudest[0] - heard[1][i] / loudest[1]));
+    EXPECT_GT(unlike, 0.2);
+}
+
+TEST(MechanicalNoiseTests, ACastingGivesWayToASlowForceInSilence) {
+    Casting casting;
+    casting.initialize(Casting::Parameters(), 1.0 / 20000);
+    const int point = casting.addPoint(0.5, 0.5);
+    double low = 0, high = 0;
+    for (const double frequency : { 40.0, 900.0 }) {
+        double &most = frequency < 100 ? low : high;
+        for (int i = 0; i < 20000; ++i) {
+            casting.push(point, 100 * std::sin(2 * constants::pi * frequency * i / 20000));
+            const double p = std::abs(casting.step());
+            if (i > 10000) most = std::max(most, p);
+        }
+    }
+    EXPECT_GT(high, 200 * low);
 }

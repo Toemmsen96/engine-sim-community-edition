@@ -9,7 +9,6 @@
 #include "ring_buffer.h"
 #include "butterworth_low_pass_filter.h"
 #include "duct_filter.h"
-#include "modal_filter.h"
 
 #include <cinttypes>
 #include <random>
@@ -59,7 +58,6 @@ class Synthesizer {
             LowPassFilter inputDcFilter;
             ButterworthLowPassFilter<double> antialiasing;
             DuctFilter duct;
-            ModalFilter modal;
             // Which output the channel goes to: 0 the rear (exhaust), 1 the front (engine bay).
             int bus = 0;
             // Passed to its bus as it is, without any shaping: for sound made in the simulation.
@@ -86,9 +84,6 @@ class Synthesizer {
         void setDuctOutletMach(int index, float mach) { m_filters[index].duct.setOutletMach(mach); }
 
         void setChannelBus(int index, int bus) { m_filters[index].bus = bus; }
-        // Rings a channel through a solid's vibration modes instead of the shaping below; see
-        // ModalFilter. Its input is then a force, in arbitrary units.
-        void initializeModal(int index, const std::vector<ModalFilter::Mode> &modes);
         // Passes a channel to its bus as it is.
         // Samples per pascal at 1 m from an opening: the scale of channels that are sound pressure.
         static constexpr float SamplePerPascal = 1000.0f;

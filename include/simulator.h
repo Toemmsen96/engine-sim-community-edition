@@ -135,7 +135,8 @@ protected:
 
     // The forces inside the engine that make its mechanical noise, on its last channels.
     MechanicalNoise m_mechanicalNoise;
-    void writeMechanicalNoise(double *channels, double attenuation);
+    // The sound pressure of the engine's parts, 1 m away (Pa).
+    double mechanicalSound(double attenuation);
     // See setRecordedTicks.
     double m_tickRpm = 0;
     double m_tickLevel = 0;

@@ -99,6 +99,7 @@ private node _engine => __engine_sim__engine {
     input combustion_variation [float];
     input mechanical_volume [float];
     input timing_chain_teeth [float];
+    input timing_chain_rollers [float];
     input timing_gear_teeth [float];
     input valve_lash [float];
     input valves_per_port [float];
@@ -140,6 +141,8 @@ public node engine {
     input mechanical_volume: 0.0;
     // The crank sprocket's teeth of a timing chain, which whines with the mechanical noise: 0 for a belt.
     input timing_chain_teeth: 0.0;
+    // 1 for a roller chain, 0 for a silent one, whose links are teeth themselves.
+    input timing_chain_rollers: 1.0;
     // The crank gear's teeth where gears drive the cams instead.
     input timing_gear_teeth: 0.0;
     // The clearance between cam and valve: 0 for hydraulic lifters. The wider it is, the louder the valves tick.
@@ -186,6 +189,7 @@ public node engine {
             combustion_variation: combustion_variation,
             mechanical_volume: mechanical_volume,
             timing_chain_teeth: timing_chain_teeth,
+            timing_chain_rollers: timing_chain_rollers,
             timing_gear_teeth: timing_gear_teeth,
             valve_lash: valve_lash,
             valves_per_port: valves_per_port,

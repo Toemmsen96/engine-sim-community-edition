@@ -225,7 +225,7 @@ void PistonEngineSimulator::placeAndInitialize() {
     m_engine->getIgnitionModule()->reset();
 
     m_exhaustFlowStagingBuffer =
-        new double[m_engine->getExhaustSystemCount() + m_engine->getIntakeCount() + MechanicalNoise::Channels];
+        new double[m_engine->getExhaustSystemCount() + m_engine->getIntakeCount() + 1];
     m_lastValveLift.assign(2 * m_engine->getCylinderCount(), 0.0);
     m_intakeStepFlow.assign(m_engine->getIntakeCount(), 0.0);
     m_waveFilter.assign(2 * m_engine->getCylinderCount(), 0.0);
@@ -629,7 +629,7 @@ void PistonEngineSimulator::writeToSynthesizer() {
         m_exhaustFlowStagingBuffer[exhaustSystemCount + i] = attenuation_3 * intake->getAudioVolume() * wave;
     }
 
-    writeMechanicalNoise(m_exhaustFlowStagingBuffer + exhaustSystemCount + intakeCount, attenuation_3);
+    m_exhaustFlowStagingBuffer[exhaustSystemCount + intakeCount] = mechanicalSound(attenuation_3);
     playRecordedTicks(attenuation_3);
 
     synthesizer().writeInput(m_exhaustFlowStagingBuffer);

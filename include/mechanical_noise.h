@@ -1,9 +1,9 @@
 #ifndef ATG_ENGINE_SIM_MECHANICAL_NOISE_H
 #define ATG_ENGINE_SIM_MECHANICAL_NOISE_H
 
+#include "casting.h"
 #include "injector_needle.h"
 #include "mechanical_parts.h"
-#include "modal_filter.h"
 #include "tooth_mesh.h"
 #include "valve_motion.h"
 
@@ -20,28 +20,23 @@ class Camshaft;
 // random is added: the parts move with the simulated engine, and what differs from one to the next (clearances, the
 // cut of the teeth) stays the same in every turn, as in the metal.
 //
-// The forces (N) shake the parts of the engine that radiate them (blockModes and the like), on channels of the
-// synthesizer: see Simulator::initializeSynthesizer.
+// The forces shake the walls of the block, the oil pan, each head and the timing cover (Casting), each where it acts, and what is
+// heard is the air that those move.
 class MechanicalNoise {
     public:
-        // Block, cylinder head, timing cover and the fan's air.
-        static constexpr int Channels = 4;
-
         void initialize(Engine *engine, double frequency);
 
-        // One step of the simulation: writes the mean forces over it, for `Channels` channels.
-        void step(double dt, double *channels);
-
-        // The vibrations of the parts that these forces shake.
-        static std::vector<ModalFilter::Mode> blockModes();
-        static std::vector<ModalFilter::Mode> headModes();
-        static std::vector<ModalFilter::Mode> coverModes();
+        // One step of the simulation: the sound pressure 1 m from the engine (Pa).
+        double step(double dt);
 
         // What each source counts for, for tests and for measuring one alone.
         struct Mix {
             double gas = 1, pistons = 1, valves = 1, drives = 1, fan = 1, injectors = 1;
         };
         Mix mix;
+
+        // The walls that are heard, for tests: the block's sides, the oil pan's, each head's and the timing cover's.
+        const std::vector<Casting> &castings() const { return m_castings; }
 
         // Of a piston engine, for tests and gauges: valve i of a cylinder's intake (side 0) or exhaust (side 1).
         const ValveMotion &valve(int cylinder, int side, int i) const {
@@ -55,16 +50,20 @@ class MechanicalNoise {
         struct Valve {
             ValveMotion motion;
             int cylinder = 0, side = 0;
+            int point = 0;   // on its head
         };
         struct Injector {
             InjectorNeedle needle;
             double before = 0;   // the cam's angle past where it opens, the step before
             double open = 0;     // s left
+            int point = 0;
         };
         struct PistonState {
             double at = 0, speed = 0;   // across the bore, from its middle
             double axialSpeed = 0;
             double mass = 0;
+            int points[3] = {};   // on the block's two sides and the oil pan
+            int head = 0;         // which casting its head is
         };
 
         void initializePistonEngine();
@@ -72,7 +71,10 @@ class MechanicalNoise {
         double rampHeight() const;
         const CamProfile &profileOf(const Camshaft *cam);
         double pistonStep(int cylinder, double dt);
-        double radiated(int channel, double force);
+        void initializeCastings();
+        void addBlock(Casting::Parameters side);
+        void addBlockPoints(PistonState &state, double along);
+        void pushBlock(const PistonState &state, double force);
         double injectorStep(int cylinder, double speed, double dt);
         double fanStep(double speed, double acceleration, double dt);
 
@@ -86,11 +88,12 @@ class MechanicalNoise {
         std::vector<Injector> m_injectors;
         std::map<const Camshaft *, CamProfile> m_profiles;
 
+        std::vector<Casting> m_castings;
         std::vector<ToothMesh> m_meshes;
+        std::vector<int> m_meshPoints;
+        double m_dt = 0;
         double m_rotorSealTorque = 0;
         double m_lastSpeed = 0;
-        double m_highPassAlpha[Channels][2] = {};
-        double m_highPass[Channels][2] = {};
         bool m_started = false;
 
         // The fan: its blades' places round it (rad), its angle, how far the belt lets it lag and how fast.

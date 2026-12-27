@@ -119,11 +119,6 @@ void Synthesizer::addTick(float amplitude) {
     m_nextTick = (m_nextTick + 1) % static_cast<int>(m_ticks.size());
 }
 
-void Synthesizer::initializeModal(int index, const std::vector<ModalFilter::Mode> &modes) {
-    std::lock_guard<std::mutex> lock(m_lock0);
-    m_filters[index].modal.initialize(modes, m_audioSampleRate);
-}
-
 void Synthesizer::initializeDuct(
     int index,
     const std::vector<DuctFilter::Section> &sections,
@@ -399,10 +394,6 @@ int16_t Synthesizer::renderAudio(int inputSample) {
         }
         if (m_filters[i].direct) {
             signal += m_filters[i].directScale * m_inputChannels[i].transferBuffer[inputSample];
-            continue;
-        }
-        if (m_filters[i].modal.isEnabled()) {
-            signal += m_filters[i].modal.f(m_inputChannels[i].transferBuffer[inputSample]);
             continue;
         }
 

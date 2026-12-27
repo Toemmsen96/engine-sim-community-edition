@@ -149,7 +149,7 @@ void WankelEngineSimulator::placeAndInitialize() {
 
     const int exhaustCount = m_engine->getExhaustSystemCount();
     const int intakeCount = m_engine->getIntakeCount();
-    m_exhaustFlowStagingBuffer = new double[exhaustCount + intakeCount + MechanicalNoise::Channels];
+    m_exhaustFlowStagingBuffer = new double[exhaustCount + intakeCount + 1];
     m_intakeStepFlow.assign(intakeCount, 0.0);
     m_waveFilter.assign(2 * rotorCount, 0.0);
     m_intakeWaveFilter.assign(2 * intakeCount, 0.0);
@@ -417,7 +417,7 @@ void WankelEngineSimulator::writeToSynthesizer() {
         m_exhaustFlowStagingBuffer[exhaustSystemCount + i] = attenuation_3 * intake->getAudioVolume() * wave;
     }
 
-    writeMechanicalNoise(m_exhaustFlowStagingBuffer + exhaustSystemCount + intakeCount, attenuation_3);
+    m_exhaustFlowStagingBuffer[exhaustSystemCount + intakeCount] = mechanicalSound(attenuation_3);
 
     synthesizer().writeInput(m_exhaustFlowStagingBuffer);
 }

@@ -268,11 +268,10 @@ void Simulator::initializeSynthesizer() {
     synthParams.audioBufferSize = 44100;
     synthParams.audioSampleRate = 44100;
     synthParams.inputBufferSize = 44100;
-    // A channel for each exhaust system, then one for each intake, then the engine's mechanical noise:
-    // its block, its head, the cover of what the crank drives, and the alternator's fan.
+    // A channel for each exhaust system, then one for each intake, then one for the engine's mechanical noise.
     const int exhaustCount = m_engine->getExhaustSystemCount();
     const int intakeCount = m_engine->getIntakeCount();
-    synthParams.inputChannelCount = exhaustCount + intakeCount + MechanicalNoise::Channels;
+    synthParams.inputChannelCount = exhaustCount + intakeCount + 1;
     synthParams.inputSampleRate = static_cast<float>(getSimulationFrequency());
     m_synthesizer.initialize(synthParams);
 
@@ -289,26 +288,18 @@ void Simulator::initializeSynthesizer() {
         m_synthesizer.setChannelBus(exhaustCount + i, Synthesizer::FrontBus);
     }
 
-    // The forces inside the engine ring the parts they act on.
-    const int block = exhaustCount + intakeCount;
-    m_synthesizer.initializeModal(block, MechanicalNoise::blockModes());
-    m_synthesizer.initializeModal(block + 1, MechanicalNoise::headModes());
-    m_synthesizer.initializeModal(block + 2, MechanicalNoise::coverModes());
-    m_synthesizer.setChannelDirect(block + 3);
-    for (int i = 0; i < MechanicalNoise::Channels; ++i) {
-        m_synthesizer.setChannelBus(block + i, Synthesizer::FrontBus);
-    }
+    const int mechanical = exhaustCount + intakeCount;
+    m_synthesizer.setChannelDirect(mechanical, Synthesizer::SamplePerPascal);
+    m_synthesizer.setChannelBus(mechanical, Synthesizer::FrontBus);
     m_mechanicalNoise.initialize(m_engine, getSimulationFrequency());
 }
 
-void Simulator::writeMechanicalNoise(double *channels, double attenuation) {
-    std::fill(channels, channels + MechanicalNoise::Channels, 0.0);
+double Simulator::mechanicalSound(double attenuation) {
     const double volume = m_engine->getMechanicalVolume() * attenuation;
-    if (volume <= 0) return;
+    if (volume <= 0) return 0;
 
     if (m_tickRpm > 0) m_mechanicalNoise.mix.valves = 0;
-    m_mechanicalNoise.step(getTimestep(), channels);
-    for (int i = 0; i < MechanicalNoise::Channels; ++i) channels[i] *= volume;
+    return volume * m_mechanicalNoise.step(getTimestep());
 }
 
 std::vector<DuctFilter::Section> Simulator::intakeSoundSections(int intake) const {

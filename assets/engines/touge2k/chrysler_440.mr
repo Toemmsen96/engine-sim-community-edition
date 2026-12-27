@@ -160,9 +160,9 @@ public node chrysler_440 {
         combustion_variation: 0.1,
         // Heavy pistons, pushrods and rockers in a large iron block.
         mechanical_volume: 0.8,
-        // A short chain to the cam in the block, whose whine hardly gets out: few teeth on a deep
-        // sprocket.
+        // A short, silent chain to the cam in the block (from memory, not checked).
         timing_chain_teeth: 25,
+        timing_chain_rollers: 0.0,
         // Hydraulic tappets, which leave no clearance, but long pushrods and rockers that bend. A carburettor, so no
         // injectors tick.
         valve_lash: 0.0,
