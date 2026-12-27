@@ -161,16 +161,21 @@ void Intake::processCharge(double dt) {
     // It opens in some 8 ms once its spring gives way, and shuts more slowly.
     const double pull = m_charge.pressure() - m_system.pressure();
     // The plenum's vacuum also holds it open on a trailing throttle, which keeps the compressor from fluttering.
-    const bool open = pull > m_chargeParameters.blowOffPressure;
-    m_blowOff += ((open ? 1.0 : 0.0) - m_blowOff) * std::fmin(dt / (open ? 0.008 : 0.04), 1.0);
-    if (m_blowOff > 1e-3 && m_chargeParameters.blowOffArea > 0 && m_charge.pressure() > outside) {
+    const double beyond = pull - m_chargeParameters.blowOffPressure;
+    const double open = std::clamp(beyond / std::fmax(m_chargeParameters.blowOffSpan, 1.0), 0.0, 1.0);
+    m_blowOff += (open - m_blowOff) * std::fmin(dt / (open > m_blowOff ? 0.008 : 0.04), 1.0);
+    const double to = m_chargeParameters.blowOffToInlet ? m_inlet.pressure() : outside;
+    if (m_blowOff > 1e-3 && m_chargeParameters.blowOffArea > 0 && m_charge.pressure() > to) {
         const double hcr = m_charge.heatCapacityRatio();
         const double k = m_blowOff * m_chargeParameters.blowOffArea / std::sqrt(GasPipe::molarMass());
-        const double to = m_chargeParameters.blowOffToInlet ? m_inlet.pressure() : outside;
         double moles = dt * std::fmax(GasSystem::flowRate(
             k, m_charge.pressure(), to, m_charge.temperature(), m_inlet.temperature(), hcr,
             GasSystem::chokedFlowLimitFor(hcr), GasSystem::chokedFlowRateFor(hcr)), 0.0);
-        moles = std::fmin(moles, 0.2 * m_charge.n());
+        // It slows down as the two even out: past that point it would come back in the next step, which clicks.
+        const double T = m_charge.temperature();
+        const double evens = (m_charge.pressure() - to) / (constants::R * hcr * T)
+            / (1 / m_charge.volume() + (m_chargeParameters.blowOffToInlet ? 1 / m_inlet.volume() : 0));
+        moles *= evens / (moles + evens);
         const double enthalpy = m_charge.enthalpyPerMol();
         m_charge.loseN(moles, enthalpy);
         if (m_chargeParameters.blowOffToInlet) m_inlet.gainN(moles, enthalpy);

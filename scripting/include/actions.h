@@ -172,6 +172,7 @@ namespace es_script {
 
         virtual void _evaluate() {
             readAllInputs();
+            m_fitting.charge.blowOffSpan = 3.0e4;
             m_engine->addSupercharger(m_fitting);
         }
 

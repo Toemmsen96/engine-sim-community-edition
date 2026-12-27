@@ -333,7 +333,7 @@ public node chrysler_440 {
         opening: 0.12,
         leakage_area: 0.8 * units.cm2,
         friction_torque: 3.0 * units.Nm,
-        charge_volume: 1.0 * units.L,
+        charge_volume: 3.0 * units.L,
         bypass_area: 80.0 * units.cm2
     )
 

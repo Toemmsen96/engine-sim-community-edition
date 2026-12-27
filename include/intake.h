@@ -65,6 +65,8 @@ class Intake : public Part {
             // than the plenum's pressure opens it (Pa), and whether the air goes back to before the compressor.
             double blowOffArea = 3.0e-4;
             double blowOffPressure = 4.0e4;
+            // How much more than that opens it all the way: a blow-off valve snaps open, a bypass follows the plenum.
+            double blowOffSpan = 0;
             bool blowOffToInlet = true;
         };
 

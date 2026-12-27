@@ -171,7 +171,7 @@ public node add_supercharger {
     // A valve that lets the air back to the inlet while the plenum's pressure is so much lower than the charge's. One
     // too small for the supercharger keeps it whining with the throttle shut.
     input bypass_area: 12.0 * units.cm2;
-    input bypass_pressure: 0.2 * 100.0 * units.kPa;
+    input bypass_pressure: 0.1 * 100.0 * units.kPa;
     input this;
     alias output __out: this;
 
