@@ -68,8 +68,11 @@ double ToothMesh::step(double angle, double speed, double acceleration, double l
     if (m_params.play <= 0) m_force = stiffness * squeeze + damping * rate;
     else if (squeeze > 0) m_force = std::fmax(stiffness * squeeze + damping * rate, 0.0);
     else if (squeeze < -m_params.play) m_force = std::fmin(stiffness * (squeeze + m_params.play) + damping * rate, 0.0);
-    // Between the flanks only the oil holds them.
-    else m_force = 0.02 * damping * rate;
+    // Between the flanks only the oil holds them, the harder the less of it there is left to squeeze out.
+    else {
+        const double nearest = std::fmin(-squeeze, squeeze + m_params.play) / m_params.play;
+        m_force = damping * rate * std::fmin(0.02 / (nearest + 0.03), 1.0);
+    }
 
     m_closing += (m_params.radius * acceleration - (m_force - load) / m_params.mass) * dt;
     m_ahead += m_closing * dt;

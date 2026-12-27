@@ -7,7 +7,8 @@ This is [Engine Simulator](https://github.com/ange-yaghi/engine-sim) by [AngeThe
 - The script compiler can be given extra search paths and returns its errors instead of writing a log file.
 - It is a library that a host program drives, plus the simulator itself for Linux: the original dashboard, with an editor to tune an engine while it runs and render its sound to files (see below). The Discord and video capture code are removed, and the original README's install and build sections no longer apply.
 - The physics is more detailed: heat lost to the cylinder and pipe walls, a flame that burns over a realistic crank angle, gas properties that change with temperature, and slight variation from one combustion to the next.
-- The sound is more detailed: the exhaust and intake are simulated as pipes with a catalyst, resonator, muffler and airbox, nothing is added to the gas's own sound as noise, and mechanical noise comes from the simulation's own events, the valves' ticks played from recordings of a real engine. The intake and mechanical sound can be read separately from the exhaust.
+- The sound is more detailed: the exhaust and intake are simulated as pipes with a catalyst, resonator, muffler and airbox, nothing is added to the gas's own sound as noise, and mechanical noise comes from the engine's parts themselves: valves on their cams and seats, pistons, injectors, and the teeth of chains and gears. The intake and mechanical sound can be read separately from the exhaust.
+- Rotary engines have the same simulated pipes, side ports in their housings, two spark plugs for each rotor and seals that leak.
 - Some bugs are fixed (see the commit history).
 
 ## The simulator on Linux

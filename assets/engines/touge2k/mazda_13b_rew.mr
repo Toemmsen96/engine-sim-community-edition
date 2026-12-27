@@ -6,9 +6,14 @@
 //
 // Known: two rotors of 654 cc, rotor radius (centre to apex) 105 mm, eccentricity 15 mm, rotor width
 // 80 mm, compression 9.0:1. The rotors sit half a turn of the eccentric shaft apart, so the engine fires
-// twice in every turn of it, as an inline four does. Port timing, runner sizes and the exhaust are
-// estimates. engine-sim has no turbochargers: the engine breathes as a naturally aspirated 13B, and the
-// two turbines only appear as a wide, damping chamber at the front of the exhaust.
+// twice in every turn of it, as an inline four does. The secondary inlet port opens 32 degrees after top dead
+// centre, both inlet ports close 50 degrees after bottom dead centre, and the exhaust port opens 75 degrees
+// before bottom and closes 48 degrees after top dead centre (measured on an engine:
+// motoiq.com/project-fd-rx7-restomod-part-13-porting-the-13b-rew). The rotors turn round fixed gears of 34 teeth.
+//
+// Estimates: how fast the ports open and what they flow, the seals' leakage, the places and timing of the two
+// spark plugs, the runners, the exhaust and the idle. engine-sim has no turbochargers: the engine breathes as a
+// naturally aspirated 13B, and the two turbines only appear as a wide, damping chamber at the front of the exhaust.
 
 import "engine_sim.mr"
 
@@ -178,7 +183,7 @@ public node mazda_13b_rew {
         runner_flow_rate: k_carb(400.0),
         runner_length: 12.0 * units.inch,
         idle_flow_rate: k_carb(0.0),
-        idle_throttle_plate_position: 0.99,
+        idle_throttle_plate_position: 0.997,
         velocity_decay: 0.5,
 
         // Through the intercooler and the air-flow meter to the airbox. Estimated sizes.

@@ -203,9 +203,9 @@ void MechanicalNoise::initializeRotary(WankelEngine *engine) {
         params.radius = eccentricity;   // what the shaft's angle moves the ring gear by: a third of 3 e
         params.mass = rotor->getMomentOfInertia() / (9 * eccentricity * eccentricity);
         params.stiffness = 1.5e8;
-        params.stiffnessSwing = 0.3;
-        params.error = 8.0e-6;
-        params.toothError = 4.0e-6;
+        params.stiffnessSwing = 0.15;
+        params.error = 3.0e-6;
+        params.toothError = 3.0e-6;
         params.play = 1.0e-4;
         m_meshes.emplace_back().initialize(params);
     }
