@@ -5,6 +5,7 @@
 #include "../include/constants.h"
 #include "../include/engine.h"
 #include "../include/injector_needle.h"
+#include "../include/mechanical_noise.h"
 #include "../include/tooth_mesh.h"
 #include "../include/valve_motion.h"
 #include "../include/vtec_valvetrain.h"
@@ -290,4 +291,33 @@ TEST(MechanicalNoiseTests, AValveNeverJumpsFromOneVtecCamToTheOther) {
     crankshaft.destroy();
     low.destroy();
     high.destroy();
+}
+
+TEST(MechanicalNoiseTests, ACastingStruckHardSoundsAboveTheSimulationsOwnSteps) {
+    // The simulation's steps of 20 kHz end at 10 kHz. In finer ones a tick on a thin cover goes on above that.
+    constexpr double Step = 1.0 / (20000 * MechanicalNoise::Fine);
+    Casting cover;
+    Casting::Parameters params;
+    params.bending = 5;
+    params.massPerArea = 8;
+    cover.initialize(params, Step);
+    EXPECT_GT(cover.frequencyOf(cover.modeCount() - 1), 12000);
+    const int point = cover.addPoint(0.31, 0.43);
+
+    double below = 0, above = 0;
+    std::vector<double> sound;
+    cover.push(point, 1000);
+    for (int i = 0; i < 4000; ++i) {
+        sound.push_back(cover.step());
+        ASSERT_TRUE(std::isfinite(sound.back()));
+    }
+    for (double f = 2000; f < 15000; f += 100) {
+        double s = 0, c = 0;
+        for (size_t i = 0; i < sound.size(); ++i) {
+            s += sound[i] * std::sin(2 * constants::pi * f * i * Step);
+            c += sound[i] * std::cos(2 * constants::pi * f * i * Step);
+        }
+        (f < 10000 ? below : above) = std::max(f < 10000 ? below : above, std::hypot(s, c));
+    }
+    EXPECT_GT(above, 0.1 * below);
 }

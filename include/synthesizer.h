@@ -112,7 +112,10 @@ class Synthesizer {
         // both buses are mixed into buffer.
         int readAudioOutput(int samples, int16_t *buffer, int16_t *front = nullptr);
 
-        void writeInput(const double *data);
+        // One step of the simulation: a value for each channel. One channel may have several for it, evenly in the step
+        // (setChannelFine), for sound that is made in smaller steps.
+        void writeInput(const double *data, const double *fine = nullptr);
+        void setChannelFine(int index, int valuesPerStep);
         void endInputBlock();
 
         void waitProcessed();
@@ -140,6 +143,7 @@ class Synthesizer {
         LevelingFilter m_levelingFilter;
         InputChannel *m_inputChannels;
         AudioParameters m_audioParameters;
+        int m_fineChannel = -1, m_fineValues = 1;
         int m_inputChannelCount;
         int m_inputBufferSize;
         int m_inputSamplesRead;

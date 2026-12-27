@@ -135,8 +135,11 @@ protected:
 
     // The forces inside the engine that make its mechanical noise, on its last channels.
     MechanicalNoise m_mechanicalNoise;
+    double m_mechanicalFine[MechanicalNoise::Fine] = {};
     // The sound pressure of the engine's parts, 1 m away (Pa).
     double mechanicalSound(double attenuation);
+    // The same in smaller steps, for the synthesizer.
+    const double *mechanicalFine() const { return m_mechanicalFine; }
     // See setRecordedTicks.
     double m_tickRpm = 0;
     double m_tickLevel = 0;

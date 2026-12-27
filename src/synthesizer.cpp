@@ -48,6 +48,7 @@ void Synthesizer::initialize(const Parameters &p) {
     m_audioParameters = p.initialAudioParameters;
 
     m_inputSamplesRead = 0;
+    m_fineChannel = -1;
 
     m_inputWriteOffset = 0;
     m_processed = true;
@@ -221,7 +222,13 @@ void Synthesizer::waitProcessed() {
     }
 }
 
-void Synthesizer::writeInput(const double *data) {
+void Synthesizer::setChannelFine(int index, int valuesPerStep) {
+    m_fineChannel = index;
+    m_fineValues = valuesPerStep;
+    m_filters[index].antialiasing.setCutoffFrequency(0.4 * m_audioSampleRate, m_audioSampleRate);
+}
+
+void Synthesizer::writeInput(const double *data, const double *fine) {
     m_inputWriteOffset += (double)m_audioSampleRate / m_inputSampleRate;
     if (m_inputWriteOffset >= (double)m_inputBufferSize) {
         m_inputWriteOffset -= (double)m_inputBufferSize;
@@ -239,13 +246,19 @@ void Synthesizer::writeInput(const double *data) {
             if (s >= m_inputBufferSize) s -= m_inputBufferSize;
 
             const double f = s / distance;
-            const double sample = lastInputSample * (1 - f) + data[i] * f;
+            double sample = lastInputSample * (1 - f) + data[i] * f;
+            if (fine != nullptr && i == m_fineChannel) {
+                const double at = std::clamp(f, 0.0, 1.0) * m_fineValues;
+                const int k = std::min(static_cast<int>(at), m_fineValues - 1);
+                const double before = (k == 0) ? lastInputSample : fine[k - 1];
+                sample = before + (at - k) * (fine[k] - before);
+            }
 
             buffer.write(m_filters[i].antialiasing.fast_f(static_cast<float>(sample)));
             if (i == 0) ++m_samplesWritten;
         }
 
-        m_inputChannels[i].lastInputSample = data[i];
+        m_inputChannels[i].lastInputSample = (fine != nullptr && i == m_fineChannel) ? fine[m_fineValues - 1] : data[i];
     }
 
     m_lastInputSampleOffset = m_inputWriteOffset;
@@ -475,7 +488,7 @@ void Synthesizer::setAudioParameters(const AudioParameters &params) {
     std::lock_guard<std::mutex> lock(m_lock0);
     if (m_filters != nullptr && params.inputLowPassCutoff != m_audioParameters.inputLowPassCutoff) {
         for (int i = 0; i < m_inputChannelCount; ++i) {
-            m_filters[i].antialiasing.setCutoffFrequency(params.inputLowPassCutoff, m_audioSampleRate);
+            if (i != m_fineChannel) m_filters[i].antialiasing.setCutoffFrequency(params.inputLowPassCutoff, m_audioSampleRate);
         }
     }
     m_audioParameters = params;

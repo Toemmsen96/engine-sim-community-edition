@@ -291,15 +291,19 @@ void Simulator::initializeSynthesizer() {
     const int mechanical = exhaustCount + intakeCount;
     m_synthesizer.setChannelDirect(mechanical, Synthesizer::SamplePerPascal);
     m_synthesizer.setChannelBus(mechanical, Synthesizer::FrontBus);
+    m_synthesizer.setChannelFine(mechanical, MechanicalNoise::Fine);
     m_mechanicalNoise.initialize(m_engine, getSimulationFrequency());
 }
 
 double Simulator::mechanicalSound(double attenuation) {
     const double volume = m_engine->getMechanicalVolume() * attenuation;
+    std::fill(m_mechanicalFine, m_mechanicalFine + MechanicalNoise::Fine, 0.0);
     if (volume <= 0) return 0;
 
     if (m_tickRpm > 0) m_mechanicalNoise.mix.valves = 0;
-    return volume * m_mechanicalNoise.step(getTimestep());
+    const double mean = m_mechanicalNoise.step(getTimestep(), m_mechanicalFine);
+    for (double &x : m_mechanicalFine) x *= volume;
+    return volume * mean;
 }
 
 std::vector<DuctFilter::Section> Simulator::intakeSoundSections(int intake) const {

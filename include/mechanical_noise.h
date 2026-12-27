@@ -26,8 +26,12 @@ class MechanicalNoise {
     public:
         void initialize(Engine *engine, double frequency);
 
-        // One step of the simulation: the sound pressure 1 m from the engine (Pa).
-        double step(double dt);
+        // Values of the sound in each step of the simulation. The ticks of valves and the clatter of teeth reach far above
+        // what fits into the simulation's own steps.
+        static constexpr int Fine = 4;
+
+        // One step of the simulation: the sound pressure 1 m from the engine (Pa), on average, and all of it in `fine`.
+        double step(double dt, double fine[Fine]);
 
         // What each source counts for, for tests and for measuring one alone.
         struct Mix {
@@ -45,7 +49,7 @@ class MechanicalNoise {
 
     private:
         // Small steps of the parts in each step of the simulation: a valve on its seat swings at some 5 kHz.
-        static constexpr int SubSteps = 12;
+        static constexpr int SubSteps = 12, Each = SubSteps / Fine;
 
         struct Valve {
             ValveMotion motion;
@@ -70,12 +74,18 @@ class MechanicalNoise {
         void initializeRotary(WankelEngine *engine);
         double rampHeight() const;
         const CamProfile &profileOf(const Camshaft *cam);
-        double pistonStep(int cylinder, double dt);
+        void pistonStep(int cylinder, double dt, double force[Fine]);
         void initializeCastings();
         void addBlock(Casting::Parameters side);
         void addBlockPoints(PistonState &state, double along);
-        void pushBlock(const PistonState &state, double force);
-        double injectorStep(int cylinder, double speed, double dt);
+        // A force on a point of a casting, in each part of the step.
+        struct Forces {
+            int casting, point;
+            double at[Fine];
+        };
+        Forces &pushed(int casting, int point);
+        void pushBlock(const PistonState &state, const double force[Fine]);
+        void injectorStep(int cylinder, double speed, double dt, double force[Fine]);
         double fanStep(double speed, double acceleration, double dt);
 
         Engine *m_engine = nullptr;
@@ -89,11 +99,13 @@ class MechanicalNoise {
         std::map<const Camshaft *, CamProfile> m_profiles;
 
         std::vector<Casting> m_castings;
+        std::vector<Forces> m_forces;
         std::vector<ToothMesh> m_meshes;
         std::vector<int> m_meshPoints;
         double m_dt = 0;
         double m_rotorSealTorque = 0;
         double m_lastSpeed = 0;
+        double m_lastFan = 0;
         bool m_started = false;
 
         // The fan: its blades' places round it (rad), its angle, how far the belt lets it lag and how fast.
