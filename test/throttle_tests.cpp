@@ -23,3 +23,11 @@ TEST(ThrottleTests, ThePlateFollowsTheLeverWithoutAJump) {
     // And after 0.2 s it is open.
     EXPECT_NEAR(last, 0.0, 0.002);
 }
+
+TEST(ThrottleTests, TheLeverThatOpensThePlateSoFar) {
+    DirectThrottleLinkage linkage;
+    linkage.initialize({ 2.0 });
+    for (double lever : { 0.0, 0.02, 0.3, 1.0 }) EXPECT_NEAR(linkage.leverFor(1 - lever * lever), lever, 1e-9);
+    // Shut, and no further.
+    EXPECT_EQ(linkage.leverFor(1.2), 0);
+}

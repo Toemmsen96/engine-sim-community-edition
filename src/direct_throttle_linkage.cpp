@@ -2,6 +2,7 @@
 
 #include "../include/engine.h"
 
+#include <algorithm>
 #include <cmath>
 
 DirectThrottleLinkage::DirectThrottleLinkage() {
@@ -20,6 +21,10 @@ void DirectThrottleLinkage::initialize(const Parameters &params) {
 void DirectThrottleLinkage::setSpeedControl(double s) {
     Throttle::setSpeedControl(s);
     m_target = 1 - std::pow(s, m_gamma);
+}
+
+double DirectThrottleLinkage::leverFor(double position) const {
+    return std::pow(std::clamp(1 - position, 0.0, 1.0), 1 / m_gamma);
 }
 
 void DirectThrottleLinkage::update(double dt, Engine *engine) {

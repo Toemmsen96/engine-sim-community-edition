@@ -94,6 +94,9 @@ class Intake : public Part {
         void endProcess(double dt);
 
         inline double getRunnerFlowRate() const { return m_runnerFlowRate; }
+        double getInputFlowK() const { return m_inputFlowK; }
+        double getIdleFlowK() const { return m_idleFlowK; }
+        double getIdleThrottlePlatePosition() const { return m_idleThrottlePlatePosition; }
         inline double getThrottlePlatePosition() const { return m_idleThrottlePlatePosition * m_throttle; }
         inline double getRunnerLength() const { return m_runnerLength; }
         inline double getPlenumCrossSectionArea() const { return m_crossSectionArea; }

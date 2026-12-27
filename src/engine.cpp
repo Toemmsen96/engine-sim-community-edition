@@ -6,6 +6,7 @@
 #include "../include/fuel.h"
 #include "../include/piston_engine_simulator.h"
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 #include <assert.h>
@@ -167,6 +168,22 @@ void Engine::setSpeedControl(double s) {
 
 double Engine::getSpeedControl() {
     return m_throttle->getSpeedControl();
+}
+
+double Engine::speedControlForAir(double air) const {
+    // At idle the plenum's pressure is so low that the air passes the throttle at the speed of sound.
+    double main = 0, idle = 0, shut = 1;
+    for (int i = 0; i < m_intakeCount; ++i) {
+        main += m_intakes[i].getInputFlowK();
+        idle += m_intakes[i].getIdleFlowK();
+        shut = std::fmin(shut, m_intakes[i].getIdleThrottlePlatePosition());
+    }
+    if (main <= 0 || shut <= 0) return 0;
+    const double T = units::celcius(25.0), hcr = 1.4;
+    const double each = GasSystem::flowRate(1.0, units::pressure(1.0, units::atm), 0.0, T, T, hcr,
+        GasSystem::chokedFlowLimitFor(hcr), GasSystem::chokedFlowRateFor(hcr));
+    const double open = std::clamp((air / each - idle) / main, 0.0, 1.0);
+    return m_throttle->leverFor(std::fmin(std::acos(open) / (constants::pi / 2) / shut, 1.0));
 }
 
 void Engine::setThrottle(double throttle) {

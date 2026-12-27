@@ -17,6 +17,7 @@ public:
 
     virtual void setSpeedControl(double s);
     virtual void update(double dt, Engine *engine);
+    virtual double leverFor(double position) const;
 
 protected:
     double m_gamma;

@@ -83,6 +83,8 @@ class Engine : public Part {
         virtual Crankshaft *getOutputCrankshaft() const;
         virtual void setSpeedControl(double s);
         virtual double getSpeedControl();
+        // The control that lets this much air past the throttles into an engine that runs slowly (mol/s).
+        double speedControlForAir(double air) const;
         virtual void setThrottle(double throttle);
         virtual double getThrottle() const;
         virtual double getThrottlePlateAngle() const;
