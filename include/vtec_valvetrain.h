@@ -3,6 +3,8 @@
 
 #include "valvetrain.h"
 
+#include <vector>
+
 class Engine;
 class VtecValvetrain : public Valvetrain {
 public:
@@ -29,12 +31,18 @@ public:
 
     virtual double intakeValveLift(int cylinder) override;
     virtual double exhaustValveLift(int cylinder) override;
+    virtual Camshaft *intakeCamshaftOf(int cylinder) override;
+    virtual Camshaft *exhaustCamshaftOf(int cylinder) override;
 
     virtual Camshaft *getActiveIntakeCamshaft() override;
     virtual Camshaft *getActiveExhaustCamshaft() override;
 
 private:
     bool isVtecEnabled() const;
+    // The cam that a valve's rocker is locked to. The pins only slide while the valve is shut, so
+    // it changes over there and never jumps from one cam to the other.
+    Camshaft *camshaftOf(int valve, Camshaft *camshaft, Camshaft *vtecCamshaft, int cylinder);
+    std::vector<char> m_isLocked;
 
     Camshaft *m_intakeCamshaft;
     Camshaft *m_exhaustCamshaft;

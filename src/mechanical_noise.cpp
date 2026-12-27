@@ -27,6 +27,8 @@ namespace {
     constexpr double PascalPerFanForce = 4.5e-13;
 
     // Between -1 and 1, spread evenly and the same every time: how far a part is off what it was meant to be.
+    constexpr double PistonLoss = 0.7, PistonOil = 0.12;
+
     double spread(int i) {
         const double x = (i + 1) * 0.6180339887498949;
         return 2 * (x - std::floor(x)) - 1;
@@ -323,9 +325,10 @@ double MechanicalNoise::pistonStep(int cylinder, double dt) {
     const double onRod = pressure * bank->boreSurfaceArea() + state.mass * acceleration;
     const double sideways = onRod * aside / along;
 
-    // Skirt and bore bend some, with oil between them.
+    // Skirt and bore bend some, with oil between them. The oil has to get out of the way of the skirt, the harder the
+    // less room is left, so the piston lands on it and doesn't ring.
     constexpr double Stiffness = 4.0e7, Film = 400.0;
-    const double damping = 2 * 0.25 * std::sqrt(Stiffness * state.mass);
+    const double damping = 2 * PistonLoss * std::sqrt(Stiffness * state.mass);
     const double room = 0.5 * m_params.pistonClearance * (1 + 0.15 * spread(cylinder));
 
     double sum = 0;
@@ -334,7 +337,8 @@ double MechanicalNoise::pistonStep(int cylinder, double dt) {
         double contact = 0;
         if (state.at > room) contact = std::fmin(-Stiffness * (state.at - room) - damping * state.speed, 0.0);
         else if (state.at < -room) contact = std::fmax(-Stiffness * (state.at + room) - damping * state.speed, 0.0);
-        const double film = -Film * state.speed;
+        const double left = std::fmax(room - std::abs(state.at), 0.0) / room;
+        const double film = -(Film + damping * std::exp(-left / PistonOil)) * state.speed;
         state.speed += (sideways + contact + film) / state.mass * step;
         state.at += state.speed * step;
         sum -= contact + film;
@@ -417,7 +421,7 @@ double MechanicalNoise::step(double dt) {
         for (Valve &valve : m_valves) {
             const Piston *piston = m_engine->getPiston(valve.cylinder);
             CylinderHead *cylinderHead = m_engine->getHead(piston->getCylinderBank()->getIndex());
-            Camshaft *cam = (valve.side == 0) ? cylinderHead->getIntakeCamshaft() : cylinderHead->getExhaustCamshaft();
+            Camshaft *cam = cylinderHead->camshaftOf(piston->getCylinderIndex(), valve.side == 0);
             const CamProfile &profile = profileOf(cam);
             double angle = std::fmod(cam->getAngle() + cam->getLobeCenterline(piston->getCylinderIndex()), 2 * constants::pi);
             if (angle < 0) angle += 2 * constants::pi;

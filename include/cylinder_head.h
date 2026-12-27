@@ -48,6 +48,7 @@ class CylinderHead : public Part {
         double intakeFlowRate(int cylinder) const;
         double exhaustFlowRate(int cylinder) const;
         double intakeValveLift(int cylinder) const;
+        Camshaft *camshaftOf(int cylinder, bool isIntake) const;
         double exhaustValveLift(int cylinder) const;
 
         inline ExhaustSystem *getExhaustSystem(int cylinderIndex) const { return m_cylinders[cylinderIndex].exhaustSystem; }

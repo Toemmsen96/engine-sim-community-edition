@@ -3,9 +3,11 @@
 #include "../include/camshaft.h"
 #include "../include/casting.h"
 #include "../include/constants.h"
+#include "../include/engine.h"
 #include "../include/injector_needle.h"
 #include "../include/tooth_mesh.h"
 #include "../include/valve_motion.h"
+#include "../include/vtec_valvetrain.h"
 
 #include <algorithm>
 #include <cmath>
@@ -227,4 +229,65 @@ TEST(MechanicalNoiseTests, ACastingGivesWayToASlowForceInSilence) {
         }
     }
     EXPECT_GT(high, 200 * low);
+}
+
+TEST(MechanicalNoiseTests, AValveNeverJumpsFromOneVtecCamToTheOther) {
+    struct Turning : Engine {
+        bool isFast = false;
+        double getManifoldPressure() const override { return units::pressure(1.0, units::atm); }
+        double getSpeed() const override { return isFast ? 700 : 300; }
+        double getThrottle() const override { return 0; }
+    } engine;
+
+    Function low, high;
+    low.initialize(1, 0.1);
+    high.initialize(1, 0.1);
+    for (int i = -20; i <= 20; ++i) {
+        const double x = i / 20.0, shape = std::pow(std::cos(0.5 * constants::pi * x), 2.0);
+        low.addSample(0.9 * x, 0.007 * shape);
+        high.addSample(1.2 * x, 0.012 * shape);
+    }
+    Crankshaft crankshaft;
+    Crankshaft::Parameters crankshaftParams{};
+    crankshaftParams.rodJournals = 1;
+    crankshaft.initialize(crankshaftParams);
+    Camshaft lowCam, highCam;
+    Camshaft::Parameters camParams;
+    camParams.lobes = 1;
+    camParams.crankshaft = &crankshaft;
+    camParams.lobeProfile = &low;
+    lowCam.initialize(camParams);
+    camParams.lobeProfile = &high;
+    highCam.initialize(camParams);
+    lowCam.setLobeCenterline(0, 0);
+    highCam.setLobeCenterline(0, 0);
+
+    VtecValvetrain valvetrain;
+    VtecValvetrain::Parameters params{};
+    params.minRpm = 500;
+    params.intakeCamshaft = params.exhaustCamshaft = &lowCam;
+    params.vtecIntakeCamshaft = params.vtexExhaustCamshaft = &highCam;
+    params.engine = &engine;
+    valvetrain.initialize(params);
+
+    double last = valvetrain.intakeValveLift(0), most = 0, step = 0;
+    // The lobes' noses are a little rounder than their samples.
+    EXPECT_NEAR(last, 0.007, 1e-4);
+    // The speed for the other cam is reached with the valve wide open.
+    for (double angle = 0; angle < 4 * constants::pi; angle += 0.005) {
+        engine.isFast = angle > 0.3;
+        crankshaft.m_body.theta = angle;
+        const double lift = valvetrain.intakeValveLift(0);
+        step = std::max(step, std::abs(lift - last));
+        if (angle > 2 * constants::pi) most = std::max(most, lift);
+        last = lift;
+    }
+    EXPECT_LT(step, 1e-4);
+    EXPECT_NEAR(most, 0.012, 1e-4);
+
+    lowCam.destroy();
+    highCam.destroy();
+    crankshaft.destroy();
+    low.destroy();
+    high.destroy();
 }

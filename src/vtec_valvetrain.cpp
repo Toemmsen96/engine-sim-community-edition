@@ -34,16 +34,30 @@ void VtecValvetrain::initialize(const Parameters &parameters) {
     m_engine = parameters.engine;
 }
 
+Camshaft *VtecValvetrain::camshaftOf(int valve, Camshaft *camshaft, Camshaft *vtecCamshaft, int cylinder) {
+    if (valve >= static_cast<int>(m_isLocked.size())) m_isLocked.resize(valve + 1, isVtecEnabled());
+    constexpr double Shut = 1.0e-5;     // m
+    const bool isLocked = m_isLocked[valve];
+    if (isLocked != isVtecEnabled() && camshaft->valveLift(cylinder) < Shut && vtecCamshaft->valveLift(cylinder) < Shut) {
+        m_isLocked[valve] = !isLocked;
+    }
+    return m_isLocked[valve] ? vtecCamshaft : camshaft;
+}
+
+Camshaft *VtecValvetrain::intakeCamshaftOf(int cylinder) {
+    return camshaftOf(2 * cylinder, m_intakeCamshaft, m_vtecIntakeCamshaft, cylinder);
+}
+
+Camshaft *VtecValvetrain::exhaustCamshaftOf(int cylinder) {
+    return camshaftOf(2 * cylinder + 1, m_exhaustCamshaft, m_vtecExhaustCamshaft, cylinder);
+}
+
 double VtecValvetrain::intakeValveLift(int cylinder) {
-    return isVtecEnabled()
-        ? m_vtecIntakeCamshaft->valveLift(cylinder)
-        : m_intakeCamshaft->valveLift(cylinder);
+    return intakeCamshaftOf(cylinder)->valveLift(cylinder);
 }
 
 double VtecValvetrain::exhaustValveLift(int cylinder) {
-    return isVtecEnabled()
-        ? m_vtecExhaustCamshaft->valveLift(cylinder)
-        : m_exhaustCamshaft->valveLift(cylinder);
+    return exhaustCamshaftOf(cylinder)->valveLift(cylinder);
 }
 
 Camshaft *VtecValvetrain::getActiveIntakeCamshaft() {

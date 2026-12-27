@@ -9,6 +9,9 @@ public:
 
     virtual double intakeValveLift(int cylinder) = 0;
     virtual double exhaustValveLift(int cylinder) = 0;
+    // The cam that opens this cylinder's valve just now.
+    virtual Camshaft *intakeCamshaftOf(int) { return getActiveIntakeCamshaft(); }
+    virtual Camshaft *exhaustCamshaftOf(int) { return getActiveExhaustCamshaft(); }
 
     virtual Camshaft *getActiveIntakeCamshaft() = 0;
     virtual Camshaft *getActiveExhaustCamshaft() = 0;

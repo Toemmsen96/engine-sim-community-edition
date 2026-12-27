@@ -107,3 +107,7 @@ Camshaft *CylinderHead::getExhaustCamshaft() {
 Camshaft *CylinderHead::getIntakeCamshaft() {
     return m_valvetrain->getActiveIntakeCamshaft();
 }
+
+Camshaft *CylinderHead::camshaftOf(int cylinder, bool isIntake) const {
+    return isIntake ? m_valvetrain->intakeCamshaftOf(cylinder) : m_valvetrain->exhaustCamshaftOf(cylinder);
+}
