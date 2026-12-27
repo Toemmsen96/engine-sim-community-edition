@@ -187,7 +187,7 @@ public node mazda_13b_rew {
         velocity_decay: 0.5,
 
         // Through the intercooler and the air-flow meter to the airbox. Estimated sizes.
-        audio_volume: 1.2,
+        audio_volume: 3.0,
         intake_tube_length: 0.8 * units.m,
         intake_tube_diameter: 7.0 * units.cm,
         airbox_length: 0.35 * units.m,
