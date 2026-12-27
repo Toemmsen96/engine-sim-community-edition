@@ -131,7 +131,11 @@ public node peugeot_xu9ja {
         // A thin aluminium block with wet liners and solid tappets: a rattly four.
         mechanical_volume: 0.9,
         // A toothed belt drives the cam, so no chain whines.
-        timing_chain_teeth: 0
+        timing_chain_teeth: 0,
+        // Solid tappets with shims; the clearances of the valves and of the pistons in their liners are estimates.
+        valve_lash: 0.3 * units.mm,
+        valves_per_port: 1,
+        piston_clearance: 0.07 * units.mm
     )
 
     label bore(83.0 * units.mm)
@@ -302,3 +306,6 @@ public node peugeot_xu9ja {
 public node main {
     set_engine(peugeot_xu9ja())
 }
+
+// Defining main doesn't run it; the game compiles this file on its own, so it is called here.
+main()

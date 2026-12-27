@@ -30,15 +30,19 @@ class WankelEngineSimulator : public Simulator {
 
         virtual double getAverageOutputSignal() const override;
 
+        virtual int fluidStepCount() const override { return m_fluidSimulationSteps; }
+        virtual void beginFluidStep(int i) override;
+        virtual void endFluidStep(int i) override;
+
     protected:
-        virtual void simulateStep_() override;
+        virtual void beginStep_() override;
+        virtual void endStep_() override;
+        virtual void collectPipes() override;
         virtual void writeToSynthesizer() override;
 
         void placeAndInitialize();
         void initializeDelayFilters();
-        void writeMechanicalNoise(int channel, double attenuation);
         double smoothWave(double *state, double wave) const;
-        double contact(double *state, double force, double frequency) const;
 
     protected:
         DelayFilter *m_delayFilters;
@@ -61,17 +65,14 @@ class WankelEngineSimulator : public Simulator {
         std::vector<double> m_intakeStepFlow;
         std::vector<double> m_waveFilter;
         std::vector<double> m_intakeWaveFilter;
-        std::vector<double> m_mechanicalFilter;
         std::vector<double> m_outletMach;
-        // Each chamber's pressure and its rate of change the step before, three per rotor.
-        std::vector<double> m_lastPressure;
-        std::vector<double> m_lastPressureRate;
+        std::vector<double> m_radiatedFlow;
+        std::vector<double> m_mouthFlow;
 
         int m_delayFilterFrequency;
         int m_fluidSimulationSteps;
 
         static constexpr double WaveCutoffShare = 0.125;
-        static constexpr double BlockContact = 800.0;
 };
 
 #endif /* ATG_ENGINE_SIM_WANKEL_ENGINE_SIMULATOR_H */

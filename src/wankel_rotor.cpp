@@ -195,5 +195,6 @@ double WankelRotor::calculateChamberPerimeter(int chamber, const WankelRotorHous
         prev_y = y;
     }
 
-    return ((prev_x * b_y - prev_y * b_x) + sum) * 0.5 + housingWall + flankWall;
+    // The two side plates, each as large as the chamber's cross section, and the walls between them.
+    return ((prev_x * b_y - prev_y * b_x) + sum) + housingWall + flankWall;
 }

@@ -142,7 +142,10 @@ public node toyota_2jz {
         // A smooth, heavy iron six with bucket tappets.
         mechanical_volume: 0.55,
         // A toothed belt drives the cams, so no chain whines.
-        timing_chain_teeth: 0
+        timing_chain_teeth: 0,
+        // Solid tappets with shims: 0.20 mm for the inlet and 0.25 mm for the exhaust valves
+        // (everycalculators.com/2jz-valve-shim-calculator.html).
+        valve_lash: 0.22 * units.mm
     )
 
     label bore(86.0 * units.mm)
@@ -330,3 +333,6 @@ public node toyota_2jz {
 public node main {
     set_engine(toyota_2jz())
 }
+
+// Defining main doesn't run it; the game compiles this file on its own, so it is called here.
+main()

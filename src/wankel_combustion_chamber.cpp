@@ -36,6 +36,8 @@ WankelCombustionChamber::WankelCombustionChamber() {
     m_primaryLength = 0;
     m_soundAttenuation = 1.0;
     m_sparkPlugAngle = 0;
+    m_trailingPlugAngle = 0;
+    m_trailingPlugDelay = -1;
     m_nBurntFuel = 0;
 
     m_flankSpeed = nullptr;
@@ -58,6 +60,8 @@ void WankelCombustionChamber::initialize(const Parameters &params) {
     m_primaryLength = params.primaryLength;
     m_soundAttenuation = params.soundAttenuation;
     m_sparkPlugAngle = params.sparkPlugAngle;
+    m_trailingPlugAngle = params.trailingPlugAngle;
+    m_trailingPlugDelay = params.trailingPlugDelay;
     m_random.seed(0x9e3779b9u + 7919u * static_cast<unsigned int>(params.index));
 
     for (int i = 0; i < 3; ++i) {
@@ -68,23 +72,78 @@ void WankelCombustionChamber::initialize(const Parameters &params) {
         m_chambers[i].setGeometry(0.5, 0.5, 1.0, 0.0);
     }
 
-    const double runnerLength = m_intake->getRunnerLength();
-    m_intakeRunner.initialize(
-        units::pressure(1.0, units::atm),
-        m_intakeRunnerCrossSectionArea * runnerLength,
-        units::celcius(25.0));
-    m_intakeRunner.setGeometry(runnerLength, std::sqrt(m_intakeRunnerCrossSectionArea), 1.0, 0.0);
-
-    m_exhaustRunnerLength = m_exhaust->getPrimaryTubeLength() + m_primaryLength;
-    m_exhaustRunnerDiameter = std::sqrt(4 * m_exhaustCrossSectionArea / constants::pi);
-    m_exhaustRunner.initialize(
-        units::pressure(1.0, units::atm),
-        m_exhaustCrossSectionArea * m_exhaustRunnerLength,
-        units::celcius(25.0));
-    m_exhaustRunner.setGeometry(m_exhaustRunnerLength, std::sqrt(m_exhaustCrossSectionArea), 1.0, 0.0);
+    initializePipes();
+    findIntakeTdc();
 
     m_flankSpeed = new double[StateSamples]();
     m_flankSpeedSum = 0;
+}
+
+void WankelCombustionChamber::initializePipes() {
+    // How much of the way from the chamber to the runner's end the port takes: what stands in it joins the chambers
+    // that it is open to.
+    constexpr double PortLength = units::distance(3.0, units::cm);
+
+    const double atmosphere = units::pressure(1.0, units::atm);
+    const auto setUp = [&](RunnerPipe &pipe, GasSystem &gas, PipeModel model, double length, double area, double wall, bool intake) {
+        double inPort = length;
+        if (model != PipeModel::Lumped) {
+            inPort = std::min(PortLength, 0.5 * length);
+            pipe.initialize(model, length - inPort, area, wall, intake);
+        }
+        else {
+            pipe.initialize(model, 0, area, wall, intake);
+        }
+        gas.initialize(atmosphere, area * inPort, units::celcius(25.0));
+        gas.setGeometry(inPort, std::sqrt(area), 1.0, 0.0);
+    };
+
+    setUp(m_intakePipe, m_intakeRunner, m_intake->getPipeModel(), m_intake->getRunnerLength(),
+        m_intakeRunnerCrossSectionArea, units::celcius(60.0), true);
+    m_exhaustRunnerLength = m_exhaust->getPrimaryTubeLength() + m_primaryLength;
+    m_exhaustRunnerDiameter = std::sqrt(4 * m_exhaustCrossSectionArea / constants::pi);
+    setUp(m_exhaustPipe, m_exhaustRunner, m_exhaust->getPipeModel(), m_exhaustRunnerLength,
+        m_exhaustCrossSectionArea, 700.0, false);
+}
+
+// Each chamber is smallest twice in its cycle: once facing the spark plug, where it fires, and once at the other side
+// of the housing, between the exhaust and the intake.
+void WankelCombustionChamber::findIntakeTdc() {
+    Crankshaft *crankshaft = m_rotor->getCrankshaft();
+    const double shaftAngle = crankshaft->m_body.theta, rotorAngle = m_rotor->m_body.theta;
+    const double x = m_rotor->m_body.p_x, y = m_rotor->m_body.p_y;
+
+    double least = 1e9;
+    constexpr int Samples = 1080;
+    for (int i = 0; i < Samples; ++i) {
+        crankshaft->m_body.theta = -i * crankshaft->getCycleLength() / Samples + crankshaft->getTdc();
+        m_rotor->m_body.theta = m_rotor->getAngle();
+        crankshaft->getRodJournalPositionGlobal(m_rotor->getRodJournal(), &m_rotor->m_body.p_x, &m_rotor->m_body.p_y);
+
+        double apex[3];
+        getApexAngles(apex);
+        const double span = positiveAngularDistance(apex[0], apex[1]);
+        if (positiveAngularDistance(apex[0], m_sparkPlugAngle) <= span) continue;
+
+        const double volume = m_rotor->getChamberVolume(0);
+        if (volume < least) {
+            least = volume;
+            m_intakeTdc = crankshaft->getCycleAngle();
+        }
+    }
+
+    crankshaft->m_body.theta = shaftAngle;
+    m_rotor->m_body.theta = rotorAngle;
+    m_rotor->m_body.p_x = x;
+    m_rotor->m_body.p_y = y;
+}
+
+// Where along the chamber a plug faces it: 0 at its first apex, 1 at the next.
+double WankelCombustionChamber::plugPosition(const double *apex, int chamber, double plugAngle) const {
+    const double span = positiveAngularDistance(apex[chamber], apex[(chamber + 1) % 3]);
+    const double at = positiveAngularDistance(apex[chamber], plugAngle);
+    // Just outside the chamber on either side counts as at its end.
+    return (at <= span) ? at / span : (at - span < 2 * constants::pi - at) ? 1.0 : 0.0;
 }
 
 void WankelCombustionChamber::destroy() {
@@ -183,6 +242,11 @@ void WankelCombustionChamber::ignite() {
         std::fmin(mix.p_fuel, mix.p_o2 / m_fuel->getMolecularAfr())
         * m_fuel->getMolecularMass() * m_fuel->getEnergyDensity() * flame.efficiency;
     flame.along = flame.across = flame.deep = 0;
+    flame.plug[0] = plugPosition(apex, c, m_sparkPlugAngle);
+    flame.reach[0] = flame.reach[1] = 0;
+    flame.plugLit[0] = true;
+    flame.plugLit[1] = false;
+    flame.untilTrailing = m_trailingPlugDelay;
     flame.massBurned = 0;
     m_lit[c] = true;
 }
@@ -224,8 +288,8 @@ void WankelCombustionChamber::burn(int chamber, double dt) {
     const double volume = gas.volume();
     const double flankArea = m_rotor->getFlankArea();
     const double depth = m_rotor->getDepth();
-    // The plug sits partway along the chamber, so the flame runs both ways, as it does across.
-    const double along = 0.5 * flankArea / depth;
+    // The flame runs both ways along the chamber from each plug, as it does across.
+    const double along = flankArea / depth;
     const double across = 0.5 * depth;
     const double deep = volume / flankArea;
 
@@ -243,7 +307,24 @@ void WankelCombustionChamber::burn(int chamber, double dt) {
         burningVelocity * (1.0 + (densityRatio - 1.0) * (1.0 - burnedVolumeShare));
     const double step = dt * flameSpeed;
 
-    flame.along = std::fmin(flame.along + step / along, 1.0);
+    if (m_trailingPlugDelay >= 0 && !flame.plugLit[1]) {
+        flame.untilTrailing -= std::abs(m_rotor->getCrankshaft()->m_body.v_theta) * dt;
+        if (flame.untilTrailing <= 0) {
+            double apex[3];
+            getApexAngles(apex);
+            flame.plug[1] = plugPosition(apex, chamber, m_trailingPlugAngle);
+            flame.plugLit[1] = true;
+        }
+    }
+    double from[2] = { 0, 0 }, to[2] = { 0, 0 };
+    for (int i = 0; i < 2; ++i) {
+        if (!flame.plugLit[i]) continue;
+        flame.reach[i] += step / along;
+        from[i] = std::fmax(flame.plug[i] - flame.reach[i], 0.0);
+        to[i] = std::fmin(flame.plug[i] + flame.reach[i], 1.0);
+    }
+    const double both = std::fmax(std::fmin(to[0], to[1]) - std::fmax(from[0], from[1]), 0.0);
+    flame.along = std::fmin((to[0] - from[0]) + (to[1] - from[1]) - both, 1.0);
     flame.across = std::fmin(flame.across + step / across, 1.0);
     flame.deep = std::fmin(flame.deep + step / std::fmax(deep, 1e-4), 1.0);
     const double y_b = flame.along * flame.across * flame.deep;
@@ -262,35 +343,136 @@ void WankelCombustionChamber::burn(int chamber, double dt) {
 }
 
 void WankelCombustionChamber::flow(double dt) {
+    beginFlow(dt);
+    if (m_intakePipe.isPiped()) m_intakePipe.runAlone();
+    if (m_exhaustPipe.isPiped()) m_exhaustPipe.runAlone();
+    endFlow(dt);
+}
+
+void WankelCombustionChamber::beginFlow(double dt) {
+    if (m_intakePipe.isPiped()) {
+        // From the plenum to the port. The charge in it is the plenum's, but what a chamber pushed back into it lies at
+        // the port and is drawn in first.
+        GasPipe::End plenum;
+        plenum.type = GasPipe::End::Type::Volume;
+        plenum.volume = &m_intake->m_system;
+        plenum.mix = m_intake->m_system.mix();
+        GasPipe::End port;
+        port.type = GasPipe::End::Type::Volume;
+        port.volume = &m_intakeRunner;
+        port.mix = (m_blownBack.moles > 0) ? m_blownBack.mix : plenum.mix;
+        m_intakePipe.prepare(dt, plenum, port);
+    }
+    else {
+        GasSystem::FlowParameters flowParams;
+        flowParams.dt = dt;
+        flowParams.direction_x = 1.0;
+        flowParams.direction_y = 0.0;
+        flowParams.k_flow = m_intake->getRunnerFlowRate();
+        flowParams.crossSectionArea_0 = m_intake->getPlenumCrossSectionArea();
+        flowParams.crossSectionArea_1 = m_intakeRunnerCrossSectionArea;
+        flowParams.system_0 = &m_intake->m_system;
+        flowParams.system_1 = &m_intakeRunner;
+        GasSystem::flow(flowParams);
+        m_intakeRunner.dissipateExcessVelocity();
+    }
+
+    if (m_exhaustPipe.isPiped()) {
+        GasPipe::End port;
+        port.type = GasPipe::End::Type::Volume;
+        port.volume = &m_exhaustRunner;
+        GasPipe::End collector;
+        collector.type = GasPipe::End::Type::Volume;
+        collector.volume = m_exhaust->getSystem();
+        m_exhaustPipe.prepare(dt, port, collector);
+    }
+}
+
+void WankelCombustionChamber::endFlow(double dt) {
+    if (m_intakePipe.isPiped()) {
+        m_intakePipe.finish();
+        m_blownBack.count(m_intakePipe.outOfEnd(), m_intakeRunner.mix(), m_intakePipe.moles());
+        m_intakeRunner.dissipateExcessVelocity();
+    }
+    if (m_exhaustPipe.isPiped()) {
+        m_exhaustPipe.finish();
+        m_lastTimestepCollectorFlow += m_exhaustPipe.outOfEnd();
+        m_exhaustRunner.dissipateExcessVelocity();
+    }
+
+    portFlow(dt);
+
+    if (!m_exhaustPipe.isPiped()) {
+        GasSystem::FlowParameters flowParams;
+        flowParams.dt = dt;
+        flowParams.k_flow = m_exhaust->getPrimaryFlowRate();
+        flowParams.crossSectionArea_0 = m_exhaustCrossSectionArea;
+        flowParams.crossSectionArea_1 = m_exhaust->getCollectorCrossSectionArea();
+        flowParams.direction_x = 1.0;
+        flowParams.direction_y = 0.0;
+        flowParams.system_0 = &m_exhaustRunner;
+        flowParams.system_1 = m_exhaust->getSystem();
+        const double collectorFlow = GasSystem::flow(flowParams);
+        m_lastTimestepCollectorFlow += collectorFlow;
+
+        // Heat lost to the walls of the exhaust runner, as in the cylinders' runners.
+        const double exhaustHeatTransfer = m_engine->getExhaustHeatTransfer();
+        m_exhaustHeatFlow += 0.5 * (std::abs(m_portExhaustFlow) + std::abs(collectorFlow));
+        if (exhaustHeatTransfer > 0 && ++m_exhaustHeatStep >= wall_heat::PipeStepInterval) {
+            const double stepTime = dt * m_exhaustHeatStep;
+            const double molarRate = m_exhaustHeatFlow / stepTime;
+            m_exhaustHeatStep = 0;
+            m_exhaustHeatFlow = 0;
+            const double h = exhaustHeatTransfer * wall_heat::pipe(
+                &m_exhaustRunner, molarRate, m_exhaustCrossSectionArea, m_exhaustRunnerDiameter);
+            wall_heat::exchange(
+                &m_exhaustRunner,
+                h,
+                constants::pi * m_exhaustRunnerDiameter * m_exhaustRunnerLength,
+                m_engine->getExhaustWallTemperature(),
+                stepTime);
+        }
+    }
+
+    m_intakeRunner.updateVelocity(dt, m_intake->getVelocityDecay());
+    m_exhaustRunner.updateVelocity(dt, m_exhaust->getVelocityDecay());
+    for (int i = 0; i < 3; ++i) {
+        m_chambers[i].updateVelocity(dt, 0.5);
+        m_chambers[i].dissipateExcessVelocity();
+    }
+
+    loseHeat(dt);
+}
+
+// Through the ports, and past the apex seals.
+void WankelCombustionChamber::portFlow(double dt) {
     GasSystem::FlowParameters flowParams;
     flowParams.dt = dt;
-    flowParams.direction_x = 1.0;
-    flowParams.direction_y = 0.0;
-
-    flowParams.k_flow = m_intake->getRunnerFlowRate();
-    flowParams.crossSectionArea_0 = m_intake->getPlenumCrossSectionArea();
-    flowParams.crossSectionArea_1 = m_intakeRunnerCrossSectionArea;
-    flowParams.system_0 = &m_intake->m_system;
-    flowParams.system_1 = &m_intakeRunner;
-    GasSystem::flow(flowParams);
-    m_intakeRunner.dissipateExcessVelocity();
 
     double apex[3];
     getApexAngles(apex);
+    const double cycle = m_rotor->getCrankshaft()->getCycleLength();
+    const double cycleAngle = m_rotor->getCrankshaft()->getCycleAngle();
 
-    double exhaustFlow = 0;
+    m_portExhaustFlow = 0;
     for (int i = 0; i < 3; ++i) {
         const double a0 = apex[i], a1 = apex[(i + 1) % 3];
         const double span = positiveAngularDistance(a0, a1);
 
         for (int j = 0; j < m_housing->getPortCount(); ++j) {
             const WankelPeripheralPort *port = m_housing->getPort(j);
-            const double overlap = angularOverlap(a0, a1, port->getStartAngle(), port->getEndAngle());
-            if (overlap == 0) continue;
+            if (port->isSide()) {
+                flowParams.k_flow = port->sideFlowRate(positiveMod(cycleAngle - m_intakeTdc - i * 2 * constants::pi, cycle));
+                m_rotor->getFlankNormal(i, &flowParams.direction_x, &flowParams.direction_y);
+            }
+            else {
+                const double overlap = angularOverlap(a0, a1, port->getStartAngle(), port->getEndAngle());
+                flowParams.k_flow = (overlap == 0) ? 0 : port->getFlowRate()->sampleLinear(overlap / span);
+                port->getDirection(&flowParams.direction_x, &flowParams.direction_y);
+            }
+            if (flowParams.k_flow <= 0) continue;
 
             const bool exhaust = port->getRunner() == &m_exhaustRunner;
-            port->getDirection(&flowParams.direction_x, &flowParams.direction_y);
-            flowParams.k_flow = port->getFlowRate()->sampleLinear(overlap / span);
             flowParams.crossSectionArea_0 = m_rotor->getFlankArea();
             flowParams.crossSectionArea_1 = exhaust ? m_exhaustCrossSectionArea : m_intakeRunnerCrossSectionArea;
             flowParams.system_0 = &m_chambers[i];
@@ -301,7 +483,7 @@ void WankelCombustionChamber::flow(double dt) {
             port->getRunner()->dissipateExcessVelocity();
             if (exhaust) {
                 m_lastTimestepExhaustFlow[i] += flow;
-                exhaustFlow += flow;
+                m_portExhaustFlow += flow;
             }
             else {
                 m_lastTimestepIntakeFlow[i] -= flow;
@@ -309,45 +491,31 @@ void WankelCombustionChamber::flow(double dt) {
         }
     }
 
-    flowParams.k_flow = m_exhaust->getPrimaryFlowRate();
-    flowParams.crossSectionArea_0 = m_exhaustCrossSectionArea;
-    flowParams.crossSectionArea_1 = m_exhaust->getCollectorCrossSectionArea();
-    flowParams.direction_x = 1.0;
-    flowParams.direction_y = 0.0;
-    flowParams.system_0 = &m_exhaustRunner;
-    flowParams.system_1 = m_exhaust->getSystem();
-    const double collectorFlow = GasSystem::flow(flowParams);
-    m_lastTimestepCollectorFlow += collectorFlow;
-
-    // Heat lost to the walls of the exhaust runner, as in the cylinders' runners.
-    const double exhaustHeatTransfer = m_engine->getExhaustHeatTransfer();
-    m_exhaustHeatFlow += 0.5 * (std::abs(exhaustFlow) + std::abs(collectorFlow));
-    if (exhaustHeatTransfer > 0 && ++m_exhaustHeatStep >= wall_heat::PipeStepInterval) {
-        const double stepTime = dt * m_exhaustHeatStep;
-        const double molarRate = m_exhaustHeatFlow / stepTime;
-        m_exhaustHeatStep = 0;
-        m_exhaustHeatFlow = 0;
-        const double h = exhaustHeatTransfer * wall_heat::pipe(
-            &m_exhaustRunner, molarRate, m_exhaustCrossSectionArea, m_exhaustRunnerDiameter);
-        wall_heat::exchange(
-            &m_exhaustRunner,
-            h,
-            constants::pi * m_exhaustRunnerDiameter * m_exhaustRunnerLength,
-            m_engine->getExhaustWallTemperature(),
-            stepTime);
-    }
-
-    m_intakeRunner.updateVelocity(dt, m_intake->getVelocityDecay());
-    m_exhaustRunner.updateVelocity(dt, m_exhaust->getVelocityDecay());
+    // The apex seals leak from each chamber into the next.
+    const double leakage = m_engine->getApexSealLeakage();
+    if (leakage <= 0) return;
     for (int i = 0; i < 3; ++i) {
-        m_chambers[i].updateVelocity(dt, 0.5);
-        m_chambers[i].dissipateExcessVelocity();
+        flowParams.k_flow = leakage;
+        flowParams.direction_x = 1.0;
+        flowParams.direction_y = 0.0;
+        flowParams.crossSectionArea_0 = flowParams.crossSectionArea_1 = m_rotor->getFlankArea();
+        flowParams.system_0 = &m_chambers[i];
+        flowParams.system_1 = &m_chambers[(i + 1) % 3];
+        GasSystem::flow(flowParams);
     }
+}
 
-    // Heat lost to the housing and the rotor's faces.
-    const double h = m_engine->getHeatTransferCoefficient();
+// Heat lost to the housing and the rotor's faces.
+void WankelCombustionChamber::loseHeat(double dt) {
     const double T_block = m_engine->getBlockTemperature();
+    const double heatTransfer = m_engine->getCylinderHeatTransfer();
     for (int i = 0; i < 3; ++i) {
+        // Woschni's correlation, as in a cylinder: the rotor's width for the bore, and the speed of its centre, which
+        // sweeps the gas along as a piston would.
+        const double h = (heatTransfer > 0)
+            ? heatTransfer * wall_heat::woschni(
+                m_rotor->getDepth(), m_chambers[i].pressure(), m_chambers[i].temperature(), m_flankSpeedSum / StateSamples)
+            : m_engine->getHeatTransferCoefficient();
         wall_heat::exchange(&m_chambers[i], h, m_rotor->getChamberPerimeter(i), T_block, dt);
     }
 }

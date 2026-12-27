@@ -30,6 +30,8 @@ namespace es_script {
             double intakeRunnerCrossSectionArea;
             double exhaustCrossSectionArea;
             double sparkPlugAngle;
+            double trailingPlugAngle = 0.0;
+            double trailingPlugDelay = -1.0;
         };
 
     public:
@@ -88,6 +90,7 @@ namespace es_script {
             rotorParameters.housingResolution = m_housingResolution;
             rotorParameters.heatTransferCoefficient = m_heatTransferCoefficient;
             rotorParameters.blockTemperature = m_blockTemperature;
+            rotorParameters.apexSealLeakage = m_apexSealLeakage;
             engine->initializeRotors(rotorParameters);
 
             for (int i = 0; i < rotorCount; ++i) {
@@ -133,6 +136,8 @@ namespace es_script {
                 chamberParameters.primaryLength = rotor.primaryLength;
                 chamberParameters.soundAttenuation = rotor.soundAttenuation;
                 chamberParameters.sparkPlugAngle = rotor.sparkPlugAngle;
+                chamberParameters.trailingPlugAngle = rotor.trailingPlugAngle;
+                chamberParameters.trailingPlugDelay = rotor.trailingPlugDelay;
                 chamber->initialize(chamberParameters);
 
                 rotor.intakePort->generate(housing->getPort(0), &chamber->m_intakeRunner, &context);
@@ -143,11 +148,16 @@ namespace es_script {
         }
 
     protected:
+        virtual void registerParts() override {
+            addInput("rotor_gear_teeth", &m_parameters.mechanics.rotorGearTeeth);
+        }
+
         virtual void registerInputs() {
             addInput("rotor_calculation_quality", &m_rotorCalculationQuality);
             addInput("rotor_housing_resolution", &m_housingResolution);
             addInput("heat_transfer_coefficient", &m_heatTransferCoefficient);
             addInput("block_temperature", &m_blockTemperature);
+            addInput("apex_seal_leakage", &m_apexSealLeakage);
 
             EngineNode::registerInputs();
         }
@@ -156,6 +166,7 @@ namespace es_script {
         int m_housingResolution = 256;
         double m_heatTransferCoefficient = 1000.0;
         double m_blockTemperature = units::celcius(190.0);
+        double m_apexSealLeakage = 0.0;
 
         std::vector<Rotor> m_rotors;
     };

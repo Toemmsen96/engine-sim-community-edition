@@ -99,6 +99,13 @@ private node _engine => __engine_sim__engine {
     input combustion_variation [float];
     input mechanical_volume [float];
     input timing_chain_teeth [float];
+    input timing_gear_teeth [float];
+    input valve_lash [float];
+    input valves_per_port [float];
+    input valve_mass [float];
+    input valvetrain_stiffness [float];
+    input injector_needle_mass [float];
+    input piston_clearance [float];
     input accessory_volume [float];
     input pipe_model [string];
 
@@ -133,6 +140,20 @@ public node engine {
     input mechanical_volume: 0.0;
     // The crank sprocket's teeth of a timing chain, which whines with the mechanical noise: 0 for a belt.
     input timing_chain_teeth: 0.0;
+    // The crank gear's teeth where gears drive the cams instead.
+    input timing_gear_teeth: 0.0;
+    // The clearance between cam and valve: 0 for hydraulic lifters. The wider it is, the louder the valves tick.
+    input valve_lash: 0.0;
+    // Valves on each side of a cylinder.
+    input valves_per_port: 2;
+    // All that moves with an intake valve: 0 for what is usual at this bore.
+    input valve_mass: 0.0;
+    // From cam to valve, in N/m: about 2e7 for a bucket under the cam, 1e7 for rockers, 7e6 for pushrods.
+    input valvetrain_stiffness: 15000000.0;
+    // Of each cylinder's fuel injector, which ticks with it: 0 for carburettors.
+    input injector_needle_mass: 3 * units.g;
+    // Between piston and bore. The wider it is, the harder the pistons slap.
+    input piston_clearance: 0.05 * units.mm;
     // How loud the alternator's fan whirrs with the mechanical noise: 1 for a typical amount.
     input accessory_volume: 1.0;
     // How the pipes carry the gas and its sound, where the exhaust has a muffler and the intake its tube:
@@ -165,6 +186,13 @@ public node engine {
             combustion_variation: combustion_variation,
             mechanical_volume: mechanical_volume,
             timing_chain_teeth: timing_chain_teeth,
+            timing_gear_teeth: timing_gear_teeth,
+            valve_lash: valve_lash,
+            valves_per_port: valves_per_port,
+            valve_mass: valve_mass,
+            valvetrain_stiffness: valvetrain_stiffness,
+            injector_needle_mass: injector_needle_mass,
+            piston_clearance: piston_clearance,
             accessory_volume: accessory_volume,
             pipe_model: pipe_model
         );
@@ -210,10 +238,12 @@ private node _wankel_engine => __engine_sim__wankel_engine {
     input combustion_variation [float];
     input mechanical_volume [float];
     input timing_chain_teeth [float];
+    input rotor_gear_teeth [float];
     input accessory_volume [float];
 
     input heat_transfer_coefficient [float];
     input block_temperature [float];
+    input apex_seal_leakage [float];
 
     alias output __out [engine_channel];
 }
@@ -241,7 +271,7 @@ public node wankel_engine {
     input hf_gain: 0.01;
     input jitter: 0.5;
     input noise: 1.0;
-    // Unused: a rotor loses heat by heat_transfer_coefficient below.
+    // Scales Woschni's correlation, as for a cylinder. Without it a rotor loses heat by heat_transfer_coefficient below.
     input cylinder_heat_transfer: 0.0;
     input cylinder_wall_temperature: (90.0 * units.C) + units.K0;
     input exhaust_heat_transfer: 0.0;
@@ -250,12 +280,16 @@ public node wankel_engine {
     input mechanical_volume: 0.0;
     // The crank sprocket's teeth of a timing chain, which whines with the mechanical noise: 0 for a belt.
     input timing_chain_teeth: 0.0;
+    // The teeth of the fixed gears round which the rotors turn.
+    input rotor_gear_teeth: 34.0;
     // How loud the alternator's fan whirrs with the mechanical noise: 1 for a typical amount.
     input accessory_volume: 1.0;
 
     // Heat lost to the housing and rotor faces, in W/m^2K, and their temperature.
     input heat_transfer_coefficient: 1000.0;
     input block_temperature: (190.0 * units.C) + units.K0;
+    // The flow constant past each apex seal, from one chamber into the next.
+    input apex_seal_leakage: 0.0;
 
     // Accepted so that scripts for other versions of engine-sim compile; not simulated here.
     input max_sle_solver_steps: 128;
@@ -290,10 +324,12 @@ public node wankel_engine {
             combustion_variation: combustion_variation,
             mechanical_volume: mechanical_volume,
             timing_chain_teeth: timing_chain_teeth,
+            rotor_gear_teeth: rotor_gear_teeth,
             accessory_volume: accessory_volume,
 
             heat_transfer_coefficient: heat_transfer_coefficient,
-            block_temperature: block_temperature
+            block_temperature: block_temperature,
+            apex_seal_leakage: apex_seal_leakage
         );
 }
 
@@ -487,6 +523,16 @@ public node wankel_peripheral_port => __engine_sim__wankel_peripheral_port {
     input start_angle [float];
     input end_angle [float];
     input flow_rate [function];
+    alias output __out [wankel_peripheral_port_channel];
+}
+
+// An opening in a side plate, which the edge of the rotor's face uncovers and covers over `ramp`: after the intake's top
+// dead centre and after the bottom one, in the eccentric shaft's angle. Only for an intake_port.
+public node wankel_side_port => __engine_sim__wankel_side_port {
+    input opens_after_tdc [float];
+    input closes_after_bdc [float];
+    input ramp [float]: 60.0 * units.deg;
+    input max_flow_rate [float];
     alias output __out [wankel_peripheral_port_channel];
 }
 

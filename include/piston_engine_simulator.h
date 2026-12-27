@@ -84,7 +84,6 @@ class PistonEngineSimulator : public Simulator {
         // Two-pole low-pass state for the flow waves into each exhaust (per cylinder) and intake.
         std::vector<double> m_waveFilter;
         std::vector<double> m_intakeWaveFilter;
-        std::vector<double> m_mechanicalFilter;
         // Mach number of the gas leaving each exhaust's tailpipe, smoothed over a few cycles' worth.
         std::vector<double> m_outletMach;
         // The mass flow out of each simulated tailpipe over the last step (kg/s).
@@ -92,30 +91,17 @@ class PistonEngineSimulator : public Simulator {
         // The same for each simulated intake's mouth.
         std::vector<double> m_mouthFlow;
 
-        // Per cylinder, for the mechanical noise: valve lifts, chamber pressure and its rate of change,
-        // and chamber volume, as they were the step before.
-        struct MechanicalState {
-            double intakeLift = 0;
-            double exhaustLift = 0;
-            double pressure = 0;
-            double pressureRate = 0;
-            double volume = 0;
-            double volumeRate = 0;
-        };
-        std::vector<MechanicalState> m_mechanical;
+        // Of each cylinder's intake and exhaust, for the recorded ticks.
+        std::vector<double> m_lastValveLift;
 
         // The simulation frequency the exhaust delays were set up for.
         int m_delayFilterFrequency;
         void initializeDelayFilters();
-        void writeMechanicalNoise(int channel, double attenuation);
+        void playRecordedTicks(double attenuation);
         double smoothWave(double *state, double wave) const;
-        double contact(double *state, double force, double frequency) const;
 
         // Of the simulation frequency; see smoothWave.
         static constexpr double WaveCutoffShare = 0.125;
-        // How long metal parts stay in contact when they strike, as the highest frequency the blow
-        // carries, in Hz: a cast block struck through the crank and pistons, and valves on their seats.
-        static constexpr double BlockContact = 800.0;
 
         int m_fluidSimulationSteps;
 };

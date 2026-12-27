@@ -26,6 +26,24 @@ void WankelPeripheralPort::initialize(const Parameters &params) {
     const double mid = m_startAngle + positiveAngularDistance(m_startAngle, m_endAngle) * 0.5;
     m_dx = std::cos(mid);
     m_dy = std::sin(mid);
+
+    m_side = params.side;
+    m_opens = params.opens;
+    m_closes = params.closes;
+    m_ramp = params.ramp;
+    m_sideFlowRate = params.sideFlowRate;
+}
+
+double WankelPeripheralPort::sideFlowRate(double afterTdc) const {
+    // From the top to the bottom dead centre the shaft makes three quarters of a turn.
+    const double sinceOpen = afterTdc - m_opens;
+    const double untilClosed = 1.5 * constants::pi + m_closes - afterTdc;
+    if (sinceOpen <= 0 || untilClosed <= 0) return 0;
+
+    const auto uncovered = [this](double angle) {
+        return (angle >= m_ramp) ? 1.0 : 0.5 - 0.5 * std::cos(constants::pi * angle / m_ramp);
+    };
+    return m_sideFlowRate * std::fmin(uncovered(sinceOpen), uncovered(untilClosed));
 }
 
 WankelRotorHousing::WankelRotorHousing() {

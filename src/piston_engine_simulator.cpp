@@ -225,12 +225,11 @@ void PistonEngineSimulator::placeAndInitialize() {
     m_engine->getIgnitionModule()->reset();
 
     m_exhaustFlowStagingBuffer =
-        new double[m_engine->getExhaustSystemCount() + m_engine->getIntakeCount() + 3];
-    m_mechanical.assign(m_engine->getCylinderCount(), MechanicalState());
+        new double[m_engine->getExhaustSystemCount() + m_engine->getIntakeCount() + MechanicalNoise::Channels];
+    m_lastValveLift.assign(2 * m_engine->getCylinderCount(), 0.0);
     m_intakeStepFlow.assign(m_engine->getIntakeCount(), 0.0);
     m_waveFilter.assign(2 * m_engine->getCylinderCount(), 0.0);
     m_intakeWaveFilter.assign(2 * m_engine->getIntakeCount(), 0.0);
-    m_mechanicalFilter.assign(4, 0.0);
     m_outletMach.assign(m_engine->getExhaustSystemCount(), 0.0);
     m_radiatedFlow.assign(m_engine->getExhaustSystemCount(), 0.0);
     m_mouthFlow.assign(m_engine->getIntakeCount(), 0.0);
@@ -435,74 +434,22 @@ void PistonEngineSimulator::destroy() {
     Simulator::destroy();
 }
 
-// The engine's mechanical noise: the force knocking its block (channel), which rings the modes set in
-// Simulator::initializeSynthesizer, and the valves closing, each of which plays a tick recorded from a real
-// engine (setRecordedTicks). The valvetrain's own channel (channel + 1) stays silent.
-void PistonEngineSimulator::writeMechanicalNoise(int channel, double attenuation) {
-    double &block = m_exhaustFlowStagingBuffer[channel];
-    double &valvetrain = m_exhaustFlowStagingBuffer[channel + 1];
-    block = valvetrain = 0;
+// Each valve closing plays the next of the recorded ticks, where there are any (setRecordedTicks).
+void PistonEngineSimulator::playRecordedTicks(double attenuation) {
+    if (m_tickRpm <= 0) return;
 
-    const double volume = m_engine->getMechanicalVolume() * attenuation;
-
-    const double timestep = getTimestep();
-    const double rpm = std::abs(m_engine->getRpm());
-    // How hard parts are thrown about grows with engine speed.
-    const double speed = rpm / 1000.0;
-
+    const double amplitude = m_tickLevel * attenuation * std::abs(m_engine->getRpm()) / m_tickRpm;
     for (int i = 0; i < m_engine->getCylinderCount(); ++i) {
-        MechanicalState &state = m_mechanical[i];
-        CombustionChamber *chamber = m_engine->getChamber(i);
         Piston *piston = m_engine->getPiston(i);
         CylinderHead *head = m_engine->getHead(piston->getCylinderBank()->getIndex());
-        const int cylinder = piston->getCylinderIndex();
-
-        // Combustion knocks the block as the pressure rises: through the structure, a change in
-        // the rate of rise carries further than the rise itself. In bar per ms, per step.
-        const double pressure = chamber->m_system.pressure();
-        const double pressureRate = (pressure - state.pressure) / timestep;
-        // Taken per step, this grows with the square of engine speed, and the modes ring longer than
-        // the burn; scaled back by speed, the noise grows about as real combustion noise does
-        // (some 5 dB from 4000 to 6000 rpm).
-        const double knock =
-            (pressureRate - state.pressureRate) * 6e-8 / (std::max(speed, 0.8) / 4.0);
-        block += knock;
-
-        // Piston slap: at top dead centre the piston is thrown across the bore, as hard as the gas
-        // above it pushes, which is hardest after firing.
-        const double chamberVolume = chamber->getVolume();
-        const double volumeRate = chamberVolume - state.volume;
-        if (state.volumeRate < 0 && volumeRate >= 0) {
-            block += 0.03 * (pressure / 1e5) * (0.5 + 0.5 * speed);
+        const double lifts[] = {
+            head->intakeValveLift(piston->getCylinderIndex()), head->exhaustValveLift(piston->getCylinderIndex()) };
+        for (int side = 0; side < 2; ++side) {
+            double &last = m_lastValveLift[2 * i + side];
+            if (last > 0 && lifts[side] <= 0) synthesizer().addTick(static_cast<float>(amplitude));
+            last = lifts[side];
         }
-
-        // Valves land on their seats as the cam's closing ramp lets them down, at a speed that grows with
-        // the cam's: the tick recorded at idle, as much louder as the engine turns faster than it did
-        // there. The recording holds the injectors' clicks too, among the valves' ticks.
-        const double intakeLift = head->intakeValveLift(cylinder);
-        const double exhaustLift = head->exhaustValveLift(cylinder);
-        const bool intakeCloses = state.intakeLift > 0 && intakeLift <= 0;
-        const bool exhaustCloses = state.exhaustLift > 0 && exhaustLift <= 0;
-        if ((intakeCloses || exhaustCloses) && m_tickRpm > 0) {
-            const double amplitude = m_tickLevel * attenuation * rpm / m_tickRpm;
-            if (intakeCloses) synthesizer().addTick(static_cast<float>(amplitude));
-            if (exhaustCloses) synthesizer().addTick(static_cast<float>(amplitude));
-        }
-
-        state.pressure = pressure;
-        state.pressureRate = pressureRate;
-        state.volume = chamberVolume;
-        state.volumeRate = volumeRate;
-        state.intakeLift = intakeLift;
-        state.exhaustLift = exhaustLift;
     }
-
-    // A blow from metal on metal lasts a fraction of a millisecond, so it rings the low modes of
-    // what it strikes and hardly the high ones; a blow in a single step would ring them all, which
-    // ticks.
-    block = contact(&m_mechanicalFilter[0], block * volume, BlockContact);
-    m_exhaustFlowStagingBuffer[channel + 2] =
-        DriveWhine::Level * volume * m_driveWhine.next(rpm, m_engine->getThrottle(), timestep);
 }
 
 std::vector<DuctFilter::Section> PistonEngineSimulator::intakeSoundSections(int index) const {
@@ -526,13 +473,6 @@ std::vector<DuctFilter::Section> PistonEngineSimulator::intakeSoundSections(int 
     }
     for (const DuctFilter::Section &section : intake->getAirboxSections()) sections.push_back(section);
     return sections;
-}
-
-double PistonEngineSimulator::contact(double *state, double force, double frequency) const {
-    const double alpha = 1.0 - std::exp(-2 * constants::pi * frequency * getTimestep());
-    state[0] += alpha * (force - state[0]);
-    state[1] += alpha * (state[0] - state[1]);
-    return state[1];
 }
 
 // The flow between two lumped gas volumes chatters from step to step where little flows, and kicks
@@ -689,7 +629,8 @@ void PistonEngineSimulator::writeToSynthesizer() {
         m_exhaustFlowStagingBuffer[exhaustSystemCount + i] = attenuation_3 * intake->getAudioVolume() * wave;
     }
 
-    writeMechanicalNoise(exhaustSystemCount + intakeCount, attenuation_3);
+    writeMechanicalNoise(m_exhaustFlowStagingBuffer + exhaustSystemCount + intakeCount, attenuation_3);
+    playRecordedTicks(attenuation_3);
 
     synthesizer().writeInput(m_exhaustFlowStagingBuffer);
 }

@@ -138,7 +138,11 @@ public node honda_er_turbo {
         // A small, busy four in a small, thin-skinned car.
         mechanical_volume: 0.9,
         // A toothed belt drives the cam, so no chain whines.
-        timing_chain_teeth: 0
+        timing_chain_teeth: 0,
+        // Rockers with screws; the clearance is an estimate.
+        valve_lash: 0.2 * units.mm,
+        valves_per_port: 1,
+        valvetrain_stiffness: 10000000.0
     )
 
     label bore(66.0 * units.mm)
@@ -311,3 +315,6 @@ public node honda_er_turbo {
 public node main {
     set_engine(honda_er_turbo())
 }
+
+// Defining main doesn't run it; the game compiles this file on its own, so it is called here.
+main()

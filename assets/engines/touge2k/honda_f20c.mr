@@ -162,6 +162,8 @@ public node honda_f20c {
         jitter: 0.2,
         // See bmw_m50b25.mr for these.
         simulation_frequency: 20000,
+        // Pressure waves along the pipes, instead of the gas simulated cell by cell ("euler").
+        pipe_model: "waveguide",
         cylinder_heat_transfer: 1.0,
         cylinder_wall_temperature: 450.0 * units.K,
         exhaust_heat_transfer: 1.0,
@@ -169,7 +171,11 @@ public node honda_f20c {
         combustion_variation: 0.1,
         mechanical_volume: 0.8,
         // A duplex timing chain, whose whine the engine bay carries.
-        timing_chain_teeth: 20
+        timing_chain_teeth: 20,
+        // Rockers with screws: 0.21 to 0.25 mm for the inlet and 0.25 to 0.29 mm for the exhaust valves
+        // (cartipsdaily.com/s2000-valve-adjustment).
+        valve_lash: 0.25 * units.mm,
+        valvetrain_stiffness: 10000000.0
     )
 
     label bore(87.0 * units.mm)
@@ -345,3 +351,6 @@ public node honda_f20c {
 public node main {
     set_engine(honda_f20c())
 }
+
+// Defining main doesn't run it; the game compiles this file on its own, so it is called here.
+main()

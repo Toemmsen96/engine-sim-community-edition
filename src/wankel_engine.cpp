@@ -24,6 +24,7 @@ void WankelEngine::initializeRotors(const RotorParameters &params) {
     m_housingResolution = params.housingResolution;
     m_heatTransferCoefficient = params.heatTransferCoefficient;
     m_blockTemperature = params.blockTemperature;
+    m_apexSealLeakage = params.apexSealLeakage;
 
     m_rotors = new WankelRotor[m_rotorCount];
     m_housings = new WankelRotorHousing[m_rotorCount];
@@ -70,6 +71,10 @@ Simulator *WankelEngine::createSimulator(Vehicle *vehicle, Transmission *transmi
     if (getFluidSteps() > 0) simulator->setFluidSimulationSteps(getFluidSteps());
 
     return simulator;
+}
+
+void WankelEngine::initializeRunnerPipes() {
+    for (int i = 0; i < m_rotorCount; ++i) m_rotorChambers[i].initializePipes();
 }
 
 void WankelEngine::generateHousingProfiles() {

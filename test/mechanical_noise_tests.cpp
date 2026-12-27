@@ -1,0 +1,175 @@
+#include <gtest/gtest.h>
+
+#include "../include/camshaft.h"
+#include "../include/constants.h"
+#include "../include/injector_needle.h"
+#include "../include/tooth_mesh.h"
+#include "../include/valve_motion.h"
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+namespace {
+    constexpr double Dt = 1.0 / 240000;
+
+    // A cam that lifts 10 mm over 240 degrees of the crank.
+    struct Cam {
+        Function lobe;
+        Camshaft shaft;
+        CamProfile profile;
+
+        Cam(double rampHeight, double degreesPerRamp) {
+            lobe.initialize(1, 1.0);
+            const double half = 60 * constants::pi / 180;
+            for (int i = -30; i <= 30; ++i) {
+                const double x = i * half / 30;
+                lobe.addSample(x, 0.01 * std::pow(std::cos(0.5 * constants::pi * x / half), 2.0));
+            }
+            Camshaft::Parameters params;
+            params.lobes = 1;
+            params.crankshaft = nullptr;
+            params.lobeProfile = &lobe;
+            shaft.initialize(params);
+            profile.initialize(shaft, rampHeight, degreesPerRamp * 180 / constants::pi);
+        }
+        ~Cam() { shaft.destroy(); lobe.destroy(); }
+    };
+
+    struct Turns {
+        double seating = 0, lift = 0, opened = 0, loudest = 0;
+    };
+
+    // Three turns of the cam at a speed of the crank, and what the valve did in the last.
+    Turns turn(const Cam &cam, double lash, double ramp, double rpm) {
+        ValveMotion::Parameters params;
+        params.lash = lash;
+        params.ramp = ramp;
+        params.springPreload = 500;
+        ValveMotion valve;
+        valve.initialize(params);
+
+        Turns turns;
+        const double speed = rpm * constants::pi / 60;
+        double last = 0;
+        for (double angle = -5 * constants::pi; angle < constants::pi; angle += speed * Dt) {
+            CamProfile::Motion motion = cam.profile.at(std::remainder(angle, 2 * constants::pi));
+            motion.speed *= speed;
+            const double force = valve.step(motion, 0, Dt);
+            EXPECT_TRUE(std::isfinite(force));
+            if (angle < -constants::pi) continue;
+            turns.lift = std::max(turns.lift, valve.lift());
+            turns.loudest = std::max(turns.loudest, std::abs(force));
+            if (last <= 0 && valve.lift() > 0 && turns.opened == 0) turns.opened = angle;
+            if (last > 0 && valve.lift() <= 0) turns.seating = std::max(turns.seating, valve.seatingSpeed());
+            last = valve.lift();
+        }
+        return turns;
+    }
+
+    // The amplitude of a tone in a signal.
+    double toneOf(const std::vector<double> &x, double frequency) {
+        double s = 0, c = 0;
+        for (size_t i = 0; i < x.size(); ++i) {
+            const double window = 0.5 - 0.5 * std::cos(2 * constants::pi * i / x.size());
+            s += window * x[i] * std::sin(2 * constants::pi * frequency * i * Dt);
+            c += window * x[i] * std::cos(2 * constants::pi * frequency * i * Dt);
+        }
+        return 4 * std::sqrt(s * s + c * c) / x.size();
+    }
+}
+
+TEST(MechanicalNoiseTests, AValveFollowsItsCam) {
+    const Cam cam(1e-4, 1e-5);
+    const Turns idle = turn(cam, 0, 1e-4, 900);
+    EXPECT_NEAR(idle.lift, 0.0101, 1e-4);
+    EXPECT_LT(idle.seating, 0.05);
+    EXPECT_GT(idle.seating, 0.01);
+}
+
+TEST(MechanicalNoiseTests, AValveLandsHarderTheFasterTheEngineTurns) {
+    const Cam cam(3.25e-4, 2e-5);
+    const Turns slow = turn(cam, 2.5e-4, 3.25e-4, 1000), fast = turn(cam, 2.5e-4, 3.25e-4, 4000);
+    EXPECT_NEAR(slow.seating, 0.06, 0.03);
+    EXPECT_GT(fast.seating, 2.5 * slow.seating);
+    EXPECT_GT(fast.loudest, 2.5 * slow.loudest);
+}
+
+TEST(MechanicalNoiseTests, TooMuchClearanceTicks) {
+    const Cam cam(3.25e-4, 2e-5);
+    const Turns right = turn(cam, 2.5e-4, 3.25e-4, 1000), loose = turn(cam, 6e-4, 3.25e-4, 1000);
+    EXPECT_GT(loose.opened, right.opened);
+    EXPECT_GT(loose.loudest, 1.5 * right.loudest);
+}
+
+TEST(MechanicalNoiseTests, GearsWhineAtTheirTeeth) {
+    ToothMesh::Parameters params;
+    params.teeth = 30;
+    params.stiffnessSwing = 0.3;
+    params.play = 8e-5;
+    ToothMesh mesh;
+    mesh.initialize(params);
+
+    // 50 turns a second: 1500 teeth.
+    constexpr double Speed = 2 * constants::pi * 50;
+    double levels[2] = {};
+    for (int loaded = 0; loaded < 2; ++loaded) {
+        mesh.initialize(params);
+        std::vector<double> force;
+        for (int i = 0; i < 72000; ++i) {
+            const double f = mesh.step(std::fmod(i * Speed * Dt, 2 * constants::pi), Speed, 0, loaded ? 1500 : 300, Dt);
+            ASSERT_TRUE(std::isfinite(f));
+            if (i >= 24000) force.push_back(f);
+        }
+        levels[loaded] = toneOf(force, 1500);
+        EXPECT_GT(levels[loaded], 5 * toneOf(force, 1275 + 12.5));
+    }
+    // Louder with more on the teeth.
+    EXPECT_GT(levels[1], levels[0]);
+}
+
+TEST(MechanicalNoiseTests, GearsWithNothingToDriveRattleAndAChainDoesNot) {
+    ToothMesh::Parameters params;
+    params.teeth = 30;
+    params.play = 8e-5;
+    for (const bool chain : { false, true }) {
+        params.chain = chain;
+        if (chain) params.play = 0;
+        ToothMesh mesh;
+        mesh.initialize(params);
+        // An idling crank, that every cylinder speeds up and compression slows down.
+        double angle = 0;
+        int strikes = 0;
+        bool apart = false;
+        for (int i = 0; i < 120000; ++i) {
+            const double t = i * Dt, swing = 2 * constants::pi * 30;
+            const double speed = 94 + 8 * std::sin(swing * t), acceleration = 8 * swing * std::cos(swing * t);
+            angle = std::fmod(angle + speed * Dt, 2 * constants::pi);
+            mesh.step(angle, speed, acceleration, 2, Dt);
+            if (std::abs(mesh.force()) < 20) apart = true;
+            else if (apart && std::abs(mesh.force()) > 100) {
+                ++strikes;
+                apart = false;
+            }
+        }
+        if (!chain) EXPECT_GE(strikes, 10);
+    }
+}
+
+TEST(MechanicalNoiseTests, AnInjectorStrikesItsStopAndItsSeat) {
+    InjectorNeedle::Parameters params;
+    params.mass = 0.003;
+    InjectorNeedle needle;
+    needle.initialize(params);
+    int stops = 0, seats = 0;
+    double last = 0;
+    for (int i = 0; i < 2400; ++i) {
+        needle.step(i < 1200, Dt);
+        if (last <= params.travel && needle.at() > params.travel && needle.speed() > 0.05) ++stops;
+        if (last >= 0 && needle.at() < 0 && needle.speed() < -0.05) ++seats;
+        last = needle.at();
+    }
+    EXPECT_GE(stops, 1);
+    EXPECT_GE(seats, 1);
+    EXPECT_NEAR(needle.at(), 0, 1e-6);
+}

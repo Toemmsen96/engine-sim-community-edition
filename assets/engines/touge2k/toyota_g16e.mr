@@ -138,7 +138,12 @@ public node toyota_g16e {
         // Direct injection and a light, stiff aluminium block: a busy engine bay.
         mechanical_volume: 0.8,
         // The timing chain, whose whine the engine bay carries.
-        timing_chain_teeth: 21
+        timing_chain_teeth: 21,
+        // Roller rockers with hydraulic adjusters. The needles of the injectors into the cylinders are heavier than
+        // those of a port injector (an estimate).
+        valve_lash: 0.0,
+        valvetrain_stiffness: 10000000.0,
+        injector_needle_mass: 6 * units.g
     )
 
     label bore(87.5 * units.mm)
@@ -306,3 +311,6 @@ public node toyota_g16e {
 public node main {
     set_engine(toyota_g16e())
 }
+
+// Defining main doesn't run it; the game compiles this file on its own, so it is called here.
+main()

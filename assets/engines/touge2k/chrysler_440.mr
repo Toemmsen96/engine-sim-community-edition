@@ -162,7 +162,14 @@ public node chrysler_440 {
         mechanical_volume: 0.8,
         // A short chain to the cam in the block, whose whine hardly gets out: few teeth on a deep
         // sprocket.
-        timing_chain_teeth: 25
+        timing_chain_teeth: 25,
+        // Hydraulic tappets, which leave no clearance, but long pushrods and rockers that bend. A carburettor, so no
+        // injectors tick.
+        valve_lash: 0.0,
+        valves_per_port: 1,
+        valvetrain_stiffness: 7000000.0,
+        injector_needle_mass: 0.0,
+        piston_clearance: 0.06 * units.mm
     )
 
     label bore(109.7 * units.mm)
@@ -371,3 +378,6 @@ public node chrysler_440 {
 public node main {
     set_engine(chrysler_440())
 }
+
+// Defining main doesn't run it; the game compiles this file on its own, so it is called here.
+main()

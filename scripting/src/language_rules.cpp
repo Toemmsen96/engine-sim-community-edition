@@ -178,6 +178,7 @@ void es_script::LanguageRules::registerBuiltinNodeTypes() {
     registerBuiltinType<WankelEngineNode>("__engine_sim__wankel_engine");
     registerBuiltinType<WankelRotorNode>("__engine_sim__wankel_rotor");
     registerBuiltinType<WankelPeripheralPortNode>("__engine_sim__wankel_peripheral_port");
+    registerBuiltinType<WankelSidePortNode>("__engine_sim__wankel_side_port");
 
     // String operations
     registerBuiltinType<piranha::OperationNodeSpecialized<

@@ -174,11 +174,23 @@ namespace es_script {
             addInput("exhaust_wall_temperature", &m_parameters.exhaustWallTemperature);
             addInput("combustion_variation", &m_parameters.combustionVariation);
             addInput("mechanical_volume", &m_parameters.mechanicalVolume);
-            addInput("timing_chain_teeth", &m_parameters.timingChainTeeth);
-            addInput("accessory_volume", &m_parameters.accessoryVolume);
+            addInput("timing_chain_teeth", &m_parameters.mechanics.timingChainTeeth);
+            addInput("accessory_volume", &m_parameters.mechanics.accessoryVolume);
             addInput("pipe_model", &m_parameters.pipeModel);
+            registerParts();
 
             ObjectReferenceNode<EngineNode>::registerInputs();
+        }
+
+        // What only an engine with cylinders has.
+        virtual void registerParts() {
+            addInput("timing_gear_teeth", &m_parameters.mechanics.timingGearTeeth);
+            addInput("valve_lash", &m_parameters.mechanics.valveLash);
+            addInput("valves_per_port", &m_parameters.mechanics.valvesPerPort);
+            addInput("valve_mass", &m_parameters.mechanics.valveMass);
+            addInput("valvetrain_stiffness", &m_parameters.mechanics.valvetrainStiffness);
+            addInput("injector_needle_mass", &m_parameters.mechanics.injectorNeedleMass);
+            addInput("piston_clearance", &m_parameters.mechanics.pistonClearance);
         }
 
         virtual void _evaluate() {

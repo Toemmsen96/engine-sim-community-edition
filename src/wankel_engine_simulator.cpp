@@ -149,14 +149,13 @@ void WankelEngineSimulator::placeAndInitialize() {
 
     const int exhaustCount = m_engine->getExhaustSystemCount();
     const int intakeCount = m_engine->getIntakeCount();
-    m_exhaustFlowStagingBuffer = new double[exhaustCount + intakeCount + 3];
+    m_exhaustFlowStagingBuffer = new double[exhaustCount + intakeCount + MechanicalNoise::Channels];
     m_intakeStepFlow.assign(intakeCount, 0.0);
     m_waveFilter.assign(2 * rotorCount, 0.0);
     m_intakeWaveFilter.assign(2 * intakeCount, 0.0);
-    m_mechanicalFilter.assign(4, 0.0);
     m_outletMach.assign(exhaustCount, 0.0);
-    m_lastPressure.assign(3 * rotorCount, 0.0);
-    m_lastPressureRate.assign(3 * rotorCount, 0.0);
+    m_radiatedFlow.assign(exhaustCount, 0.0);
+    m_mouthFlow.assign(intakeCount, 0.0);
 }
 
 void WankelEngineSimulator::initializeDelayFilters() {
@@ -185,7 +184,9 @@ double WankelEngineSimulator::getAverageOutputSignal() const {
     return sum / m_engine->getExhaustSystemCount();
 }
 
-void WankelEngineSimulator::simulateStep_() {
+void WankelEngineSimulator::beginStep_() {
+    pipes();
+
     const double timestep = getTimestep();
     IgnitionModule *im = m_engine->getIgnitionModule();
     im->update(timestep);
@@ -210,27 +211,48 @@ void WankelEngineSimulator::simulateStep_() {
         m_engine->getRotorChamber(i)->resetLastTimestepIntakeFlow();
     }
 
-    const int exhaustSystemCount = m_engine->getExhaustSystemCount();
-    const int intakeCount = m_engine->getIntakeCount();
-    const double fluidTimestep = timestep / m_fluidSimulationSteps;
     std::fill(m_intakeStepFlow.begin(), m_intakeStepFlow.end(), 0.0);
-    for (int i = 0; i < m_fluidSimulationSteps; ++i) {
-        for (int j = 0; j < exhaustSystemCount; ++j) {
-            m_engine->getExhaustSystem(j)->process(fluidTimestep);
-        }
+}
 
-        for (int j = 0; j < intakeCount; ++j) {
-            m_engine->getIntake(j)->process(fluidTimestep);
-            m_engine->getIntake(j)->m_flowRate += m_engine->getIntake(j)->m_flow;
-            m_intakeStepFlow[j] += m_engine->getIntake(j)->m_flow;
-        }
+// As in PistonEngineSimulator, every part prepares its pipes before any of them moves.
+void WankelEngineSimulator::beginFluidStep(int) {
+    const double fluidTimestep = getTimestep() / m_fluidSimulationSteps;
+    for (int j = 0; j < m_engine->getExhaustSystemCount(); ++j) m_engine->getExhaustSystem(j)->beginProcess(fluidTimestep);
+    for (int j = 0; j < m_engine->getIntakeCount(); ++j) m_engine->getIntake(j)->beginProcess(fluidTimestep);
+    for (int j = 0; j < m_engine->getRotorCount(); ++j) m_engine->getRotorChamber(j)->beginFlow(fluidTimestep);
+}
 
-        for (int j = 0; j < rotorCount; ++j) {
-            m_engine->getRotorChamber(j)->flow(fluidTimestep);
-        }
+void WankelEngineSimulator::endFluidStep(int) {
+    const double fluidTimestep = getTimestep() / m_fluidSimulationSteps;
+    for (int j = 0; j < m_engine->getExhaustSystemCount(); ++j) m_engine->getExhaustSystem(j)->endProcess(fluidTimestep);
+    for (int j = 0; j < m_engine->getIntakeCount(); ++j) {
+        Intake *intake = m_engine->getIntake(j);
+        intake->endProcess(fluidTimestep);
+        intake->m_flowRate += intake->m_flow;
+        m_intakeStepFlow[j] += intake->m_flow;
     }
+    for (int j = 0; j < m_engine->getRotorCount(); ++j) m_engine->getRotorChamber(j)->endFlow(fluidTimestep);
+}
 
-    im->resetIgnitionEvents();
+void WankelEngineSimulator::endStep_() {
+    m_engine->getIgnitionModule()->resetIgnitionEvents();
+}
+
+void WankelEngineSimulator::collectPipes() {
+    for (int j = 0; j < m_engine->getExhaustSystemCount(); ++j) {
+        ExhaustSystem *exhaust = m_engine->getExhaustSystem(j);
+        if (exhaust->isPiped()) m_pipes.push_back(&exhaust->getPipe());
+        else if (exhaust->getPipeModel() == PipeModel::Waveguide) m_waveguides.add(&exhaust->getWaveguide());
+    }
+    for (int j = 0; j < m_engine->getIntakeCount(); ++j) {
+        Intake *intake = m_engine->getIntake(j);
+        if (intake->isPiped()) m_pipes.push_back(&intake->getPipe());
+        else if (intake->getPipeModel() == PipeModel::Waveguide) m_waveguides.add(&intake->getWaveguide());
+    }
+    for (int j = 0; j < m_engine->getRotorCount(); ++j) {
+        m_engine->getRotorChamber(j)->addPipes(m_pipes);
+        m_engine->getRotorChamber(j)->addWaveguides(m_waveguides);
+    }
 }
 
 double WankelEngineSimulator::getTotalExhaustFlow() const {
@@ -283,42 +305,6 @@ void WankelEngineSimulator::destroy() {
     Simulator::destroy();
 }
 
-// A rotary has no valves or pistons to knock: its mechanical noise is the combustion knocking the
-// housings through the rotor and shaft (channel). The valvetrain channel (channel + 1) stays silent.
-void WankelEngineSimulator::writeMechanicalNoise(int channel, double attenuation) {
-    double &block = m_exhaustFlowStagingBuffer[channel];
-    double &valvetrain = m_exhaustFlowStagingBuffer[channel + 1];
-    block = valvetrain = 0;
-
-    const double volume = m_engine->getMechanicalVolume() * attenuation;
-    const double timestep = getTimestep();
-    const double speed = std::abs(m_engine->getRpm()) / 1000.0;
-
-    for (int i = 0; i < m_engine->getRotorCount(); ++i) {
-        WankelCombustionChamber *chamber = m_engine->getRotorChamber(i);
-        for (int j = 0; j < 3; ++j) {
-            const int k = 3 * i + j;
-            const double pressure = chamber->m_chambers[j].pressure();
-            const double pressureRate = (pressure - m_lastPressure[k]) / timestep;
-            // As in PistonEngineSimulator::writeMechanicalNoise.
-            block += (pressureRate - m_lastPressureRate[k]) * 6e-8 / (std::max(speed, 0.8) / 4.0);
-            m_lastPressure[k] = pressure;
-            m_lastPressureRate[k] = pressureRate;
-        }
-    }
-
-    block = contact(&m_mechanicalFilter[0], block * volume, BlockContact);
-    m_exhaustFlowStagingBuffer[channel + 2] =
-        DriveWhine::Level * volume * m_driveWhine.next(m_engine->getRpm(), m_engine->getThrottle(), timestep);
-}
-
-double WankelEngineSimulator::contact(double *state, double force, double frequency) const {
-    const double alpha = 1.0 - std::exp(-2 * constants::pi * frequency * getTimestep());
-    state[0] += alpha * (force - state[0]);
-    state[1] += alpha * (state[0] - state[1]);
-    return state[1];
-}
-
 // See PistonEngineSimulator::smoothWave.
 double WankelEngineSimulator::smoothWave(double *state, double wave) const {
     const double alpha = 1.0 - std::exp(-2 * constants::pi * WaveCutoffShare);
@@ -353,7 +339,11 @@ void WankelEngineSimulator::writeToSynthesizer() {
         const double dynamicPressure = runner.dynamicPressure(1.0, 0.0) + runner.dynamicPressure(-1.0, 0.0);
 
         double sample;
-        if (!exhaust->getMufflerSections().empty()) {
+        if (exhaust->simulatesPipes()) {
+            // Its sound leaves the tailpipe (below).
+            continue;
+        }
+        else if (!exhaust->getMufflerSections().empty()) {
             constexpr double exhaustMolarMass = 0.0286;
             const double molarFlow = chamber->getLastTimestepCollectorFlow() / timestep;
             const GasSystem &moving = molarFlow >= 0 ? runner : *exhaust->getSystem();
@@ -377,10 +367,20 @@ void WankelEngineSimulator::writeToSynthesizer() {
             attenuation_3 * chamber->getSoundAttenuation() * exhaust->getAudioVolume() * sample;
     }
 
+    // What the simulated tailpipes radiate, as in PistonEngineSimulator.
+    for (int i = 0; i < exhaustSystemCount; ++i) {
+        ExhaustSystem *exhaust = m_engine->getExhaustSystem(i);
+        if (!exhaust->simulatesPipes()) continue;
+        const double flow = exhaust->takeRadiatedMass() / timestep;
+        const double sound = (flow - m_radiatedFlow[i]) / timestep / (4 * constants::pi);
+        m_radiatedFlow[i] = flow;
+        m_exhaustFlowStagingBuffer[i] += attenuation_3 * exhaust->getAudioVolume() * sound;
+    }
+
     for (int i = 0; i < exhaustSystemCount; ++i) {
         ExhaustSystem *exhaust = m_engine->getExhaustSystem(i);
         const auto &sections = exhaust->getMufflerSections();
-        if (sections.empty()) continue;
+        if (sections.empty() || exhaust->simulatesPipes()) continue;
 
         const DuctFilter::Section &tail = sections.back();
         // At the speed of sound the radiation was set for, however hot the gas (see DuctFilter).
@@ -398,6 +398,13 @@ void WankelEngineSimulator::writeToSynthesizer() {
 
     for (int i = 0; i < intakeCount; ++i) {
         Intake *intake = m_engine->getIntake(i);
+        if (intake->simulatesPipes()) {
+            const double flow = intake->takeMouthMass() / timestep;
+            const double sound = (flow - m_mouthFlow[i]) / timestep / (4 * constants::pi);
+            m_mouthFlow[i] = flow;
+            m_exhaustFlowStagingBuffer[exhaustSystemCount + i] = attenuation_3 * intake->getAudioVolume() * sound;
+            continue;
+        }
         if (intake->getAudioVolume() == 0) continue;
 
         constexpr double airMolarMass = 0.029;
@@ -410,7 +417,7 @@ void WankelEngineSimulator::writeToSynthesizer() {
         m_exhaustFlowStagingBuffer[exhaustSystemCount + i] = attenuation_3 * intake->getAudioVolume() * wave;
     }
 
-    writeMechanicalNoise(exhaustSystemCount + intakeCount, attenuation_3);
+    writeMechanicalNoise(m_exhaustFlowStagingBuffer + exhaustSystemCount + intakeCount, attenuation_3);
 
     synthesizer().writeInput(m_exhaustFlowStagingBuffer);
 }

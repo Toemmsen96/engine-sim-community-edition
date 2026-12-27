@@ -124,6 +124,8 @@ public node bmw_m42b18 {
         jitter: 0.2,
         // See bmw_m50b25.mr for these.
         simulation_frequency: 20000,
+        // Pressure waves along the pipes, instead of the gas simulated cell by cell ("euler").
+        pipe_model: "waveguide",
         cylinder_heat_transfer: 1.0,
         cylinder_wall_temperature: 450.0 * units.K,
         exhaust_heat_transfer: 1.0,
@@ -132,7 +134,9 @@ public node bmw_m42b18 {
         // A four is busier and buzzier from the engine bay than the smooth six.
         mechanical_volume: 0.7,
         // A duplex timing chain, whose whine the engine bay carries.
-        timing_chain_teeth: 21
+        timing_chain_teeth: 21,
+        // Hydraulic tappets, which leave no clearance.
+        valve_lash: 0.0
     )
 
     label bore(84.0 * units.mm)
@@ -298,3 +302,6 @@ public node bmw_m42b18 {
 public node main {
     set_engine(bmw_m42b18())
 }
+
+// Defining main doesn't run it; the game compiles this file on its own, so it is called here.
+main()

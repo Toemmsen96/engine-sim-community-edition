@@ -84,8 +84,7 @@ void Engine::initialize(const Parameters &params) {
     m_exhaustWallTemperature = params.exhaustWallTemperature;
     m_combustionVariation = params.combustionVariation;
     m_mechanicalVolume = params.mechanicalVolume;
-    m_timingChainTeeth = params.timingChainTeeth;
-    m_accessoryVolume = params.accessoryVolume;
+    m_mechanics = params.mechanics;
     m_pipeModel = PipeModel::Euler;
     m_unknownPipeModel.clear();
     if (!pipe_model::fromName(params.pipeModel, &m_pipeModel)) m_unknownPipeModel = params.pipeModel;
@@ -410,6 +409,7 @@ void Engine::setPipeModel(PipeModel model) {
     for (int i = 0; i < m_exhaustSystemCount; ++i) m_exhaustSystems[i].initializePipes();
     for (int i = 0; i < m_intakeCount; ++i) m_intakes[i].initializePipes();
     for (int i = 0; i < m_cylinderCount; ++i) m_combustionChambers[i].initializePipes();
+    initializeRunnerPipes();
 }
 
 Simulator *Engine::createSimulator(Vehicle *vehicle, Transmission *transmission) {

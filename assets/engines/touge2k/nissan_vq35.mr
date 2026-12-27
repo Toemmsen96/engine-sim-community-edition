@@ -153,7 +153,9 @@ public node nissan_vq35 {
         // An all-aluminium V6 with bucket tappets.
         mechanical_volume: 0.7,
         // Three timing chains, whose whine the engine bay carries.
-        timing_chain_teeth: 24
+        timing_chain_teeth: 24,
+        // Solid tappets; the clearance is from memory.
+        valve_lash: 0.3 * units.mm
     )
 
     label bore(95.5 * units.mm)
@@ -356,3 +358,6 @@ public node nissan_vq35 {
 public node main {
     set_engine(nissan_vq35())
 }
+
+// Defining main doesn't run it; the game compiles this file on its own, so it is called here.
+main()

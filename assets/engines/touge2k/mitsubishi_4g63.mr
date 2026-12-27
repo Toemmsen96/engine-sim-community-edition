@@ -137,7 +137,10 @@ public node mitsubishi_4g63 {
         // An iron block with rocker arms: a busy, buzzy four.
         mechanical_volume: 0.8,
         // A toothed belt drives the cams, so no chain whines.
-        timing_chain_teeth: 0
+        timing_chain_teeth: 0,
+        // Roller rockers on hydraulic lash adjusters (hpacademy.com, webinar 342), which leave no clearance.
+        valve_lash: 0.0,
+        valvetrain_stiffness: 10000000.0
     )
 
     label bore(85.0 * units.mm)
@@ -312,3 +315,6 @@ public node mitsubishi_4g63 {
 public node main {
     set_engine(mitsubishi_4g63())
 }
+
+// Defining main doesn't run it; the game compiles this file on its own, so it is called here.
+main()

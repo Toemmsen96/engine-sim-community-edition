@@ -17,6 +17,7 @@ class WankelEngine : public Engine {
             int housingResolution = 256;
             double heatTransferCoefficient = 1000.0;
             double blockTemperature = units::celcius(190.0);
+            double apexSealLeakage = 0.0;
         };
 
     public:
@@ -40,6 +41,10 @@ class WankelEngine : public Engine {
 
         inline double getHeatTransferCoefficient() const { return m_heatTransferCoefficient; }
         inline double getBlockTemperature() const { return m_blockTemperature; }
+        // The flow constant past each apex seal, from one chamber into the next.
+        inline double getApexSealLeakage() const { return m_apexSealLeakage; }
+
+        virtual void initializeRunnerPipes() override;
 
     protected:
         WankelRotor *m_rotors;
@@ -50,6 +55,7 @@ class WankelEngine : public Engine {
 
         double m_heatTransferCoefficient;
         double m_blockTemperature;
+        double m_apexSealLeakage = 0;
 };
 
 #endif /* ATG_ENGINE_SIM_WANKEL_ENGINE_H */

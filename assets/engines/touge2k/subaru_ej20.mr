@@ -155,7 +155,10 @@ public node subaru_ej20 {
         // is a noisy one.
         mechanical_volume: 0.8,
         // A toothed belt drives the cams, so no chain whines.
-        timing_chain_teeth: 0
+        timing_chain_teeth: 0,
+        // Solid tappets: 0.20 mm for the inlet and 0.25 mm for the exhaust valves, as on other engines of the family
+        // (workshop-manuals.com, Impreza 2.5 RS).
+        valve_lash: 0.22 * units.mm
     )
 
     label bore(92.0 * units.mm)
@@ -346,3 +349,6 @@ public node subaru_ej20 {
 public node main {
     set_engine(subaru_ej20())
 }
+
+// Defining main doesn't run it; the game compiles this file on its own, so it is called here.
+main()

@@ -15,6 +15,7 @@
 #include "units.h"
 #include "throttle.h"
 #include "pipe_model.h"
+#include "mechanical_parts.h"
 
 #include <string>
 
@@ -61,11 +62,8 @@ class Engine : public Part {
             // Loudness of the engine's mechanical noise (combustion knock through the block, piston
             // slap, valves and injectors), heard from the engine bay. 0 for none.
             double mechanicalVolume = 0.0;
-            // The teeth of the crank sprocket of a timing chain, whose whine is heard with the mechanical
-            // noise; 0 for a belt or none.
-            double timingChainTeeth = 0.0;
-            // How loud the alternator's fan whirrs, with the mechanical noise: 1 for a typical amount.
-            double accessoryVolume = 1.0;
+            // The parts that make it.
+            MechanicalParts mechanics;
             // How the pipes carry the gas and the sound: "euler", "waveguide" or "lumped" (PipeModel).
             std::string pipeModel = "euler";
         };
@@ -136,14 +134,15 @@ class Engine : public Part {
         double getExhaustWallTemperature() const { return m_exhaustWallTemperature; }
         double getCombustionVariation() const { return m_combustionVariation; }
         double getMechanicalVolume() const { return m_mechanicalVolume; }
-        double getTimingChainTeeth() const { return m_timingChainTeeth; }
-        double getAccessoryVolume() const { return m_accessoryVolume; }
+        const MechanicalParts &getMechanics() const { return m_mechanics; }
         PipeModel getPipeModel() const { return m_pipeModel; }
         // The script's name for a pipe model that isn't one, or empty: then the engine takes the default.
         const std::string &getUnknownPipeModel() const { return m_unknownPipeModel; }
         // Sets up the pipes of the exhausts, intakes and cylinders again for this model. Only before
         // createSimulator().
         void setPipeModel(PipeModel model);
+        // The part of that for what stands in place of cylinders.
+        virtual void initializeRunnerPipes() {}
 
         // In place of the script's simulation_frequency, and the gas's steps within each step (0: the
         // simulator's own). Only before createSimulator(): the pipes step at their product.
@@ -185,8 +184,7 @@ class Engine : public Part {
         double m_exhaustWallTemperature;
         double m_combustionVariation;
         double m_mechanicalVolume;
-        double m_timingChainTeeth = 0.0;
-        double m_accessoryVolume = 1.0;
+        MechanicalParts m_mechanics;
         PipeModel m_pipeModel = PipeModel::Euler;
         int m_fluidSteps = 0;
         std::string m_unknownPipeModel;

@@ -7,6 +7,8 @@
 #include "fuel.h"
 #include "intake.h"
 #include "exhaust_system.h"
+#include "combustion_chamber.h"
+#include "runner_pipe.h"
 
 #include <random>
 
@@ -15,8 +17,9 @@ class WankelRotor;
 class WankelRotorHousing;
 
 // The three working chambers of one rotor, between its flanks and the housing, and the rotor's
-// intake and exhaust runners. The chambers breathe through peripheral ports in the housing wall,
-// open while the chamber's arc passes over them.
+// intake and exhaust runners. The chambers breathe through ports in the housing (WankelPeripheralPort). With
+// simulated pipes, the runners are pipes that end in a small volume of gas at the port: a port that joins two
+// chambers, as an apex crosses it, does so through that.
 //
 // Based on the rotary support of BeamEngineSim (github.com/spidermodders/BeamEngineSim, MIT licence),
 // a port of engine-sim 0.1.14a's, with this fork's combustion, heat loss and exhaust heat.
@@ -37,6 +40,9 @@ class WankelCombustionChamber : public atg_scs::ForceGenerator {
             double primaryLength;
             double soundAttenuation;
             double sparkPlugAngle;
+            // A second plug, which fires so much of the shaft's turn after the first; none if that is less than 0.
+            double trailingPlugAngle = 0;
+            double trailingPlugDelay = -1;
         };
 
         struct FlameEvent {
@@ -51,6 +57,12 @@ class WankelCombustionChamber : public atg_scs::ForceGenerator {
             double ignitionPressure = 0;
             // Heat the mixture gives per mole when it burns completely, in J/mol.
             double heatPerMol = 0;
+            // Where along the chamber each plug fired (0 at one apex, 1 at the other), how far its flame has run
+            // each way from there, and how far the shaft still has to turn until the trailing one fires.
+            double plug[2] = { 0.5, 0.5 };
+            double reach[2] = { 0, 0 };
+            bool plugLit[2] = { false, false };
+            double untilTrailing = 0;
             // How far the flame has spread along the chamber, across the rotor's width and from
             // the housing to the flank, each as a share of the way.
             double along = 0;
@@ -73,6 +85,13 @@ class WankelCombustionChamber : public atg_scs::ForceGenerator {
         void ignite();
         void update(double dt);
         void flow(double dt);
+        // flow() in two parts, around the steps of the runners when they are pipes, as in CombustionChamber.
+        void beginFlow(double dt);
+        void endFlow(double dt);
+        // Sets up the runners for the pipe model of the intake and the exhaust.
+        void initializePipes();
+        void addPipes(std::vector<GasPipe *> &pipes) { m_intakePipe.addTo(pipes); m_exhaustPipe.addTo(pipes); }
+        void addWaveguides(WaveguideBank &bank) { m_intakePipe.addTo(bank); m_exhaustPipe.addTo(bank); }
 
         bool isLit(int chamber) const { return m_lit[chamber]; }
 
@@ -94,11 +113,18 @@ class WankelCombustionChamber : public atg_scs::ForceGenerator {
         GasSystem m_chambers[3];
         GasSystem m_exhaustRunner;
         GasSystem m_intakeRunner;
+        // With simulated pipes these are the runners, and the two volumes above only what stands in the ports.
+        RunnerPipe m_intakePipe;
+        RunnerPipe m_exhaustPipe;
         FlameEvent m_flameEvents[3];
 
     protected:
         void getApexAngles(double *angles) const;
         void burn(int chamber, double dt);
+        void portFlow(double dt);
+        void loseHeat(double dt);
+        double plugPosition(const double *apex, int chamber, double plugAngle) const;
+        void findIntakeTdc();
 
         WankelEngine *m_engine;
         Intake *m_intake;
@@ -120,6 +146,13 @@ class WankelCombustionChamber : public atg_scs::ForceGenerator {
         double m_primaryLength;
         double m_soundAttenuation;
         double m_sparkPlugAngle;
+        double m_trailingPlugAngle;
+        double m_trailingPlugDelay;
+        // The shaft's cycle angle at which the first chamber stands at its intake's top dead centre.
+        double m_intakeTdc = 0;
+        // What flowed out of the chambers through the exhaust port in the last fluid step (moles).
+        double m_portExhaustFlow = 0;
+        CombustionChamber::BlownBack m_blownBack;
         double m_nBurntFuel;
 
         bool m_lit[3];

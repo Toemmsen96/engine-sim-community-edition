@@ -10,7 +10,7 @@
 #include "derivative_filter.h"
 #include "vehicle_drag_constraint.h"
 #include "delay_filter.h"
-#include "drive_whine.h"
+#include "mechanical_noise.h"
 #include "engine.h"
 
 #include <chrono>
@@ -121,8 +121,11 @@ public:
 
     // Ticks of a real engine's valvetrain, recorded at idle at recordedRpm: each valve that closes plays the
     // next of them, at level times how much faster the engine turns than it did then (see
-    // Synthesizer::setTicks). Without them the valves are silent.
+    // Synthesizer::setTicks). Without them the valves are simulated, as they are by default.
     void setRecordedTicks(const std::vector<std::vector<float>> &ticks, double recordedRpm, double level);
+
+    // Its mix is for hearing one source of the mechanical noise alone.
+    MechanicalNoise &mechanicalNoise() { return m_mechanicalNoise; }
 
     Dynamometer m_dyno;
     StarterMotor m_starterMotor;
@@ -130,8 +133,9 @@ public:
 protected:
     void initializeSynthesizer();
 
-    // The whine of the timing chain and the alternator, written by writeToSynthesizer.
-    DriveWhine m_driveWhine;
+    // The forces inside the engine that make its mechanical noise, on its last channels.
+    MechanicalNoise m_mechanicalNoise;
+    void writeMechanicalNoise(double *channels, double attenuation);
     // See setRecordedTicks.
     double m_tickRpm = 0;
     double m_tickLevel = 0;

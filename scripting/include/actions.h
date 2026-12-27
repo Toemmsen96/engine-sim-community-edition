@@ -413,6 +413,8 @@ namespace es_script {
             addInput("intake_runner_cross_section_area", &m_rotor.intakeRunnerCrossSectionArea);
             addInput("exhaust_cross_section_area", &m_rotor.exhaustCrossSectionArea);
             addInput("spark_plug_angle", &m_rotor.sparkPlugAngle);
+            addInput("trailing_plug_angle", &m_rotor.trailingPlugAngle);
+            addInput("trailing_plug_delay", &m_rotor.trailingPlugDelay);
 
             Node::registerInputs();
         }

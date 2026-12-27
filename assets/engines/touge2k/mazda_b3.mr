@@ -131,7 +131,10 @@ public node mazda_b3 {
         // A small, light four with little to keep its noise in.
         mechanical_volume: 0.9,
         // A toothed belt drives the cam, so no chain whines.
-        timing_chain_teeth: 0
+        timing_chain_teeth: 0,
+        // Rockers with hydraulic adjusters, which leave no clearance.
+        valve_lash: 0.0,
+        valvetrain_stiffness: 10000000.0
     )
 
     label bore(71.0 * units.mm)
@@ -301,3 +304,6 @@ public node mazda_b3 {
 public node main {
     set_engine(mazda_b3())
 }
+
+// Defining main doesn't run it; the game compiles this file on its own, so it is called here.
+main()
