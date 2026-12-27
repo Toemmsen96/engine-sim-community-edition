@@ -86,6 +86,12 @@ class ExhaustSystem : public Part {
 
         inline GasSystem *getSystem() { return &m_system; }
 
+        // Puts a turbine between the collector and the pipes, which then start from what lies behind it. The engine's
+        // turbochargers move the gas there.
+        void setTurbine();
+        bool hasTurbine() const { return m_hasTurbine; }
+        GasSystem *getTurbineOutlet() { return &m_turbineOutlet; }
+
         // Whether the script gives pipes after the collector (a muffler and the pipe's diameter).
         inline bool hasPipes() const { return !m_mufflerSections.empty(); }
         // How they carry the gas: the engine's pipe model where there are pipes, else Lumped.
@@ -103,6 +109,8 @@ class ExhaustSystem : public Part {
     protected:
         GasSystem m_atmosphere;
         GasSystem m_system;
+        GasSystem m_turbineOutlet;
+        bool m_hasTurbine = false;
         double m_nonlinearity = 0.25;
 
         ImpulseResponse *m_impulseResponse;

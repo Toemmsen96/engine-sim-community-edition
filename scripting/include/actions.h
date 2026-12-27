@@ -112,6 +112,41 @@ namespace es_script {
         EngineNode *m_engine = nullptr;
     };
 
+    class AddTurbochargerNode : public Node {
+    protected:
+        virtual void registerInputs() {
+            addInput("engine", &m_engine, InputTarget::Type::Object);
+            addInput("intake", &m_fitting.intake, InputTarget::Type::Object);
+            addInput("exhaust_system", &m_fitting.exhaust, InputTarget::Type::Object);
+            Turbocharger::Parameters &turbo = m_fitting.turbocharger;
+            addInput("compressor_diameter", &turbo.compressorDiameter);
+            addInput("turbine_diameter", &turbo.turbineDiameter);
+            addInput("turbine_area", &turbo.turbineArea);
+            addInput("wastegate_area", &turbo.wastegateArea);
+            addInput("moment_of_inertia", &turbo.inertia);
+            addInput("boost", &turbo.boost);
+            addInput("compressor_blades", &turbo.compressorBlades);
+            addInput("turbine_blades", &turbo.turbineBlades);
+            addInput("blade_spread", &turbo.bladeSpread);
+            Intake::Charge &charge = m_fitting.charge;
+            addInput("charge_volume", &charge.volume);
+            addInput("intercooler_effectiveness", &charge.intercooler);
+            addInput("blow_off_area", &charge.blowOffArea);
+            addInput("blow_off_pressure", &charge.blowOffPressure);
+            addInput("blow_off_recirculates", &charge.blowOffToInlet);
+
+            Node::registerInputs();
+        }
+
+        virtual void _evaluate() {
+            readAllInputs();
+            m_engine->addTurbocharger(m_fitting);
+        }
+
+        EngineNode *m_engine = nullptr;
+        EngineNode::TurbochargerFitting m_fitting;
+    };
+
     class AddCylinderBankNode : public Node {
     public:
         AddCylinderBankNode() { /* void */ }

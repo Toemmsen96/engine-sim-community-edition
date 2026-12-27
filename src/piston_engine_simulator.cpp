@@ -377,6 +377,7 @@ void PistonEngineSimulator::endFluidStep(int) {
     for (int j = 0; j < m_engine->getCylinderCount(); ++j) {
         m_engine->getChamber(j)->endFlow(fluidTimestep);
     }
+    m_engine->stepTurbochargers(fluidTimestep);
 }
 
 void PistonEngineSimulator::endStep_() {
@@ -629,7 +630,8 @@ void PistonEngineSimulator::writeToSynthesizer() {
         m_exhaustFlowStagingBuffer[exhaustSystemCount + i] = attenuation_3 * intake->getAudioVolume() * wave;
     }
 
-    m_exhaustFlowStagingBuffer[exhaustSystemCount + intakeCount] = mechanicalSound(attenuation_3);
+    m_exhaustFlowStagingBuffer[exhaustSystemCount + intakeCount] =
+        mechanicalSound(attenuation_3) + attenuation_3 * m_engine->takeTurbochargerSound();
     playRecordedTicks(attenuation_3);
 
     synthesizer().writeInput(m_exhaustFlowStagingBuffer);

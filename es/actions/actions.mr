@@ -57,6 +57,79 @@ public node add_crankshaft {
     _add_crankshaft(crankshaft, engine: this)
 }
 
+private node _add_turbocharger => __engine_sim__add_turbocharger {
+    input engine [engine];
+    input intake [intake];
+    input exhaust_system [exhaust_system];
+    input compressor_diameter [float];
+    input turbine_diameter [float];
+    input turbine_area [float];
+    input wastegate_area [float];
+    input moment_of_inertia [float];
+    input boost [float];
+    input compressor_blades [int];
+    input turbine_blades [int];
+    input blade_spread [float];
+    input charge_volume [float];
+    input intercooler_effectiveness [float];
+    input blow_off_area [float];
+    input blow_off_pressure [float];
+    input blow_off_recirculates [bool];
+}
+
+// A turbocharger between an exhaust system and an intake. Give the engine one for each: they may share either. The
+// exhaust's pipes then start behind the turbine, and the intake's tube ends at the compressor.
+public node add_turbocharger {
+    input intake;
+    input exhaust_system;
+    // Of the compressor wheel at its outlet, which decides how much air it is good for: some 45 mm for 110 kW, 60 mm
+    // for 190 kW.
+    input compressor_diameter: 60.0 * units.mm;
+    // 0 for what suits the compressor: the turbine wheel, the narrowest way through the turbine and through the
+    // wastegate, and the shaft with its wheels, which decides how long it takes to get going.
+    input turbine_diameter: 0.0;
+    input turbine_area: 0.0;
+    input wastegate_area: 0.0;
+    input moment_of_inertia: 0.0;
+    // Above the outside air, held by the wastegate.
+    input boost: 0.7 * 100.0 * units.kPa;
+    input compressor_blades: 6;
+    input turbine_blades: 11;
+    // How much the blades differ, which makes the whistle.
+    input blade_spread: 0.01;
+    // From the compressor to the throttle, with the intercooler, and the share of the heat that it takes away. These and
+    // the blow-off valve belong to the intake: the last turbocharger's count.
+    input charge_volume: 8.0 * units.L;
+    input intercooler_effectiveness: 0.7;
+    // The valve that lets the air out when the throttle shuts: 0 for none, and then the compressor flutters.
+    input blow_off_area: 3.0 * units.cm2;
+    input blow_off_pressure: 0.4 * 100.0 * units.kPa;
+    // Back to before the compressor, or into the open.
+    input blow_off_recirculates: true;
+    input this;
+    alias output __out: this;
+
+    _add_turbocharger(
+        engine: this,
+        intake: intake,
+        exhaust_system: exhaust_system,
+        compressor_diameter: compressor_diameter,
+        turbine_diameter: turbine_diameter,
+        turbine_area: turbine_area,
+        wastegate_area: wastegate_area,
+        moment_of_inertia: moment_of_inertia,
+        boost: boost,
+        compressor_blades: compressor_blades,
+        turbine_blades: turbine_blades,
+        blade_spread: blade_spread,
+        charge_volume: charge_volume,
+        intercooler_effectiveness: intercooler_effectiveness,
+        blow_off_area: blow_off_area,
+        blow_off_pressure: blow_off_pressure,
+        blow_off_recirculates: blow_off_recirculates
+    )
+}
+
 private node _add_cylinder_bank => __engine_sim__add_cylinder_bank {
     input engine [engine];
     input cylinder_bank [cylinder_bank];

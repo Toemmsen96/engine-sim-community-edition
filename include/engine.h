@@ -11,6 +11,7 @@
 #include "exhaust_system.h"
 #include "ignition_module.h"
 #include "intake.h"
+#include "turbocharger.h"
 #include "combustion_chamber.h"
 #include "units.h"
 #include "throttle.h"
@@ -18,6 +19,7 @@
 #include "mechanical_parts.h"
 
 #include <string>
+#include <vector>
 
 class Simulator;
 class Vehicle;
@@ -144,6 +146,17 @@ class Engine : public Part {
         // The part of that for what stands in place of cylinders.
         virtual void initializeRunnerPipes() {}
 
+        // A turbocharger between an exhaust and an intake of the engine. Several may share either.
+        void addTurbocharger(
+            const Turbocharger::Parameters &params, const Intake::Charge &charge, int intake, int exhaust);
+        int getTurbochargerCount() const { return static_cast<int>(m_turbochargers.size()); }
+        Turbocharger &getTurbocharger(int i) { return m_turbochargers[i].turbocharger; }
+        const Intake &getTurbochargerIntake(int i) const { return m_intakes[m_turbochargers[i].intake]; }
+        // Moves the gas through all of them.
+        void stepTurbochargers(double dt);
+        // What their hoses radiate, since the last call (Pa at 1 m).
+        double takeTurbochargerSound();
+
         // In place of the script's simulation_frequency, and the gas's steps within each step (0: the
         // simulator's own). Only before createSimulator(): the pipes step at their product.
         void setSimulationFrequency(double frequency) { m_initialSimulationFrequency = frequency; }
@@ -188,6 +201,12 @@ class Engine : public Part {
         PipeModel m_pipeModel = PipeModel::Euler;
         int m_fluidSteps = 0;
         std::string m_unknownPipeModel;
+
+        struct FittedTurbocharger {
+            Turbocharger turbocharger;
+            int intake = 0, exhaust = 0;
+        };
+        std::vector<FittedTurbocharger> m_turbochargers;
 
         ExhaustSystem *m_exhaustSystems;
         int m_exhaustSystemCount;

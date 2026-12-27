@@ -22,6 +22,14 @@ namespace es_script {
         EngineNode() { /* void */ }
         virtual ~EngineNode() { /* void */ }
 
+        struct TurbochargerFitting {
+            Turbocharger::Parameters turbocharger;
+            Intake::Charge charge;
+            IntakeNode *intake = nullptr;
+            ExhaustSystemNode *exhaust = nullptr;
+        };
+        void addTurbocharger(const TurbochargerFitting &fitting) { m_turbochargers.push_back(fitting); }
+
         virtual Engine *buildEngine() {
             Engine *engine = new Engine;
 
@@ -132,6 +140,7 @@ namespace es_script {
                 engine->getChamber(i)->initialize(ccParams);
             }
 
+            fitTurbochargers(engine, context);
             return engine;
         }
 
@@ -154,6 +163,22 @@ namespace es_script {
         }
 
     protected:
+        // One on an intake or exhaust that no cylinder has is left out: there is no gas for it.
+        void fitTurbochargers(Engine *engine, const EngineContext &context) const {
+            for (const TurbochargerFitting &fitting : m_turbochargers) {
+                const Intake *intake = context.getIntake(fitting.intake);
+                const ExhaustSystem *exhaust = context.getExhaust(fitting.exhaust);
+                int intakeIndex = -1, exhaustIndex = -1;
+                for (int i = 0; i < engine->getIntakeCount(); ++i) if (engine->getIntake(i) == intake) intakeIndex = i;
+                for (int i = 0; i < engine->getExhaustSystemCount(); ++i) {
+                    if (engine->getExhaustSystem(i) == exhaust) exhaustIndex = i;
+                }
+                if (intakeIndex < 0 || exhaustIndex < 0) continue;
+                engine->addTurbocharger(fitting.turbocharger, fitting.charge, intakeIndex, exhaustIndex);
+            }
+        }
+
+        std::vector<TurbochargerFitting> m_turbochargers;
         virtual void registerInputs() {
             addInput("name", &m_parameters.name);
             addInput("starter_torque", &m_parameters.starterTorque);

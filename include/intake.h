@@ -57,6 +57,17 @@ class Intake : public Part {
             double SnorkelDiameter = 0.06;
         };
 
+        // The way of air that a compressor has pushed: what lies between it and the throttle, with the intercooler.
+        struct Charge {
+            double volume = 0.008;          // m^3
+            double intercooler = 0.7;       // the share of the compressor's heat that it takes away
+            // A valve that lets the air out when the throttle shuts on it: its area (m^2, 0 for none), how much more
+            // than the plenum's pressure opens it (Pa), and whether the air goes back to before the compressor.
+            double blowOffArea = 3.0e-4;
+            double blowOffPressure = 4.0e4;
+            bool blowOffToInlet = true;
+        };
+
     public:
         Intake();
         virtual ~Intake();
@@ -65,6 +76,15 @@ class Intake : public Part {
         // Sets up the ducts again for the engine's pipe model (Engine::setPipeModel).
         void initializePipes() { initialize(m_parameters); }
         virtual void destroy();
+
+        // Puts compressors before the throttle: the ducts then end at m_inlet, and the throttle takes its air from
+        // m_charge. The engine's turbochargers move it from the one to the other.
+        void setCharge(const Charge &charge);
+        bool isCharged() const { return m_isCharged; }
+        const Charge &getCharge() const { return m_chargeParameters; }
+        // What the air takes along where it is pushed into m_charge.
+        GasSystem::Mix mainMix() const;
+        double getBlowOff() const { return m_blowOff; }
 
         void process(double dt);
         // process() in two parts, around the step of the pipe (GasPipe::run) when it is piped.
@@ -96,6 +116,7 @@ class Intake : public Part {
         double takeMouthMass();
 
         GasSystem m_system;
+        GasSystem m_inlet, m_charge;
         double m_throttle;
 
         double m_flow;
@@ -105,6 +126,13 @@ class Intake : public Part {
     protected:
         // The end of process(), after the gas has moved, with the moles the idle circuit let through.
         void finishProcess(double dt, double idleCircuitFlow);
+
+        void resetCharge();
+        void processCharge(double dt);
+
+        bool m_isCharged = false;
+        Charge m_chargeParameters;
+        double m_blowOff = 0;      // how far the valve is open
 
         double m_crossSectionArea;
         double m_inputFlowK;

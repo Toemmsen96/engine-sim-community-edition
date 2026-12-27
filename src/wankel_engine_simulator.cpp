@@ -232,6 +232,7 @@ void WankelEngineSimulator::endFluidStep(int) {
         m_intakeStepFlow[j] += intake->m_flow;
     }
     for (int j = 0; j < m_engine->getRotorCount(); ++j) m_engine->getRotorChamber(j)->endFlow(fluidTimestep);
+    m_engine->stepTurbochargers(fluidTimestep);
 }
 
 void WankelEngineSimulator::endStep_() {
@@ -417,7 +418,8 @@ void WankelEngineSimulator::writeToSynthesizer() {
         m_exhaustFlowStagingBuffer[exhaustSystemCount + i] = attenuation_3 * intake->getAudioVolume() * wave;
     }
 
-    m_exhaustFlowStagingBuffer[exhaustSystemCount + intakeCount] = mechanicalSound(attenuation_3);
+    m_exhaustFlowStagingBuffer[exhaustSystemCount + intakeCount] =
+        mechanicalSound(attenuation_3) + attenuation_3 * m_engine->takeTurbochargerSound();
 
     synthesizer().writeInput(m_exhaustFlowStagingBuffer);
 }

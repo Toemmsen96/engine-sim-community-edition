@@ -77,6 +77,7 @@ void Intake::initialize(Parameters &params) {
         && params.TubeLength + params.AirboxLength + params.SnorkelLength <= ExhaustSystem::LongestPipe;
     m_pipeModel = !m_hasPipes ? PipeModel::Lumped : (m_engine != nullptr) ? m_engine->getPipeModel() : PipeModel::Euler;
     m_piped = m_pipeModel == PipeModel::Euler;
+    resetCharge();
     if (m_pipeModel == PipeModel::Waveguide) {
         WaveguidePipe::Parameters pipe;
         WaveguidePipe::Section tube, airbox, snorkel;
@@ -122,6 +123,64 @@ void Intake::initialize(Parameters &params) {
     }
 }
 
+void Intake::setCharge(const Charge &charge) {
+    m_isCharged = true;
+    m_chargeParameters = charge;
+    resetCharge();
+}
+
+void Intake::resetCharge() {
+    if (!m_isCharged) return;
+    const double pressure = units::pressure(1.0, units::atm), temperature = units::celcius(25.0);
+    // The eye of the compressor and the scroll before it: small, so that sound gets past into the tube.
+    m_inlet.initialize(pressure, units::volume(0.15, units::L), temperature);
+    m_charge.initialize(pressure, m_chargeParameters.volume, temperature, mainMix());
+    for (GasSystem *gas : { &m_inlet, &m_charge }) gas->setGeometry(0.1, 0.1, 1.0, 0.0);
+    m_blowOff = 0;
+}
+
+GasSystem::Mix Intake::mainMix() const {
+    const double afr = 0.8 * m_molecularAfr * 4;
+    const double air = afr / (1 + afr);
+    return { 1 - air, air * 0.75, air * 0.25 };
+}
+
+// The throttle and the blow-off valve, on air that a compressor has pushed. The fuel is in it already.
+void Intake::processCharge(double dt) {
+    const double outside = units::pressure(1.0, units::atm);
+    GasSystem::FlowParameters flow;
+    flow.crossSectionArea_0 = flow.crossSectionArea_1 = 0;
+    flow.direction_x = 1.0;
+    flow.direction_y = 0.0;
+    flow.dt = dt;
+    flow.system_0 = &m_charge;
+    flow.system_1 = &m_system;
+    flow.k_flow = std::cos(getThrottlePlatePosition() * constants::pi / 2) * m_inputFlowK + m_idleFlowK;
+    m_pendingMainFuel = m_pendingIdleFuel = m_charge.mix().p_fuel;
+    m_flow = m_system.flow(flow);
+
+    // It opens in some 8 ms once its spring gives way, and shuts more slowly.
+    const double pull = m_charge.pressure() - m_system.pressure();
+    // The plenum's vacuum also holds it open on a trailing throttle, which keeps the compressor from fluttering.
+    const bool open = pull > m_chargeParameters.blowOffPressure;
+    m_blowOff += ((open ? 1.0 : 0.0) - m_blowOff) * std::fmin(dt / (open ? 0.008 : 0.04), 1.0);
+    if (m_blowOff > 1e-3 && m_chargeParameters.blowOffArea > 0 && m_charge.pressure() > outside) {
+        const double hcr = m_charge.heatCapacityRatio();
+        const double k = m_blowOff * m_chargeParameters.blowOffArea / std::sqrt(GasPipe::molarMass());
+        const double to = m_chargeParameters.blowOffToInlet ? m_inlet.pressure() : outside;
+        double moles = dt * std::fmax(GasSystem::flowRate(
+            k, m_charge.pressure(), to, m_charge.temperature(), m_inlet.temperature(), hcr,
+            GasSystem::chokedFlowLimitFor(hcr), GasSystem::chokedFlowRateFor(hcr)), 0.0);
+        moles = std::fmin(moles, 0.2 * m_charge.n());
+        const double enthalpy = m_charge.enthalpyPerMol();
+        m_charge.loseN(moles, enthalpy);
+        if (m_chargeParameters.blowOffToInlet) m_inlet.gainN(moles, enthalpy);
+        // It pushes as much of the outside air away as it fills once it is out.
+        else m_mouthMass += moles * GasPipe::molarMass();
+    }
+    finishProcess(dt, 0);
+}
+
 double Intake::takeMouthMass() {
     const double mass = m_mouthMass;
     m_mouthMass = 0;
@@ -159,6 +218,17 @@ void Intake::beginProcess(double dt) {
 
     const double throttle = getThrottlePlatePosition();
     const double flowAttenuation = std::cos(throttle * constants::pi / 2);
+
+    if (m_isCharged) {
+        GasPipe::End compressor, mouth;
+        compressor.type = GasPipe::End::Type::Volume;
+        compressor.volume = &m_inlet;
+        mouth.type = GasPipe::End::Type::Open;
+        if (m_piped) m_pipe.prepare(dt, compressor, mouth);
+        else if (m_pipeModel == PipeModel::Waveguide) m_wave.prepare(dt, compressor, mouth);
+        else m_inlet.reset(units::pressure(1.0, units::atm), units::celcius(25.0));
+        return;
+    }
 
     if (m_pipeModel != PipeModel::Lumped) {
         // The throttle and the idle circuit side by side, between the tube and the plenum; the fuel
@@ -207,6 +277,14 @@ void Intake::beginProcess(double dt) {
 }
 
 void Intake::endProcess(double dt) {
+    if (m_isCharged) {
+        if (m_piped) m_pipe.finish();
+        else if (m_pipeModel == PipeModel::Waveguide) m_wave.finish();
+        if (m_piped) m_mouthMass += m_pipe.endDisplaced();
+        else if (m_pipeModel == PipeModel::Waveguide) m_mouthMass += m_wave.endDisplaced();
+        processCharge(dt);
+        return;
+    }
     if (m_pipeModel == PipeModel::Lumped) return;
     if (m_piped) m_pipe.finish();
     else m_wave.finish();

@@ -163,6 +163,13 @@ void ExhaustSystem::initialize(const Parameters &params) {
     }
 }
 
+void ExhaustSystem::setTurbine() {
+    m_hasTurbine = true;
+    // The housing's outlet and the bend after it.
+    m_turbineOutlet.initialize(units::pressure(1.0, units::atm), units::volume(0.6, units::L), units::celcius(25.0));
+    m_turbineOutlet.setGeometry(0.08, 0.08, 1.0, 0.0);
+}
+
 double ExhaustSystem::takeRadiatedMass() {
     const double mass = m_radiatedMass;
     m_radiatedMass = 0;
@@ -210,7 +217,7 @@ void ExhaustSystem::beginProcess(double dt) {
     if (m_pipeModel != PipeModel::Lumped) {
         GasPipe::End start;
         start.type = GasPipe::End::Type::Volume;
-        start.volume = &m_system;
+        start.volume = m_hasTurbine ? &m_turbineOutlet : &m_system;
         GasPipe::End end;
         end.type = GasPipe::End::Type::Open;
         if (m_piped) m_pipe.prepare(dt, start, end);
@@ -231,7 +238,7 @@ void ExhaustSystem::beginProcess(double dt) {
     flowParams.direction_y = 0.0;
     flowParams.dt = dt;
     flowParams.system_0 = &m_atmosphere;
-    flowParams.system_1 = &m_system;
+    flowParams.system_1 = m_hasTurbine ? &m_turbineOutlet : &m_system;
     flowParams.k_flow = m_outletFlowRate;
 
     m_flow = m_system.flow(flowParams);

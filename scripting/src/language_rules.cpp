@@ -137,6 +137,7 @@ void es_script::LanguageRules::registerBuiltinNodeTypes() {
     registerBuiltinType<AddRodJournalNode>("__engine_sim__add_rod_journal");
     registerBuiltinType<AddSlaveJournalNode>("__engine_sim__add_slave_journal");
     registerBuiltinType<AddCrankshaftNode>("__engine_sim__add_crankshaft");
+    registerBuiltinType<AddTurbochargerNode>("__engine_sim__add_turbocharger");
     registerBuiltinType<AddCylinderBankNode>("__engine_sim__add_cylinder_bank");
     registerBuiltinType<AddCylinderNode>("__engine_sim__add_cylinder");
     registerBuiltinType<AddSampleNode>("__engine_sim__add_sample");

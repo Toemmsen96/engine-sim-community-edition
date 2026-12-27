@@ -144,6 +144,7 @@ namespace es_script {
                 rotor.exhaustPort->generate(housing->getPort(1), &chamber->m_exhaustRunner, &context);
             }
 
+            fitTurbochargers(engine, context);
             return engine;
         }
 

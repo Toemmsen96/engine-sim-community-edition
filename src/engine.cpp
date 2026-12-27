@@ -441,3 +441,35 @@ double Engine::getSpeed() const {
 bool Engine::isSpinningCw() const {
     return getOutputCrankshaft()->m_body.v_theta <= 0;
 }
+
+void Engine::addTurbocharger(
+    const Turbocharger::Parameters &params, const Intake::Charge &charge, int intake, int exhaust)
+{
+    FittedTurbocharger &fitted = m_turbochargers.emplace_back();
+    fitted.turbocharger.initialize(params);
+    fitted.intake = intake;
+    fitted.exhaust = exhaust;
+    m_intakes[intake].setCharge(charge);
+    m_exhaustSystems[exhaust].setTurbine();
+}
+
+void Engine::stepTurbochargers(double dt) {
+    for (FittedTurbocharger &fitted : m_turbochargers) {
+        Intake &intake = m_intakes[fitted.intake];
+        ExhaustSystem &exhaust = m_exhaustSystems[fitted.exhaust];
+        Turbocharger::Gas gas;
+        gas.inlet = &intake.m_inlet;
+        gas.charge = &intake.m_charge;
+        gas.manifold = exhaust.getSystem();
+        gas.outlet = exhaust.getTurbineOutlet();
+        gas.mix = intake.mainMix();
+        gas.intercooler = intake.getCharge().intercooler;
+        fitted.turbocharger.step(gas, dt);
+    }
+}
+
+double Engine::takeTurbochargerSound() {
+    double sound = 0;
+    for (FittedTurbocharger &fitted : m_turbochargers) sound += fitted.turbocharger.takeSound();
+    return sound;
+}
