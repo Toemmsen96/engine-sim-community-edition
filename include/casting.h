@@ -18,7 +18,7 @@ class Casting {
             // The share of a vibration's energy that is lost in each radian of it, in bolts, gaskets and oil.
             double loss = 0.1;
             // The highest vibration to follow (Hz).
-            double highest = 8000.0;
+            double highest = 16000.0;
         };
 
         void initialize(const Parameters &params, double dt);

@@ -424,7 +424,7 @@ void WankelEngineSimulator::writeToSynthesizer() {
     }
 
     m_exhaustFlowStagingBuffer[exhaustSystemCount + intakeCount] =
-        mechanicalSound(attenuation_3) + attenuation_3 * m_engine->takeCompressorSound();
+        mechanicalSound(attenuation_3, attenuation_3 * m_engine->takeCompressorSound());
 
-    synthesizer().writeInput(m_exhaustFlowStagingBuffer);
+    synthesizer().writeInput(m_exhaustFlowStagingBuffer, mechanicalFine());
 }

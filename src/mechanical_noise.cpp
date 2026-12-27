@@ -37,7 +37,7 @@ namespace {
 
 void MechanicalNoise::initialize(Engine *engine, double frequency) {
     m_engine = engine;
-    m_dt = 1 / frequency;
+    m_dt = 1 / (Fine * frequency);
     m_params = engine->getMechanics();
     m_valves.clear();
     m_pistons.clear();
@@ -46,6 +46,7 @@ void MechanicalNoise::initialize(Engine *engine, double frequency) {
     m_meshes.clear();
     m_meshPoints.clear();
     m_started = false;
+    m_lastFan = 0;
 
     m_rotary = dynamic_cast<WankelEngine *>(engine);
     if (m_rotary != nullptr) initializeRotary(m_rotary);
@@ -71,10 +72,16 @@ void MechanicalNoise::addBlockPoints(PistonState &state, double along) {
     state.points[2] = m_castings[2].addPoint(along, 0.35);
 }
 
-void MechanicalNoise::pushBlock(const PistonState &state, double force) {
-    m_castings[0].push(state.points[0], ToBlock * force);
-    m_castings[1].push(state.points[1], -ToBlock * force);
-    m_castings[2].push(state.points[2], ToPan * force);
+MechanicalNoise::Forces &MechanicalNoise::pushed(int casting, int point) {
+    return m_forces.emplace_back(Forces{ casting, point, {} });
+}
+
+void MechanicalNoise::pushBlock(const PistonState &state, const double force[Fine]) {
+    constexpr double Shares[] = { ToBlock, -ToBlock, ToPan };
+    for (int i = 0; i < 3; ++i) {
+        Forces &forces = pushed(i, state.points[i]);
+        for (int j = 0; j < Fine; ++j) forces.at[j] = Shares[i] * force[j];
+    }
 }
 
 // The walls that forces shake. Their sizes follow from the bore, the stroke and the cylinders in a row.
@@ -301,8 +308,8 @@ void MechanicalNoise::initializeRotary(WankelEngine *engine) {
 }
 
 // The piston's skirt has a little room in the bore. The rod, at an angle, presses it to one side, and as that changes
-// round it is thrown across and strikes the other: hardest just after it has fired. Gives the force on the bore.
-double MechanicalNoise::pistonStep(int cylinder, double dt) {
+// round it is thrown across and strikes the other: hardest just after it has fired. Adds the force on the bore.
+void MechanicalNoise::pistonStep(int cylinder, double dt, double force[Fine]) {
     PistonState &state = m_pistons[cylinder];
     CombustionChamber *chamber = m_engine->getChamber(cylinder);
     Piston *piston = m_engine->getPiston(cylinder);
@@ -319,7 +326,7 @@ double MechanicalNoise::pistonStep(int cylinder, double dt) {
     y = piston->m_body.p_y - y;
     const double along = x * bank->getDx() + y * bank->getDy();
     const double aside = x * -bank->getDy() + y * bank->getDx();
-    if (along <= 0) return 0;
+    if (along <= 0) return;
 
     const double pressure = chamber->m_system.pressure() - units::pressure(1.0, units::atm);
     const double onRod = pressure * bank->boreSurfaceArea() + state.mass * acceleration;
@@ -331,7 +338,6 @@ double MechanicalNoise::pistonStep(int cylinder, double dt) {
     const double damping = 2 * PistonLoss * std::sqrt(Stiffness * state.mass);
     const double room = 0.5 * m_params.pistonClearance * (1 + 0.15 * spread(cylinder));
 
-    double sum = 0;
     const double step = dt / SubSteps;
     for (int i = 0; i < SubSteps; ++i) {
         double contact = 0;
@@ -341,14 +347,13 @@ double MechanicalNoise::pistonStep(int cylinder, double dt) {
         const double film = -(Film + damping * std::exp(-left / PistonOil)) * state.speed;
         state.speed += (sideways + contact + film) / state.mass * step;
         state.at += state.speed * step;
-        sum -= contact + film;
+        force[i / Each] -= mix.pistons * (contact + film) / Each;
     }
-    return sum / SubSteps;
 }
 
 // Each injector opens once in a cycle, before its intake valve does, for as long as the air drawn in asks for: three
 // quarters of the cycle at full load and the redline.
-double MechanicalNoise::injectorStep(int cylinder, double speed, double dt) {
+void MechanicalNoise::injectorStep(int cylinder, double speed, double dt, double force[Fine]) {
     Injector &injector = m_injectors[cylinder];
     const Piston *piston = m_engine->getPiston(cylinder);
     const Camshaft *cam = m_engine->getHead(piston->getCylinderBank()->getIndex())->getIntakeCamshaft();
@@ -364,12 +369,10 @@ double MechanicalNoise::injectorStep(int cylinder, double speed, double dt) {
             1.0e-3 + 0.75 * load * 4 * constants::pi / m_engine->getRedline(), 0.9 * cycle);
     }
 
-    double sum = 0;
     for (int i = 0; i < SubSteps; ++i) {
-        sum += injector.needle.step(injector.open > 0, dt / SubSteps);
+        force[i / Each] += ToHead * InjectorShare * mix.injectors * injector.needle.step(injector.open > 0, dt / SubSteps) / Each;
         injector.open -= dt / SubSteps;
     }
-    return sum / SubSteps;
 }
 
 // The pressure that each blade carries round passes what stands beside the fan, some 2.7 times as fast as the crank
@@ -395,7 +398,8 @@ double MechanicalNoise::fanStep(double speed, double acceleration, double dt) {
     return change * turning * turning;
 }
 
-double MechanicalNoise::step(double dt) {
+double MechanicalNoise::step(double dt, double fine[Fine]) {
+    std::fill(fine, fine + Fine, 0.0);
     const Crankshaft *crankshaft = m_engine->getOutputCrankshaft();
     const double turning = crankshaft->m_body.v_theta, speed = std::abs(turning);
     if (!std::isfinite(turning)) return 0;
@@ -410,11 +414,11 @@ double MechanicalNoise::step(double dt) {
         for (int i = 0; i < m_engine->getCylinderCount(); ++i) {
             const double pressure = m_engine->getChamber(i)->m_system.pressure();
             const double gas = pressure * m_engine->getPiston(i)->getCylinderBank()->boreSurfaceArea();
-            pushBlock(m_pistons[i], mix.gas * gas + mix.pistons * pistonStep(i, dt));
-            if (!m_injectors.empty()) {
-                m_castings[m_pistons[i].head].push(
-                    m_injectors[i].point, ToHead * InjectorShare * mix.injectors * injectorStep(i, speed, dt));
-            }
+            double force[Fine];
+            std::fill(force, force + Fine, mix.gas * gas);
+            pistonStep(i, dt, force);
+            pushBlock(m_pistons[i], force);
+            if (!m_injectors.empty()) injectorStep(i, speed, dt, pushed(m_pistons[i].head, m_injectors[i].point).at);
         }
 
         const double camSpeed = turning / 2;
@@ -435,14 +439,14 @@ double MechanicalNoise::step(double dt) {
                 valve.motion.step(profile.at(angle), pressure, dt);
                 continue;
             }
-            double force = 0, taken = 0;
+            double taken = 0;
+            Forces &forces = pushed(m_pistons[valve.cylinder].head, valve.point);
             for (int i = 0; i < SubSteps; ++i) {
                 CamProfile::Motion motion = profile.at(angle + camSpeed * i * step);
                 motion.speed *= camSpeed;
-                force += valve.motion.step(motion, pressure, step);
+                forces.at[i / Each] += ToHead * mix.valves * valve.motion.step(motion, pressure, step) / Each;
                 taken += valve.motion.camForce() * motion.speed;
             }
-            m_castings[m_pistons[valve.cylinder].head].push(valve.point, ToHead * mix.valves * force / SubSteps);
             if (speed > 1) camTorque += taken / SubSteps / speed;
         }
     }
@@ -453,7 +457,9 @@ double MechanicalNoise::step(double dt) {
             // Each face presses the housing apart as it presses the rotor onto its shaft.
             double gas = 0;
             for (int j = 0; j < 3; ++j) gas += chamber->m_chambers[j].pressure() * rotor->getFlankArea();
-            pushBlock(m_pistons[i], mix.gas * gas);
+            double force[Fine];
+            std::fill(force, force + Fine, mix.gas * gas);
+            pushBlock(m_pistons[i], force);
         }
     }
 
@@ -465,21 +471,27 @@ double MechanicalNoise::step(double dt) {
         // The second rotor's gear is at another place in its teeth.
         const double from = angle + ((m_rotary != nullptr)
             ? m_rotary->getCrankshaft(0)->getRodJournalAngle(m_rotary->getRotor(static_cast<int>(i))->getRodJournal()) : 0);
-        double force = 0;
-        for (int j = 0; j < SubSteps; ++j) {
-            force += mesh.step(from + speed * j * step, speed, acceleration, torque / params.radius, step);
-        }
         // A rotary's fixed gears are bolted to its thick side housings.
         const bool rotary = m_rotary != nullptr;
-        (rotary ? m_castings.front() : m_castings.back()).push(
-            m_meshPoints[i], (rotary ? ToBlock : ToCover) * mix.drives * force / SubSteps);
+        Forces &forces = pushed(rotary ? 0 : static_cast<int>(m_castings.size()) - 1, m_meshPoints[i]);
+        for (int j = 0; j < SubSteps; ++j) {
+            forces.at[j / Each] += (rotary ? ToBlock : ToCover) * mix.drives
+                * mesh.step(from + speed * j * step, speed, acceleration, torque / params.radius, step) / Each;
+        }
     }
 
-    double pressure = 0;
-    for (Casting &casting : m_castings) pressure += casting.step();
+    for (int i = 0; i < Fine; ++i) {
+        for (const Forces &forces : m_forces) m_castings[forces.casting].push(forces.point, forces.at[i]);
+        for (Casting &casting : m_castings) fine[i] += casting.step();
+    }
+    m_forces.clear();
     if (m_params.accessoryVolume > 0) {
-        pressure += PascalPerFanForce * mix.fan * m_params.accessoryVolume * fanStep(speed, acceleration, dt);
+        const double fan = PascalPerFanForce * mix.fan * m_params.accessoryVolume * fanStep(speed, acceleration, dt);
+        for (int i = 0; i < Fine; ++i) fine[i] += m_lastFan + (fan - m_lastFan) * (i + 1) / Fine;
+        m_lastFan = fan;
     }
     m_started = true;
-    return pressure;
+    double sum = 0;
+    for (int i = 0; i < Fine; ++i) sum += fine[i];
+    return sum / Fine;
 }

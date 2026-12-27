@@ -291,15 +291,30 @@ void Simulator::initializeSynthesizer() {
     const int mechanical = exhaustCount + intakeCount;
     m_synthesizer.setChannelDirect(mechanical, Synthesizer::SamplePerPascal);
     m_synthesizer.setChannelBus(mechanical, Synthesizer::FrontBus);
+    m_synthesizer.setChannelFine(mechanical, MechanicalNoise::Fine);
     m_mechanicalNoise.initialize(m_engine, getSimulationFrequency());
+    const double fineRate = MechanicalNoise::Fine * getSimulationFrequency();
+    m_compressorFilter.setCutoffFrequency(0.4 * getSimulationFrequency(), fineRate);
+    m_lastCompressor = 0;
 }
 
-double Simulator::mechanicalSound(double attenuation) {
+double Simulator::mechanicalSound(double attenuation, double compressor) {
     const double volume = m_engine->getMechanicalVolume() * attenuation;
-    if (volume <= 0) return 0;
-
-    if (m_tickRpm > 0) m_mechanicalNoise.mix.valves = 0;
-    return volume * m_mechanicalNoise.step(getTimestep());
+    const double before = m_lastCompressor;
+    double mean = 0;
+    std::fill(m_mechanicalFine, m_mechanicalFine + MechanicalNoise::Fine, 0.0);
+    if (volume > 0) {
+        if (m_tickRpm > 0) m_mechanicalNoise.mix.valves = 0;
+        mean = volume * m_mechanicalNoise.step(getTimestep(), m_mechanicalFine);
+    }
+    // The compressor's sound comes once a step. It goes evenly from one to the next, and the filter takes the mirror image
+    // of its whistle that this leaves above half the simulation's rate.
+    m_lastCompressor = compressor;
+    for (int i = 0; i < MechanicalNoise::Fine; ++i) {
+        m_mechanicalFine[i] = volume * m_mechanicalFine[i]
+            + m_compressorFilter.fast_f(before + (compressor - before) * (i + 1) / MechanicalNoise::Fine);
+    }
+    return mean + compressor;
 }
 
 std::vector<DuctFilter::Section> Simulator::intakeSoundSections(int intake) const {
